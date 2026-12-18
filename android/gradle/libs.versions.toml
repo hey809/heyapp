@@ -1,6 +1,6 @@
 [versions]
 # Same versions as the Sprout project, so Gradle reuses what's already downloaded.
-agp = "8.9.1"   # 8.9+ is the minimum for compileSdk 36 (Android 16). Needs Gradle 8.11+; the wrapper is 8.14.3.
+agp = "8.9.1"   # 8.9+ is the minimum for compileSdk 36 (Android 16). Needs Gradle 8.11+; the wrapper is 8.14.9.
 kotlin = "2.0.21"
 coreKtx = "1.15.0"
 lifecycle = "2.8.7"

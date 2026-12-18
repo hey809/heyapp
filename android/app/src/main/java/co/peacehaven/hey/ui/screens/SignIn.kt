@@ -115,7 +115,11 @@ fun heyFieldColors() = OutlinedTextFieldDefaults.colors(
     errorCursorColor = HeyColors.Danger,
     selectionColors = TextSelectionColors(handleColor = HeyColors.Cobalt, backgroundColor = HeyColors.Cobalt.copy(alpha = 0.22f)),
     focusedBorderColor = HeyColors.Ink,
-    unfocusedBorderColor = HeyColors.LineStrong,
+    // The outline is the only thing that shows where a field IS, so it needs 3:1 (WCAG 1.4.11). LineStrong was
+    // 1.52:1 — every field you were not typing in, i.e. most of the sign-up form at a glance, was close to
+    // invisible. Slate is 5.95:1, the same token the switches now use (ACCESSIBILITY.md A6b, A2).
+    // disabledBorderColor stays light: disabled controls are exempt, and looking faint is how they look disabled.
+    unfocusedBorderColor = HeyColors.Slate,
     disabledBorderColor = HeyColors.Line,
     errorBorderColor = HeyColors.Danger,
     focusedLabelColor = HeyColors.Ink,
@@ -130,6 +134,65 @@ fun heyFieldColors() = OutlinedTextFieldDefaults.colors(
 
 /** Text style for fields: 16 sp Figtree, ink. */
 val fieldText = TextStyle(fontFamily = Body, fontSize = 16.sp, color = HeyColors.Ink)
+
+// ---- where am I, and how much is left? -------------------------------------------------------
+
+/**
+ * Where the person is in sign-up, in words.
+ *
+ * Only an account being CREATED has a number of steps that is known in advance: number → code → profile → face → ID,
+ * always five, because a brand-new account has no profile and no checks behind it. Logging in is different: what
+ * comes after the code depends on what that account already has (see `HeyViewModel.nextStage`) — someone logging in
+ * on a new phone may be finished at the code, or may still owe a profile, a face check and an ID. A count there
+ * could be wrong, and a wrong count is worse than none, so those screens get no number.
+ *
+ * Plain Kotlin on purpose: this is the one rule here whose behaviour can be proved by a test
+ * (`app/src/test/java/co/peacehaven/hey/OnboardingStepsTest.kt`).
+ */
+object Onboarding {
+    /** The five steps of creating an account, in order. */
+    val SIGNUP_STEPS = listOf("Your number", "Confirm your number", "Your profile", "Face check", "Photo ID")
+
+    /** 0-based position of [stage] among [SIGNUP_STEPS], or null when the stage is not one of them. */
+    fun position(stage: Stage): Int? = when (stage) {
+        Stage.PHONE -> 0
+        Stage.VERIFY -> 1
+        Stage.USERNAME -> 2
+        Stage.FACE -> 3
+        Stage.ID -> 4
+        Stage.WELCOME, Stage.APP -> null
+    }
+
+    /** "Step 3 of 5" while an account is being created; null whenever the total is not known for certain. */
+    fun stepLabel(stage: Stage, intent: AuthIntent?): String? {
+        if (intent != AuthIntent.SIGNUP) return null
+        val i = position(stage) ?: return null
+        return "Step ${i + 1} of ${SIGNUP_STEPS.size}"
+    }
+
+    /** How many steps come after this one, or null when that is not known. */
+    fun stepsLeft(stage: Stage, intent: AuthIntent?): Int? {
+        if (intent != AuthIntent.SIGNUP) return null
+        val i = position(stage) ?: return null
+        return SIGNUP_STEPS.size - i - 1
+    }
+}
+
+/**
+ * "Step 3 of 5" above the headline of an onboarding screen. Draws nothing at all when the number of steps is not
+ * known (logging in), rather than guessing — see [Onboarding].
+ */
+@Composable
+private fun StepLine(stage: Stage, intent: AuthIntent?, onDark: Boolean = false) {
+    val label = Onboarding.stepLabel(stage, intent) ?: return
+    T(
+        label,
+        size = HeyType.Caption,
+        weight = FontWeight.SemiBold,
+        color = if (onDark) HeyColors.OnDarkMuted else HeyColors.Slate,
+        letterSpacing = 0.4.sp,
+    )
+}
 
 // ---- small private building blocks ----------------------------------------------------------
 
@@ -178,7 +241,7 @@ internal fun TextLink(label: String, onClick: () -> Unit, modifier: Modifier = M
 @Composable
 internal fun BackRow(onBack: () -> Unit, label: String = "Back") {
     Row(
-        Modifier.fillMaxWidth().statusBarsPadding().height(64.dp).padding(horizontal = 4.dp),
+        Modifier.fillMaxWidth().statusBarsPadding().heightIn(min = 64.dp).padding(horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         IconBtn(Icons.AutoMirrored.Outlined.ArrowBack, label, onBack, tint = HeyColors.Ink)
@@ -344,6 +407,8 @@ fun PhoneScreen(vm: HeyViewModel) {
             Column(
                 Modifier.fillMaxWidth().background(HeyColors.Ink).statusBarsPadding().padding(start = 24.dp, end = 24.dp, top = 16.dp, bottom = 20.dp),
             ) {
+                StepLine(vm.stage, intent, onDark = true)
+                Spacer(Modifier.height(4.dp))
                 OnbHero(title, color = HeyColors.White)
             }
         } else {
@@ -355,6 +420,8 @@ fun PhoneScreen(vm: HeyViewModel) {
                     }
                     Column(Modifier.fillMaxSize().padding(start = 24.dp, end = 24.dp, bottom = 24.dp)) {
                         Spacer(Modifier.weight(1f))
+                        StepLine(vm.stage, intent, onDark = true)
+                        Spacer(Modifier.height(4.dp))
                         OnbHero(title, color = HeyColors.White)
                         Spacer(Modifier.height(10.dp))
                         T(
@@ -521,9 +588,10 @@ private fun CountryPicker(
     Box {
         Row(
             Modifier
-                .height(56.dp)
+                .heightIn(min = 56.dp) // level with the phone field at normal size, grows with it at large sizes
                 .clip(RoundedCornerShape(14.dp))
-                .border(if (open) 2.dp else 1.dp, if (open) HeyColors.Ink else HeyColors.LineStrong, RoundedCornerShape(14.dp))
+                // Same outline as the phone field next to it (heyFieldColors: Slate unfocused, Ink focused).
+                .border(if (open) 2.dp else 1.dp, if (open) HeyColors.Ink else HeyColors.Slate, RoundedCornerShape(14.dp))
                 .clickable(onClickLabel = "Change country", role = Role.Button) { open = true; if (countries.isEmpty()) onRetry() }
                 .padding(start = 14.dp, end = 8.dp)
                 .semantics { contentDescription = "Country code $dialCode" },
@@ -697,6 +765,8 @@ fun VerifyScreen(vm: HeyViewModel) {
             Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp),
         ) {
             Spacer(Modifier.height(8.dp))
+            StepLine(vm.stage, vm.authIntent)
+            Spacer(Modifier.height(4.dp))
             OnbHero("Enter the code")
             Spacer(Modifier.height(4.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -854,6 +924,7 @@ fun UsernameScreen(vm: HeyViewModel) {
                 .padding(start = 24.dp, end = 24.dp, top = 40.dp, bottom = 16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
+            StepLine(vm.stage, vm.authIntent)
             OnbHero("Set up your profile", Modifier.padding(bottom = 8.dp))
 
             OutlinedTextField(
@@ -862,6 +933,9 @@ fun UsernameScreen(vm: HeyViewModel) {
                 label = { T("Full name", size = 14.sp, color = HeyColors.Slate) },
                 singleLine = true,
                 textStyle = fieldText,
+                // The ID check compares this with the name printed on the ID, so say that here rather than let the
+                // check fail later for a reason the person cannot see.
+                supportingText = { T("Use the name as it appears on your ID", size = HeyType.Caption, color = HeyColors.Slate) },
                 shape = RoundedCornerShape(14.dp),
                 colors = heyFieldColors(),
                 keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words, imeAction = ImeAction.Next),

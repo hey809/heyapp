@@ -138,14 +138,14 @@ fun SealMark(text: String, size: Dp = 44.dp, dim: Boolean = false, onDark: Boole
 
 /**
  * The top bar of a TAB (Chats, Groups, People, Calls): big white title on the left, up to 3 icon actions on the right,
- * on Ink with the cipher strip behind. Always 64 dp tall, always under the status bar, no divider.
+ * on Ink with the cipher strip behind. At least 64 dp tall — taller when a large font needs it, never clipped — always under the status bar, no divider.
  */
 @Composable
 fun TabTopBar(title: String, actions: @Composable RowScope.() -> Unit = {}) {
     Box(Modifier.fillMaxWidth().background(HeyColors.Ink)) {
         CipherField(Modifier.matchParentSize(), preset = CipherPreset.Strip)
         Row(
-            Modifier.fillMaxWidth().statusBarsPadding().height(64.dp).padding(start = HeySpace.Gutter, end = 4.dp),
+            Modifier.fillMaxWidth().statusBarsPadding().heightIn(min = 64.dp).padding(start = HeySpace.Gutter, end = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             T(title, Modifier.weight(1f).semantics { heading() }, size = HeyType.Title, weight = FontWeight.Bold, family = Display, color = HeyColors.Surface, letterSpacing = (-0.2).sp)
@@ -156,7 +156,7 @@ fun TabTopBar(title: String, actions: @Composable RowScope.() -> Unit = {}) {
 
 /**
  * The top bar of a pushed SCREEN: back arrow, title (+ optional subtitle), actions on the right,
- * on Ink with the cipher strip behind. 64 dp, under the status bar, no divider.
+ * on Ink with the cipher strip behind. At least 64 dp (grows with the font size), under the status bar, no divider.
  */
 @Composable
 fun ScreenTopBar(
@@ -168,7 +168,7 @@ fun ScreenTopBar(
     Box(Modifier.fillMaxWidth().background(HeyColors.Ink)) {
         CipherField(Modifier.matchParentSize(), preset = CipherPreset.Strip)
         Row(
-            Modifier.fillMaxWidth().statusBarsPadding().height(64.dp).padding(horizontal = 4.dp),
+            Modifier.fillMaxWidth().statusBarsPadding().heightIn(min = 64.dp).padding(horizontal = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             IconBtn(Icons.AutoMirrored.Outlined.ArrowBack, "Back", onBack, tint = HeyColors.Surface)
@@ -301,7 +301,11 @@ fun SwitchRow(icon: ImageVector?, title: String, subtitle: String?, checked: Boo
             checked = checked, onCheckedChange = if (enabled) onChange else null, enabled = enabled,
             colors = androidx.compose.material3.SwitchDefaults.colors(
                 checkedTrackColor = HeyColors.Cobalt, checkedThumbColor = Color.White,
-                uncheckedTrackColor = HeyColors.Line, uncheckedThumbColor = Color.White, uncheckedBorderColor = HeyColors.LineStrong,
+                // Off must be as readable as on (ACCESSIBILITY.md A2). It was a white thumb on a #E6E8EE track inside
+                // a #CDD2DC outline — 1.23:1 and 1.52:1, so on a privacy screen nobody with low vision could tell
+                // whether a protection was on. Slate outline + thumb: 5.95:1 and 4.86:1. The state is also carried by
+                // the thumb's position, so it is not colour alone.
+                uncheckedTrackColor = HeyColors.Line, uncheckedThumbColor = HeyColors.Slate, uncheckedBorderColor = HeyColors.Slate,
             ),
         )
     })
@@ -321,7 +325,9 @@ fun SearchField(value: String, onChange: (String) -> Unit, placeholder: String, 
     val focus = androidx.compose.runtime.remember { androidx.compose.ui.focus.FocusRequester() }
     androidx.compose.runtime.LaunchedEffect(autoFocus) { if (autoFocus) runCatching { focus.requestFocus() } }
     Row(
-        modifier.fillMaxWidth().height(46.dp).clip(RoundedCornerShape(23.dp)).background(HeyColors.Ground).padding(start = 14.dp, end = 4.dp),
+        // A minimum, not an exact height: 48 dp is the touch minimum, and the field grows with the font size instead
+        // of clipping what was typed (ACCESSIBILITY.md A4; iOS made the same change in Controls.swift).
+        modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(24.dp)).background(HeyColors.Ground).padding(start = 14.dp, end = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
@@ -377,7 +383,16 @@ fun Fab(icon: ImageVector, label: String, onClick: () -> Unit, modifier: Modifie
  * [confirmLabel] repeats the action verb ("Block", "Leave"). [danger] makes it red.
  */
 @Composable
-fun ConfirmDialog(title: String, body: String, confirmLabel: String, onConfirm: () -> Unit, onDismiss: () -> Unit, danger: Boolean = true) {
+fun ConfirmDialog(
+    title: String,
+    body: String,
+    confirmLabel: String,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+    danger: Boolean = true,
+    /** The quiet way out. "Cancel" suits a destructive confirm; a question ("Allow notifications?") wants "Not now". */
+    dismissLabel: String = "Cancel",
+) {
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = HeyColors.Surface,
@@ -389,7 +404,7 @@ fun ConfirmDialog(title: String, body: String, confirmLabel: String, onConfirm: 
                 Text(confirmLabel, fontFamily = Body, fontWeight = FontWeight.SemiBold, color = if (danger) HeyColors.Danger else HeyColors.Cobalt)
             }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel", fontFamily = Body, fontWeight = FontWeight.SemiBold, color = HeyColors.Slate) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(dismissLabel, fontFamily = Body, fontWeight = FontWeight.SemiBold, color = HeyColors.Slate) } },
     )
 }
 

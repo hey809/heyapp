@@ -1,5 +1,14 @@
 <resources>
     <color name="background">#FFFFFF</color>
     <color name="navy">#0B1F4B</color>
+    <!--
+      The launch window, which is what fills the screen between the tap on the icon and the first frame Compose
+      draws. It must be the SAME colour the first screen starts with — HeyColors.Ink (#111A2E) in ui/theme/Theme.kt,
+      behind the welcome screen, every top bar and the lock screen. It used to be @color/navy (#0B1F4B), a different,
+      brighter blue, so every cold start flashed one navy and then snapped to another.
+      Keep this in step with HeyColors.Ink.
+    -->
+    <color name="ink">#111A2E</color>
+    <!-- The adaptive launcher icon's background. Brand mark: deliberately NOT the same as @color/ink. -->
     <color name="ic_launcher_background">#0B1F4B</color>
 </resources>

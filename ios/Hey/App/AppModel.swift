@@ -1018,7 +1018,11 @@ final class AppModel: ObservableObject {
         run { [self] in
             let list = try await api.conversations()
             for c in list { known[c.contact.id] = c.contact; online[c.contact.id] = nil }
-            conversations = list
+            conversations = list.map { c in
+                var x = c
+                x.lastMessage = c.lastMessage.map(withLocalOpened) // 8.1 (B1): this phone's view-once record wins
+                return x
+            }
             loaded = true
             openAll(list.compactMap { $0.lastMessage })
         }
@@ -1313,7 +1317,7 @@ final class AppModel: ObservableObject {
     /// Loads the newest page of a chat (merged with older pages already loaded), marks it read, opens the line.
     func loadThread(_ userId: String) {
         run { [self] in
-            let page = try await api.messages(userId: userId, limit: Self.pageSize)
+            let page = try await api.messages(userId: userId, limit: Self.pageSize).map(withLocalOpened) // 8.1 (B1)
             let minId = page.map(\.id).min() ?? Int.max
             let older = (threads[userId] ?? []).filter { $0.id < minId && !$0.scheduled }
             threads[userId] = (older + page).sorted(by: Self.byTime)
@@ -1328,7 +1332,7 @@ final class AppModel: ObservableObject {
     func loadOlder(_ userId: String) {
         guard hasMoreHistory["u:\(userId)"] != false, let oldest = threads[userId]?.filter({ !$0.scheduled }).map(\.id).min() else { return }
         run { [self] in
-            let page = try await api.messages(userId: userId, limit: Self.pageSize, before: oldest)
+            let page = try await api.messages(userId: userId, limit: Self.pageSize, before: oldest).map(withLocalOpened) // 8.1
             hasMoreHistory["u:\(userId)"] = page.count >= Self.pageSize
             let have = Set((threads[userId] ?? []).map(\.id))
             threads[userId] = ((threads[userId] ?? []) + page.filter { !have.contains($0.id) }).sorted(by: Self.byTime)
@@ -1376,7 +1380,22 @@ final class AppModel: ObservableObject {
         }
     }
 
-    private func addMessage(_ m: Message) {
+    /**
+     * 8.1 (SECURITY-AUDIT.md B1 follow-up): a view-once photo this phone has opened stays opened here, whatever the
+     * server says now — a hostile server can reset `opened` and keep the file it was told to delete. Every message
+     * that arrives from the server passes through this; a recorded one loses its attachment id, so no path can fetch
+     * it. The record is `KeyStore.viewOnceOpened` (the account's keys' Keychain service; ids only).
+     */
+    private func withLocalOpened(_ m: Message) -> Message {
+        guard keyStore.viewOnceOpened(m.id) else { return m }
+        var x = m
+        x.opened = true
+        x.attachmentId = nil
+        return x
+    }
+
+    private func addMessage(_ incoming: Message) {
+        let m = withLocalOpened(incoming) // 8.1 (B1)
         guard let my = me?.id else { return }
         openAll([m])
         let other = m.senderId == my ? m.recipientId : m.senderId
@@ -1535,6 +1554,7 @@ final class AppModel: ObservableObject {
 
     /// A view-once photo was seen: the server deletes the file for good.
     func markOpened(userId: String, messageId: Int) {
+        keyStore.markViewOnceOpened(messageId) // 8.1 (B1): this phone's own record first — the server may not keep its word
         updateMessage(userId, where: { $0.id == messageId }) { $0.opened = true; $0.attachmentId = nil }
         updateConversation(userId) { $0.unread = self.unopenedCount(userId) }
         run { [self] in _ = try await api.markOpened(messageId: messageId) }
@@ -1546,6 +1566,7 @@ final class AppModel: ObservableObject {
      * waits for the network. Nothing is written to the viewer's own account: no block, no strike (owner's decision).
      */
     func cameraDetected(userId: String, messageId: Int, reason: ViewOnceFlag = .camera) {
+        keyStore.markViewOnceOpened(messageId) // 8.1 (B1): destroyed counts as opened, here as on the server
         updateMessage(userId, where: { $0.id == messageId }) {
             $0.opened = true; $0.attachmentId = nil; $0.flag = reason.rawValue
         }
@@ -1671,8 +1692,11 @@ final class AppModel: ObservableObject {
     /// A photo in a 1:1 chat: downloaded, hash-checked, decrypted, cached. Nil if it can't be shown.
     func image(for m: Message) async -> UIImage? {
         guard let id = m.attachmentId else { return nil }
-        if let img = imageCache.object(forKey: id as NSString) { return img }
         guard let plain = await openNow(m).plain else { return nil }
+        // 8.1 (B1): only a picture SEALED as a picture is fetched and kept — a relabelled view-once never is. Checked
+        // before the cache too, so nothing kept by an older version is handed out either (`refuseKeep` clears it).
+        guard SealedKind.mayShowAsImage(plain, serverKind: m.serverKind) else { refuseKeep(id); return nil }
+        if let img = imageCache.object(forKey: id as NSString) { return img }
         let a = api
         guard let bytes = try? await attachmentBytes(id, plain: plain, persist: true, fetch: { try await a.attachment(id: id) }),
               let img = ImageTools.downsample(bytes, maxPixel: 1400) else { return nil }
@@ -1683,8 +1707,9 @@ final class AppModel: ObservableObject {
     /// A photo in a group chat.
     func image(for m: GroupMessage) async -> UIImage? {
         guard let id = m.attachmentId else { return nil }
-        if let img = imageCache.object(forKey: id as NSString) { return img }
         guard let plain = await openNow(m).plain else { return nil }
+        guard SealedKind.mayShowAsImage(plain, serverKind: m.serverKind) else { refuseKeep(id); return nil } // 8.1, B1
+        if let img = imageCache.object(forKey: id as NSString) { return img }
         let a = api, gid = m.groupId
         guard let bytes = try? await attachmentBytes(id, plain: plain, persist: true, fetch: { try await a.groupAttachment(id: gid, attachmentId: id) }),
               let img = ImageTools.downsample(bytes, maxPixel: 1400) else { return nil }
@@ -1694,6 +1719,8 @@ final class AppModel: ObservableObject {
 
     /// A view-once photo: fetched once, decrypted in memory only, never written anywhere. Throws with the reason if gone.
     func viewOncePhoto(_ m: Message) async throws -> UIImage {
+        // 8.1 (B1): never a second time on this phone, even if the server says it is unopened and still has the file
+        if keyStore.viewOnceOpened(m.id) { throw ApiError("You've already opened this photo. View-once photos can only be seen once.") }
         guard let id = m.attachmentId else { throw ApiError("This photo is no longer available.") }
         guard let plain = await openNow(m).plain else { throw ApiError("Couldn't open this photo.") }
         let a = api
@@ -1706,6 +1733,8 @@ final class AppModel: ObservableObject {
     func download(_ m: Message) async throws -> URL {
         guard let id = m.attachmentId else { throw ApiError("This file is no longer available.") }
         guard let plain = await openNow(m).plain else { throw ApiError("Couldn't open this file.") }
+        // 8.1 (B1): a view-once photo relabelled as a file or video must not reach the disk this way either.
+        guard SealedKind.mayKeepFile(plain, serverKind: m.serverKind) else { refuseKeep(id); throw ApiError(Self.notAFile) }
         let a = api
         return try await decryptedFile(id, plain: plain) { try await a.attachment(id: id) }
     }
@@ -1714,8 +1743,19 @@ final class AppModel: ObservableObject {
     func download(_ m: GroupMessage) async throws -> URL {
         guard let id = m.attachmentId else { throw ApiError("This file is no longer available.") }
         guard let plain = await openNow(m).plain else { throw ApiError("Couldn't open this file.") }
+        guard SealedKind.mayKeepFile(plain, serverKind: m.serverKind) else { refuseKeep(id); throw ApiError(Self.notAFile) } // 8.1, B1
         let a = api, gid = m.groupId
         return try await decryptedFile(id, plain: plain) { try await a.groupAttachment(id: gid, attachmentId: id) }
+    }
+
+    /// 8.1 (B1): what a refused download says. Plain words: the person sees it in place of the file.
+    static let notAFile = "This message can't be saved on your phone. Hey only keeps files that were sent as files."
+
+    /// 8.1 (B1): an attachment that must not be kept here — a view-once photo the server relabelled. Anything an older
+    /// version already kept of it, in memory or on disk, goes now.
+    private func refuseKeep(_ attachmentId: String) {
+        imageCache.removeObject(forKey: attachmentId as NSString)
+        MediaStore.remove(attachmentId: attachmentId)
     }
 
     private func decryptedFile(_ attachmentId: String, plain: Plain, fetch: @escaping () async throws -> Data) async throws -> URL {
@@ -1868,10 +1908,13 @@ final class AppModel: ObservableObject {
     }
 
     /// "What the server sees" for one message: everything it stores and sends for it to this phone (pretty JSON).
+    // 8.1 (B1): "kind" here is `serverKind` — what the SERVER holds. It used to be `m.kind`, which since the relabel fix
+    // is Hey's own verdict once a message is opened, so this record would have shown the server agreeing with Hey
+    // exactly when it didn't.
     func serverView(_ m: Message) -> String {
         var o: [String: JSONValue] = [
             "id": .int(Int64(m.id)), "sender_id": .string(m.senderId), "recipient_id": .string(m.recipientId),
-            "kind": .string(m.kind), "created_at": .string(HeyTime.iso(m.createdAt)), "text": .null,
+            "kind": .string(m.serverKind), "created_at": .string(HeyTime.iso(m.createdAt)), "text": .null,
         ]
         if let a = m.attachmentId { o["attachment_id"] = .string(a) }
         if m.size > 0 { o["size"] = .int(Int64(m.size)) }
@@ -1883,7 +1926,7 @@ final class AppModel: ObservableObject {
     func serverView(_ m: GroupMessage) -> String {
         var o: [String: JSONValue] = [
             "id": .int(Int64(m.id)), "group_id": .string(m.groupId), "sender_id": m.senderId.map { JSONValue.string($0) } ?? .null,
-            "kind": .string(m.kind), "created_at": .string(HeyTime.iso(m.createdAt)), "text": m.text.map { JSONValue.string($0) } ?? .null,
+            "kind": .string(m.serverKind), "created_at": .string(HeyTime.iso(m.createdAt)), "text": m.text.map { JSONValue.string($0) } ?? .null,
         ]
         if let a = m.attachmentId { o["attachment_id"] = .string(a) }
         if m.size > 0 { o["size"] = .int(Int64(m.size)) }

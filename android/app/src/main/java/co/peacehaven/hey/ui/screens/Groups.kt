@@ -705,10 +705,16 @@ fun GroupInfoScreen(vm: HeyViewModel, groupId: String) {
                     items(sorted, key = { "m:${it.id}" }) { m ->
                         val isMe = m.id == myId
                         val uname = m.username
+                        val memberOnline = vm.online[m.id] ?: m.online
+                        // The word as well as the green dot, so being online is not told by colour alone.
+                        val memberLine = listOfNotNull(
+                            "online".takeIf { memberOnline && !isMe },
+                            uname?.takeIf { it.isNotBlank() }?.let { "@$it" },
+                        ).joinToString(" · ")
                         ListRow(
                             title = { RowTitle(if (isMe) "You" else m.name, verified = m.verified) },
-                            subtitle = if (!uname.isNullOrBlank()) ({ RowSubtitle("@$uname") }) else null,
-                            leading = { AvatarImage(m.id, m.name, m.hasAvatar, { vm.avatar(it) }, HeySpace.ListAvatar, online = vm.online[m.id] ?: m.online) },
+                            subtitle = if (memberLine.isNotEmpty()) ({ RowSubtitle(memberLine) }) else null,
+                            leading = { AvatarImage(m.id, m.name, m.hasAvatar, { vm.avatar(it) }, HeySpace.ListAvatar, online = memberOnline) },
                             trailing = if (m.role == "admin") ({ Chip("Admin", HeyColors.CobaltSoft, HeyColors.CobaltDeep) }) else null,
                             onClick = if (isMe) null else ({ memberSheet = m }),
                         )
@@ -882,7 +888,8 @@ fun GroupChatScreen(vm: HeyViewModel, groupId: String) {
     }
 
     val micPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
-        if (ok && begin()) { recording = true; recordMs = 0 } else if (!ok) vm.showToast("Allow the microphone to record a voice note")
+        // Same words as the one-to-one chat: what is lost, and what still works.
+        if (ok && begin()) { recording = true; recordMs = 0 } else if (!ok) vm.showToast("Voice notes need the microphone. You can still type and send photos.")
     }
     LaunchedEffect(recording) {
         while (recording) {
@@ -923,7 +930,7 @@ fun GroupChatScreen(vm: HeyViewModel, groupId: String) {
             Box(Modifier.fillMaxWidth().background(HeyColors.Ink)) {
                 CipherField(Modifier.matchParentSize(), preset = CipherPreset.Strip)
                 Row(
-                    Modifier.fillMaxWidth().statusBarsPadding().height(64.dp).padding(horizontal = 4.dp),
+                    Modifier.fillMaxWidth().statusBarsPadding().heightIn(min = 64.dp).padding(horizontal = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     IconBtn(Icons.AutoMirrored.Outlined.ArrowBack, "Back", { vm.back() }, tint = HeyColors.Surface)
@@ -1201,6 +1208,7 @@ fun GroupChatScreen(vm: HeyViewModel, groupId: String) {
             readable = if (sees.deleted) "Deleted" else vm.previewText(vm.openedOf(sees), sees.kind),
             raw = vm.serverView(sees),
             onDismiss = { serverSees = null },
+            tamperNote = tamperNote(sees.kindTampered, sees.serverKind, sees.kind),
         )
     }
 

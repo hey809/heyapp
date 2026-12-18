@@ -1221,6 +1221,27 @@ enum SealedKind {
         fact != nil && effective(serverKind: serverKind, fact: fact) != serverKind
     }
 
+    /**
+     * 8.1 — the gate in front of every download that ends up ON THIS PHONE (the image cache, `MediaStore`). On
+     * Android a relabelled view-once photo could be fetched and saved as an ordinary picture before its bubble switched;
+     * on iOS `AppModel.image(for:)` and `download(_:)` checked no kind at all. Both now pass the OPENED plaintext here:
+     * `plain` is authenticated by the envelope, so this is the sealed kind and nothing the server can change.
+     */
+    static func sealed(_ plain: Plain, serverKind: String) -> String {
+        effective(serverKind: serverKind, fact: Fact(t: plain.t, kind: plain.kind))
+    }
+
+    /// May this attachment be fetched, decrypted and kept as an ordinary picture? Only if it was sealed as one.
+    static func mayShowAsImage(_ plain: Plain, serverKind: String) -> Bool {
+        plain.isFile && sealed(plain, serverKind: serverKind) == "image"
+    }
+
+    /// May this attachment be written to the phone as a file (video, voice note, document, picture)? Never a view-once
+    /// — whatever either label says, a view-once photo lives in memory only (`AppModel.viewOncePhoto`).
+    static func mayKeepFile(_ plain: Plain, serverKind: String) -> Bool {
+        plain.isFile && sealed(plain, serverKind: serverKind) != "viewonce"
+    }
+
     private final class Store: @unchecked Sendable {
         let lock = NSLock()
         var facts: [Envelope: Fact] = [:]

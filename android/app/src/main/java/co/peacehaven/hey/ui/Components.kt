@@ -48,6 +48,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
@@ -124,13 +125,19 @@ fun Avatar(initials: String, tone: Color, size: Dp = 44.dp, online: Boolean = fa
     }
 }
 
-/** Green online dot with a white ring, positioned at the bottom-end of the avatar — never clipped by it. */
+/**
+ * Green online dot with a white ring, positioned at the bottom-end of the avatar — never clipped by it.
+ *
+ * It is named "online" for screen readers (ACCESSIBILITY.md shared item 3): before, being online was a green dot and
+ * nothing else, so TalkBack never said it. Rows are clickable and merge their children, so the row is read as
+ * "…, online". Lists whose subtitle is free also write the word (People, group members) — see DESIGN.md.
+ */
 @Composable
 fun OnlineDot(avatarSize: Dp, ring: Color = HeyColors.White, modifier: Modifier = Modifier) {
     val outer = maxOf(13f, avatarSize.value * 0.28f).dp
     val border = 3.dp
     Box(
-        modifier.size(outer).clip(CircleShape).background(ring),
+        modifier.size(outer).clip(CircleShape).background(ring).semantics { contentDescription = "online" },
         contentAlignment = Alignment.Center,
     ) {
         Box(Modifier.size(outer - border).clip(CircleShape).background(HeyColors.Online))
@@ -430,9 +437,12 @@ fun Toggle(label: String, detail: String, value: Boolean, enabled: Boolean = tru
             colors = SwitchDefaults.colors(
                 checkedTrackColor = HeyColors.Blue600,
                 checkedThumbColor = HeyColors.White,
-                uncheckedTrackColor = HeyColors.LineStrong,
-                uncheckedThumbColor = HeyColors.White,
-                uncheckedBorderColor = HeyColors.LineStrong,
+                // Off must be as readable as on (ACCESSIBILITY.md A2): a Slate outline and thumb on the pale track —
+                // 5.95:1 and 4.86:1 — where white-on-LineStrong was 1.52:1, i.e. a switch you could not see. Same
+                // tokens as SwitchRow in Kit.kt.
+                uncheckedTrackColor = HeyColors.Line,
+                uncheckedThumbColor = HeyColors.Slate,
+                uncheckedBorderColor = HeyColors.Slate,
             ),
         )
     }

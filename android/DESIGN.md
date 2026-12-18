@@ -47,6 +47,17 @@ Mono only for codes (invite code, pair alias, OTP).
 
 Spacing: 4 dp grid. Screen gutter 16 dp. List rows 72 dp min. Avatars: 50 dp in lists, 38–40 dp in top bars, 96 dp on profiles. Touch targets ≥ 48 dp (`IconBtn` is 48).
 
+**Heights are minimums, never exact, wherever there is text.** `heightIn(min = …)`, not `height(…)`: top bars
+`min = 64.dp`, `SearchField` `min = 48.dp`, the country-code button `min = 56.dp`. An exact height clips the text
+once someone turns the font size up, and the two-line bars (`ScreenTopBar`, the chat and group-chat headers) clip
+first. Icon-only rows may stay exact. (8.0; iOS made the same change.)
+
+**Control outlines and "off" states use `Slate`, not `LineStrong`.** Anything whose outline is the only thing that
+shows where it is or what state it is in — an unfocused text field, an unchecked checkbox, an off switch (thumb and
+outline) — needs 3:1 against the page (WCAG 1.4.11). `LineStrong` is 1.52:1; `Slate` is 5.95:1 on white and
+5.41:1 on Ground. `Line` / `LineStrong` stay for dividers and *disabled* controls, which are exempt and should look
+faint. Focused stays `Ink`, on stays `Cobalt`.
+
 ## Kit (use these — do not hand-roll lookalikes)
 `TabTopBar`, `ScreenTopBar`, `ListRow` + `RowTitle` + `RowSubtitle`, `UnreadBadge`, `SectionHeader`, `SettingsRow`, `SwitchRow`, `InsetDivider`,
 `SearchField`, `EmptyState`, `Fab`, `ConfirmDialog`, `HeySheet` + `SheetAction`, `SealBadge`, `SealMark`, `ListBottomPadding`.
@@ -86,3 +97,91 @@ Existing: `T`, `HeyButton` (PRIMARY is Ink now; 50/36 dp), `IconBtn`, `AvatarIma
 **Calls:** `TabTopBar("Calls")`. Rows: avatar, name, arrow icon (missed = Danger) + "Today, 14:05", trailing call-back icon button. Empty state.
 
 **Onboarding (phone → code → profile → face → ID):** Ink full-bleed welcome, white sheet for forms, one decision per screen, primary button pinned to the bottom above the keyboard.
+
+## Words for permissions, failures and waiting (8.0)
+- **A permission prompt says three things:** what Hey does with it, what still works if you say no, and (if it
+  can be changed later) where. The quiet button on a question says **"Not now"**, not "Cancel" —
+  `ConfirmDialog(dismissLabel = "Not now")`. "Cancel" is for confirming something destructive.
+- **Every claim in a permission prompt is checked against the code before it ships.** The notification prompt says
+  a notification "never shows what was said — at most who it is from". True because `notify/HeyNotifications.kt`
+  sets the body to the fixed text "New message", and the title is the sender only when the notification setting
+  allows it, otherwise "Hey" (`HeyViewModel.notifyIncoming`). If either changes, the prompt must.
+- **A toast is one short line.** `showToast` clears after 2.8 s — about ten words. Anything longer, or anything the
+  person needs to act on later (such as "turn it back on in Settings"), belongs on a surface that stays.
+- **A list never draws nothing.** Loading shows a line of text; empty shows `EmptyState`; failed says what happened
+  and offers "Try again". `Loading()` (in `Slash.kt`) is `fillMaxSize` and measures to nothing inside a
+  `LazyColumn` item — inside a list, use a row with its own height (see `ChatsScreen`).
+
+## The step counter (8.0)
+Creating an account shows "Step N of 5" above each headline: number → code → profile → face → ID. Logging in shows
+**no number**, because what a returning account still owes is decided by `HeyViewModel.nextStage` from the account
+itself — a login can finish at the code or carry on through all five — and a counter that guesses wrong is worse
+than none. Settings → Verification shows no number either.
+
+- The rule is `Onboarding` in `ui/screens/SignIn.kt`, plain Kotlin, tested by
+  `app/src/test/java/co/peacehaven/hey/OnboardingStepsTest.kt` (8 tests).
+- **Known duplication:** steps 4–5 are written out again in `Verification.kt` (`onboardingStep`). It cannot call
+  `Onboarding`, because the type-check harness (`run-ui73.sh`) replaces `SignIn.kt` with a stub that does not
+  declare it, and a reference would turn that harness red. Both derive the order from `Stage`, so only the total
+  (5) is repeated. Once the app builds for real, delete `onboardingStep` and call `Onboarding.stepLabel`.
+- On the ID screens the step rides in `ScreenTopBar`'s subtitle; on the white onboarding pages it is a Caption
+  line above the headline.
+
+## 8.0 audit — what was weak, and what was done about it
+Written before changing anything, then kept as the record. Most of the app was already in good shape: the kit, the
+type scale, the face-consent page, the view-once refusal copy and the empty states were sound and were left alone.
+
+**First five minutes**
+- *No screen said where you were or how much was left.* Sign-up is five steps and none was numbered; the face
+  challenge's own "Step 2 of 4" (poses inside one check) was the only count, and it read as the whole journey.
+  → Step counter, above.
+- *The profile page did not say the name has to match the ID.* The ID check compares them, so a nickname failed
+  the ID step minutes later for a reason the person never saw. → Helper text under "Full name".
+- *The ID screen did not earn the ID photo.* The data promises were on the consent page before the face check —
+  possibly minutes earlier, and never seen at all when coming in from Settings → Verification. → The same promises,
+  in the same words, on the screen that asks for the photo (deleted after the check; ID number never kept; stays on
+  Hey's server).
+- *The first screen after sign-up could be blank.* Chats drew nothing at all while loading. → "Loading your chats…".
+- *Every cold start flashed the wrong navy.* `windowBackground` was `#0B1F4B`, the app's Ink is `#111A2E`. → New
+  `@color/ink`; the launcher icon keeps its own colour.
+
+**Permission prompts**
+- *Notifications* asked "Allow Hey to notify you about messages and calls?" with "Cancel": nothing on what is shown,
+  nothing on what happens if you refuse. → Rewritten, "Not now".
+- *Microphone, refused:* "Allow the microphone to record a voice note" — an instruction with nothing to act on.
+  → "Voice notes need the microphone. You can still type and send photos."
+- *Camera for the ID:* said what was wanted but not that there is a way round it. → Says nothing is sent before
+  "Use photo", and that a photo from the phone works instead.
+- Camera for the face check, QR scanning and view-once already handled refusal well; unchanged.
+
+**Accessibility (from docs/ACCESSIBILITY.md, in the orchestrator's order)**
+- View-once: the fixed 10-second close is gone; the photo stays until closed or left, and every room check still
+  closes it at once. "Once" is still enforced by `markOpened` on the way out. The header says "Showing"/"Paused"
+  (a live region). **iOS still has the 10-second timer** — the two apps now differ until iOS follows.
+- View-once watermark: hidden from screen readers (`clearAndSetSemantics`) — it was the viewer's name and number
+  read out 16 times.
+- Top bars: minimum heights at all eight sites, including the **group-chat header**, the ID camera, the ID review
+  and the QR scanner, which the audit's list did not name.
+- Online: the dot is named "online" for TalkBack everywhere; the People and group-member lists also write the word.
+  The chat list does not — its subtitle is the message preview — so there the dot (present or absent, a shape
+  difference, not only a colour one) plus the chat header's "online" carry it.
+- Video call: End call has its own row; the widest row is now 236 dp.
+- Contrast: switches, field outlines, the country-code button and the **Terms checkbox** moved to `Slate`.
+- Face check: from 20 s left in a step, "N seconds left for this step" and **"I need more time"**, which restarts
+  the step's clock (repeatable). The server session still bounds the whole check — its lifetime is the backend's.
+
+**"What the server sees" and relabelled messages (B1, SECURITY-AUDIT.md)**
+- The panel's raw JSON shows `serverKind` — the server's own, untrusted label — not the sealed kind. Showing the
+  sealed kind there made the server look more honest than it is.
+- When the two disagree (`kindTampered`), the panel opens with "This message's label was altered by the server"
+  and one plain sentence: what the server said, what the sender sealed, and that Hey goes by the sealed one
+  (`tamperNote` in `Chat.kt`, shared with group chats).
+- `HeyViewModel.image` / `groupImage` refuse anything whose sealed kind is not "image", so a view-once photo the
+  server relabelled as a photo is never fetched with `persist = true`.
+
+**Left open, on purpose (each is a structural change in a file no harness can type-check)**
+- A refused microphone needs a lasting hint in the composer with a link to the app's settings, not only a toast.
+- Audit items not on the orchestrator's list: A5 small buttons 44 → 48 dp, A6 placeholders on Ground, A7 red
+  view-once cards at 4.46:1, A8 dead Send button, A9 bubble tap that does nothing, A10 group photo badge, A11 call
+  status not announced, A12 smaller items.
+- Strings live in Kotlin, not `res/values/strings.xml`; translation needs them moved. Not tonight.

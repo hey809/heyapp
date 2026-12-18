@@ -379,32 +379,40 @@ fun CallScreen(vm: HeyViewModel, call: Call) {
                     ) { accepted = true; vm.answerCall() }
                 }
             } else {
-                Row(
-                    Modifier
-                        .padding(bottom = 8.dp)
-                        .clip(RoundedCornerShape(32.dp))
-                        .background(Color.White.copy(alpha = 0.08f))
-                        .padding(horizontal = 10.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    CallControl(if (muted) Icons.Outlined.MicOff else Icons.Outlined.Mic, if (muted) "Unmute" else "Mute", active = muted) { calls.toggleMute() }
-                    CallControl(Icons.AutoMirrored.Outlined.VolumeUp, if (speaker) "Turn speaker off" else "Turn speaker on", active = speaker) { calls.toggleSpeaker() }
-                    if (!call.isVideo) {
-                        CallControl(Icons.Outlined.TheaterComedy, if (style == VoiceStyle.OFF) "Voice mask" else "Voice mask: ${style.label}", active = style != VoiceStyle.OFF) { maskOpen = true }
-                    }
-                    if (call.isVideo) {
-                        CallControl(
-                            if (cameraOff) Icons.Outlined.VideocamOff else Icons.Outlined.Videocam,
-                            if (cameraOff) "Turn camera on" else "Turn camera off",
-                            active = cameraOff,
-                        ) { calls.toggleCamera() }
-                        CallControl(Icons.Outlined.Cameraswitch, "Switch camera", active = false) { calls.switchCamera() }
-                        CallControl(Icons.Outlined.PictureInPictureAlt, "Minimise", active = false) {
-                            activity?.enterPipIfVideoCall()
+                // End call sits on its own row under the controls, as on iOS (CallScreen.swift). In one row, a video
+                // call needed five 48 dp controls + the 64 dp End button + spacing + padding ≈ 404 dp, which is wider
+                // than a 360 dp or 393 dp phone: the row overflowed and the End button — the one control that must
+                // always be whole — lost a third of itself off the edge (ACCESSIBILITY.md A3). The widest row now is
+                // four controls, 236 dp.
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Row(
+                        Modifier
+                            .clip(RoundedCornerShape(32.dp))
+                            .background(Color.White.copy(alpha = 0.08f))
+                            .padding(horizontal = 10.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        CallControl(if (muted) Icons.Outlined.MicOff else Icons.Outlined.Mic, if (muted) "Unmute" else "Mute", active = muted) { calls.toggleMute() }
+                        CallControl(Icons.AutoMirrored.Outlined.VolumeUp, if (speaker) "Turn speaker off" else "Turn speaker on", active = speaker) { calls.toggleSpeaker() }
+                        if (!call.isVideo) {
+                            CallControl(Icons.Outlined.TheaterComedy, if (style == VoiceStyle.OFF) "Voice mask" else "Voice mask: ${style.label}", active = style != VoiceStyle.OFF) { maskOpen = true }
+                        }
+                        if (call.isVideo) {
+                            CallControl(
+                                if (cameraOff) Icons.Outlined.VideocamOff else Icons.Outlined.Videocam,
+                                if (cameraOff) "Turn camera on" else "Turn camera off",
+                                active = cameraOff,
+                            ) { calls.toggleCamera() }
+                            CallControl(Icons.Outlined.Cameraswitch, "Switch camera", active = false) { calls.switchCamera() }
+                            CallControl(Icons.Outlined.PictureInPictureAlt, "Minimise", active = false) {
+                                activity?.enterPipIfVideoCall()
+                            }
                         }
                     }
+                    Spacer(Modifier.height(16.dp))
                     RoundCallButton(Icons.Outlined.CallEnd, "End call", HeyColors.Danger, 64.dp) { vm.endCall() }
+                    Spacer(Modifier.height(8.dp))
                 }
             }
         }

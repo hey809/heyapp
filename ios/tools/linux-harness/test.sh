@@ -42,7 +42,7 @@ for f in "${FILES[@]}"; do
 done
 
 # Each test file becomes one XCTMain entry; `@testable import Hey` goes (everything is one module here).
-SUITES=(CoreTests UITests)
+SUITES=(CoreTests UITests ViewOnceTests)
 {
   echo "import XCTest"
   echo "XCTMain(["

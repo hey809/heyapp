@@ -265,7 +265,9 @@ fun ChatScreen(vm: HeyViewModel, userId: String) {
     }
 
     val micPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
-        if (ok && begin()) { recording = true; recordMs = 0 } else if (!ok) vm.showToast("Allow the microphone to record a voice note")
+        // Refused: say what is lost and what still works, not just "allow the microphone". Kept to one short line
+        // because showToast clears after 2.8 s — the way to undo it belongs on a surface that stays (see DESIGN.md).
+        if (ok && begin()) { recording = true; recordMs = 0 } else if (!ok) vm.showToast("Voice notes need the microphone. You can still type and send photos.")
     }
     LaunchedEffect(recording) {
         while (recording) {
@@ -297,7 +299,7 @@ fun ChatScreen(vm: HeyViewModel, userId: String) {
             Box(Modifier.fillMaxWidth().background(HeyColors.Ink)) {
                 CipherField(Modifier.matchParentSize(), preset = CipherPreset.Strip)
                 Row(
-                    Modifier.fillMaxWidth().statusBarsPadding().height(64.dp).padding(horizontal = 4.dp),
+                    Modifier.fillMaxWidth().statusBarsPadding().heightIn(min = 64.dp).padding(horizontal = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     IconBtn(Icons.AutoMirrored.Outlined.ArrowBack, "Back", { vm.back() }, tint = HeyColors.Surface)
@@ -622,6 +624,7 @@ fun ChatScreen(vm: HeyViewModel, userId: String) {
             readable = if (sees.deleted) "Deleted" else vm.previewText(vm.openedOf(sees), sees.kind),
             raw = vm.serverView(sees),
             onDismiss = { serverSees = null },
+            tamperNote = tamperNote(sees.kindTampered, sees.serverKind, sees.kind),
         )
     }
 
@@ -671,13 +674,25 @@ private fun LockNotice(text: String, enabled: Boolean) {
  * for this message (no text; one envelope addressed to this phone).
  */
 @Composable
-fun ServerSeesSheet(readable: String, raw: String, onDismiss: () -> Unit) {
+fun ServerSeesSheet(readable: String, raw: String, onDismiss: () -> Unit, tamperNote: String? = null) {
     HeySheet(onDismiss = onDismiss) {
         Column(
             Modifier.fillMaxWidth().heightIn(max = 560.dp).verticalScroll(rememberScrollState()).padding(horizontal = HeySpace.Gutter),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             T("What the server sees", size = HeyType.Headline, weight = FontWeight.SemiBold, color = HeyColors.Ink)
+            // B1: the server's label for this message disagrees with what the sender sealed inside it. This is the
+            // kind of thing Hey exists to show, so it is said in words at the top of the panel. Ink on DangerBg:
+            // Danger-on-DangerBg is 4.46:1 (ACCESSIBILITY.md A7), so the words carry it, not the red.
+            if (tamperNote != null) {
+                Column(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(HeyColors.DangerBg).padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    T("This message's label was altered by the server", size = HeyType.Secondary, weight = FontWeight.SemiBold, color = HeyColors.Ink)
+                    T(tamperNote, size = HeyType.Secondary, color = HeyColors.Ink, lineHeight = 20.sp)
+                }
+            }
             T("On this phone", Modifier.padding(top = 4.dp), size = HeyType.Caption, weight = FontWeight.SemiBold, color = HeyColors.Slate)
             T(readable, size = HeyType.Body, color = HeyColors.Ink, lineHeight = 22.sp)
             T("On the server", Modifier.padding(top = 8.dp), size = HeyType.Caption, weight = FontWeight.SemiBold, color = HeyColors.Slate)
@@ -688,6 +703,26 @@ fun ServerSeesSheet(readable: String, raw: String, onDismiss: () -> Unit) {
         }
     }
 }
+
+/** A message kind in plain words, for the "label was altered" note. Unknown kinds are shown as they are. */
+private fun kindWords(kind: String): String = when (kind) {
+    "text" -> "a message"
+    "image" -> "a photo"
+    "viewonce" -> "a view-once photo"
+    "video" -> "a video"
+    "audio" -> "a voice note"
+    "file" -> "a file"
+    else -> "“$kind”"
+}
+
+/**
+ * The second line of the "label was altered" note in [ServerSeesSheet], or null when the labels agree. Hey goes by
+ * the sealed kind (`SealedKind.kindOf` in net/Models.kt), which is what this says.
+ */
+internal fun tamperNote(tampered: Boolean, serverKind: String, sealedKind: String): String? =
+    if (!tampered) null
+    else "The server says this is ${kindWords(serverKind)}, but the sender sealed it as ${kindWords(sealedKind)}. " +
+        "Hey treats it as what the sender sealed."
 
 @Composable
 private fun Notice(text: String) {

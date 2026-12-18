@@ -1556,6 +1556,9 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
         val id = m.attachmentId ?: return null
         images.get(id)?.let { return it }
         val plain = (openNow(m) as? Opened.Ok)?.plain ?: return null
+        // Once opened, `kind` is the SEALED kind (B1). A view-once photo the server relabelled as "image" would
+        // otherwise be fetched here with persist = true and written to this phone — so ordinary photos only.
+        if (m.kind != "image") return null
         val bytes = runCatching { attachmentBytes(id, plain, persist = true) { api.attachment(id) } }.getOrNull() ?: return null
         val bmp = decode(bytes, 1400) ?: return null
         images.put(id, bmp)
@@ -1914,7 +1917,7 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
                 put("id", JsonPrimitive(m.id))
                 put("sender_id", JsonPrimitive(m.senderId))
                 put("recipient_id", JsonPrimitive(m.recipientId))
-                put("kind", JsonPrimitive(m.kind))
+                put("kind", JsonPrimitive(m.serverKind)) // the server's own, untrusted label (B1) — not the sealed kind
                 m.attachmentId?.let { put("attachment_id", JsonPrimitive(it)) }
                 if (m.size > 0) put("size", JsonPrimitive(m.size))
                 put("created_at", JsonPrimitive(m.createdAt))
@@ -1931,7 +1934,7 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
                 put("id", JsonPrimitive(m.id))
                 put("group_id", JsonPrimitive(m.groupId))
                 put("sender_id", m.senderId?.let { JsonPrimitive(it) } ?: JsonNull)
-                put("kind", JsonPrimitive(m.kind))
+                put("kind", JsonPrimitive(m.serverKind)) // the server's own, untrusted label (B1) — not the sealed kind
                 m.attachmentId?.let { put("attachment_id", JsonPrimitive(it)) }
                 if (m.size > 0) put("size", JsonPrimitive(m.size))
                 put("created_at", JsonPrimitive(m.createdAt))
@@ -2362,6 +2365,8 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
         val id = m.attachmentId ?: return null
         images.get(id)?.let { return it }
         val plain = (openNow(m) as? Opened.Ok)?.plain ?: return null
+        // As in image(m): a relabelled view-once photo must never be fetched with persist = true. Ordinary photos only.
+        if (m.kind != "image") return null
         val bytes = runCatching { attachmentBytes(id, plain, persist = true) { api.groupAttachment(groupId, id) } }.getOrNull() ?: return null
         val bmp = decode(bytes, 1400) ?: return null
         images.put(id, bmp)

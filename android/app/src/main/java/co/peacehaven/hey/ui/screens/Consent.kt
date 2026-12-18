@@ -106,7 +106,9 @@ fun TermsConsent(vm: HeyViewModel, modifier: Modifier = Modifier, onDark: Boolea
                 onCheckedChange = null, // the row owns the toggle, so the box is not a second target
                 colors = CheckboxDefaults.colors(
                     checkedColor = HeyColors.Cobalt,
-                    uncheckedColor = if (onDark) HeyColors.OnDarkMuted else HeyColors.LineStrong,
+                    // The empty box is the one control a new user must find to continue, so its outline needs 3:1
+                    // (WCAG 1.4.11). LineStrong was 1.52:1 on white; Slate is 5.95:1 — the token fields and switches use.
+                    uncheckedColor = if (onDark) HeyColors.OnDarkMuted else HeyColors.Slate,
                     checkmarkColor = Color.White,
                 ),
             )

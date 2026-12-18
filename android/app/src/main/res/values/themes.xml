@@ -6,7 +6,7 @@
       Removing them would regress every device below Android 15. Lint will flag them; that is expected.
     -->
     <style name="Theme.Hey" parent="android:Theme.Material.Light.NoActionBar">
-        <item name="android:windowBackground">@color/navy</item>
+        <item name="android:windowBackground">@color/ink</item>
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
     </style>

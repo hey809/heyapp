@@ -536,6 +536,26 @@ struct ServerSeesSheet: View {
                     .textSelection(.enabled)
                 Text("On the server").font(HeyFont.body(HeyType.caption, .semibold)).foregroundColor(HeyColors.slate)
                     .padding(.top, 8)
+                // 8.1 (B1): the server's label, in words — it is the one thing in the record the server can change
+                // without breaking the seal, so it is spelled out rather than left inside the JSON.
+                Text("Labelled as: \(KindLabel.words(item.serverKind))")
+                    .font(HeyFont.body(HeyType.secondary, relativeTo: .subheadline))
+                    .foregroundColor(HeyColors.ink)
+                if item.kindTampered {
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: "exclamationmark.shield.fill")
+                            .foregroundColor(HeyColors.danger)
+                            .accessibilityHidden(true)
+                        Text(KindLabel.tamperNotice(sealed: item.kind))
+                            .font(HeyFont.body(HeyType.secondary, .medium, relativeTo: .subheadline))
+                            .foregroundColor(HeyColors.danger) // 4.60:1 on dangerBg
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(RoundedRectangle(cornerRadius: 12).fill(HeyColors.dangerBg))
+                    .accessibilityElement(children: .combine)
+                }
                 Text(model.serverView(item))
                     .font(HeyFont.mono(12, relativeTo: .caption))
                     .foregroundColor(HeyColors.ink)

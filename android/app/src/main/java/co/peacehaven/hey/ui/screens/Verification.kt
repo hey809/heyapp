@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -76,6 +77,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -88,7 +90,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import co.peacehaven.hey.HeyViewModel
 import co.peacehaven.hey.Screen
+import co.peacehaven.hey.Stage
 import co.peacehaven.hey.net.ApiError
+import co.peacehaven.hey.net.AuthIntent
 import co.peacehaven.hey.net.Dob
 import co.peacehaven.hey.net.DocType
 import co.peacehaven.hey.net.FaceFrame
@@ -147,13 +151,44 @@ private const val RATE_LIMITED = 429
 /** What to show for a failed call. */
 private fun problemOf(e: Throwable): String = (e as? ApiError)?.message ?: "Something went wrong. Try again."
 
+/**
+ * "Step 4 of 5" when the face or ID check is part of creating an account, and null everywhere else: reached from
+ * Settings → Verification there is no sequence to count, and for a login what still has to be done depends on the
+ * account, so a number there could be wrong. A wrong count is worse than none.
+ *
+ * The ORDER comes from [Stage], so it cannot drift away from the real flow; only the total is written out here.
+ * `ui/screens/SignIn.kt` holds the same rule for steps 1–3 (`Onboarding`) and would be the natural home for this
+ * one too, but the type-check harness replaces that file with a stub, so this file cannot reference it. See
+ * DESIGN.md → "The step counter".
+ */
+private fun onboardingStep(stage: Stage, intent: AuthIntent?): String? {
+    if (intent != AuthIntent.SIGNUP) return null
+    return when (stage) {
+        Stage.FACE -> "Step 4 of 5"
+        Stage.ID -> "Step 5 of 5"
+        else -> null
+    }
+}
+
+/** The step caption above an onboarding headline. Draws nothing when the step is not known. */
+@Composable
+private fun StepCaption(step: String?) {
+    if (step == null) return
+    T(
+        step,
+        size = HeyType.Caption, weight = FontWeight.SemiBold, color = HeyColors.Slate,
+        align = TextAlign.Center, letterSpacing = 0.4.sp,
+    )
+    Spacer(Modifier.height(4.dp))
+}
+
 // =====================================================================================================
 // Consent
 // =====================================================================================================
 
 /** Plain-language biometric consent. Nothing is captured or uploaded before "I agree". */
 @Composable
-private fun ConsentScreen(busy: Boolean, problem: String?, onBack: () -> Unit, onAgree: () -> Unit, onNotNow: () -> Unit) {
+private fun ConsentScreen(busy: Boolean, problem: String?, onBack: () -> Unit, onAgree: () -> Unit, onNotNow: () -> Unit, step: String? = null) {
     StatusBarIcons(darkIcons = true)
     Column(Modifier.fillMaxSize().background(HeyColors.Surface).navigationBarsPadding()) {
         BackRow(onBack = onBack)
@@ -161,6 +196,9 @@ private fun ConsentScreen(busy: Boolean, problem: String?, onBack: () -> Unit, o
             Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp),
             verticalArrangement = Arrangement.spacedBy(18.dp),
         ) {
+            if (step != null) {
+                T(step, size = HeyType.Caption, weight = FontWeight.SemiBold, color = HeyColors.Slate, letterSpacing = 0.4.sp)
+            }
             OnbHero("Before we check your face")
             ConsentPoint(
                 "What Hey collects",
@@ -218,6 +256,15 @@ private val OvalShape = GenericShape { size, _ -> addOval(Rect(0f, 0f, size.widt
 /** A step may take this long before the app says "Let's try that again" and asks for a new session. */
 private const val STEP_TIMEOUT_MS = 30_000L
 
+/**
+ * From this many seconds left, the step says so and offers "I need more time" (ACCESSIBILITY.md shared item 2).
+ * 20, not 10: WCAG 2.2.1 asks for a warning with at least 20 seconds to act on it. Before this the step simply ran
+ * out with no warning, and someone with a tremor, limited neck movement or following the prompt by ear was sent back
+ * to the start. "I need more time" restarts this step's clock and can be used again; the server's session is the
+ * real bound on a liveness check, and its lifetime is the backend's to set.
+ */
+private const val STEP_WARN_SECONDS = 20
+
 /** About 3–4 pose frames a second, one in flight at a time. */
 private const val POSE_INTERVAL_MS = 280L
 
@@ -251,11 +298,15 @@ private fun FaceChallengeView(
     var progress by remember { mutableFloatStateOf(0f) }
     var hint by remember { mutableStateOf<String?>(null) }
     var finished by remember { mutableStateOf(false) }
+    // When the current step began. State, not a local of the loop below, so the screen can show the time left and
+    // "I need more time" can move it; the loop reads it fresh on every pass, so a reset takes effect at once.
+    var stepStarted by remember { mutableStateOf(0L) }
+    var secondsLeft by remember { mutableIntStateOf((STEP_TIMEOUT_MS / 1000).toInt()) }
 
     LaunchedEffect(ready) {
         if (!ready) return@LaunchedEffect
         val kept = HashMap<String, ArrayList<ByteArray>>()
-        var stepStarted = SystemClock.elapsedRealtime()
+        stepStarted = SystemClock.elapsedRealtime()
         var misses = 0
         while (true) {
             val current = step ?: break
@@ -308,6 +359,17 @@ private fun FaceChallengeView(
             }
             val wait = POSE_INTERVAL_MS - (SystemClock.elapsedRealtime() - sentAt)
             if (wait > 0) delay(wait)
+        }
+    }
+
+    // The time left in this step, from the same clock the loop above enforces.
+    LaunchedEffect(ready, finished) {
+        while (ready && !finished) {
+            if (stepStarted > 0L) {
+                val used = SystemClock.elapsedRealtime() - stepStarted
+                secondsLeft = ((STEP_TIMEOUT_MS - used + 999) / 1000).toInt().coerceAtLeast(0)
+            }
+            delay(250)
         }
     }
 
@@ -369,6 +431,29 @@ private fun FaceChallengeView(
                 color = if (tip != null) HeyColors.Warn else HeyColors.Slate, align = TextAlign.Center,
             )
         }
+        // A warning with time to act on it, and one tap for more time (STEP_WARN_SECONDS). The space is reserved
+        // so nothing jumps when it appears. Outside the live region above on purpose: the number ticks every second,
+        // so for TalkBack it carries a FIXED description — announced once when it appears, not once a second.
+        Box(Modifier.fillMaxWidth().heightIn(min = 96.dp).padding(top = 12.dp), contentAlignment = Alignment.TopCenter) {
+            if (ready && !finished && shown != null && secondsLeft in 1..STEP_WARN_SECONDS) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    T(
+                        if (secondsLeft == 1) "1 second left for this step" else "$secondsLeft seconds left for this step",
+                        Modifier.semantics {
+                            contentDescription = "Time is running out for this step"
+                            liveRegion = LiveRegionMode.Polite
+                        },
+                        size = 14.sp, color = HeyColors.Slate, align = TextAlign.Center,
+                    )
+                    HeyButton(
+                        "I need more time",
+                        onClick = { stepStarted = SystemClock.elapsedRealtime() },
+                        variant = Variant.OUTLINE,
+                        small = true,
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -388,6 +473,7 @@ private fun FacePage(
     onBack: () -> Unit,
     toast: String?,
     buttons: @Composable () -> Unit,
+    step: String? = null,
     content: @Composable () -> Unit,
 ) {
     StatusBarIcons(darkIcons = true)
@@ -397,6 +483,7 @@ private fun FacePage(
             Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
+            StepCaption(step)
             OnbHero(title, align = TextAlign.Center)
             if (subtitle != null) {
                 Spacer(Modifier.height(8.dp))
@@ -568,18 +655,21 @@ fun FaceVerifyFlow(
     }
 
     val first = (vm.me?.name ?: "").trim().substringBefore(' ').takeIf { it.isNotBlank() }
+    // "Step 4 of 5" only while this is part of creating an account; null from Settings → Verification.
+    val step = onboardingStep(vm.stage, vm.authIntent)
     when (phase) {
         FacePhase.LOADING -> FacePage("Verify it's you", null, onBack, vm.toast, buttons = {}) {
             T("One moment…", size = 15.sp, color = HeyColors.Slate)
         }
 
-        FacePhase.CONSENT -> ConsentScreen(busy, problem, onBack = onBack, onAgree = { agree() }, onNotNow = onLater)
+        FacePhase.CONSENT -> ConsentScreen(busy, problem, step = step, onBack = onBack, onAgree = { agree() }, onNotNow = onLater)
 
         FacePhase.READY -> FacePage(
             title = if (first != null) "Verify it's you, $first" else "Verify it's you",
             subtitle = "Hold the phone at eye level and follow a few short prompts. The ring fills as you do each one.",
             onBack = onBack,
             toast = vm.toast,
+            step = step,
             buttons = {
                 when {
                     camera.granted && !cameraFailed ->
@@ -603,6 +693,7 @@ fun FaceVerifyFlow(
             subtitle = null,
             onBack = onBack,
             toast = vm.toast,
+            step = step,
             buttons = { Footnote("Your photos go to Hey's server for the check and are deleted right after it.") },
         ) {
             key(run) {
@@ -627,6 +718,7 @@ fun FaceVerifyFlow(
             subtitle = "Next, your ID. Your badge appears when both are done.".takeIf { vm.me?.idVerified != true },
             onBack = onBack,
             toast = vm.toast,
+            step = step,
             buttons = { HeyButton(passedLabel, onClick = onPassed, modifier = Modifier.fillMaxWidth()) },
         ) {
             ResultMark(Icons.Outlined.Check, HeyColors.Success, "Passed")
@@ -637,6 +729,7 @@ fun FaceVerifyFlow(
             subtitle = problem,
             onBack = onBack,
             toast = vm.toast,
+            step = step,
             buttons = {
                 if (canRetry) HeyButton(if (busy) "Starting…" else "Try again", onClick = { start() }, enabled = !busy, modifier = Modifier.fillMaxWidth())
                 HeyButton(laterLabel, onClick = onLater, variant = Variant.GHOST, enabled = !busy, modifier = Modifier.fillMaxWidth())
@@ -951,8 +1044,11 @@ fun IdVerifyFlow(
     }
     BackHandler { goBack() }
 
+    // "Step 5 of 5" only while this is part of creating an account; null from Settings → Verification.
+    val step = onboardingStep(vm.stage, vm.authIntent)
+
     if (vm.me?.faceVerified != true) {
-        IdPage("Verify your ID", onBack = onBack, toast = vm.toast, buttons = {
+        IdPage("Verify your ID", onBack = onBack, toast = vm.toast, step = step, buttons = {
             HeyButton("Do the face check", onClick = onNeedFace, modifier = Modifier.fillMaxWidth())
             HeyButton(laterLabel, onClick = onLater, variant = Variant.GHOST, modifier = Modifier.fillMaxWidth())
         }) {
@@ -962,7 +1058,7 @@ fun IdVerifyFlow(
     }
 
     if (askDob || Dob.missing(vm.me?.dob, vm.verifyStatus?.dobSet)) {
-        IdPage("Verify your ID", onBack = { goBack() }, toast = vm.toast, buttons = {
+        IdPage("Verify your ID", onBack = { goBack() }, toast = vm.toast, step = step, buttons = {
             HeyButton(if (dobSaving) "Saving…" else "Continue", onClick = { saveDob() }, enabled = dob != null && !dobSaving, modifier = Modifier.fillMaxWidth())
             HeyButton(laterLabel, onClick = onLater, variant = Variant.GHOST, modifier = Modifier.fillMaxWidth())
         }) {
@@ -989,7 +1085,7 @@ fun IdVerifyFlow(
 
     val type = docType
     when (phase) {
-        IdPhase.PICK -> IdPage("Verify your ID", onBack = { goBack() }, toast = vm.toast, buttons = {
+        IdPhase.PICK -> IdPage("Verify your ID", onBack = { goBack() }, toast = vm.toast, step = step, buttons = {
             HeyButton(laterLabel, onClick = onLater, variant = Variant.GHOST, modifier = Modifier.fillMaxWidth())
         }) {
             T(
@@ -1001,7 +1097,14 @@ fun IdVerifyFlow(
                 "The name on it must match your profile name: ${vm.me?.name.orEmpty().ifBlank { "(no name yet)" }}",
                 Modifier.fillMaxWidth().padding(horizontal = 24.dp), size = HeyType.Secondary, color = HeyColors.Slate, lineHeight = 20.sp,
             )
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(12.dp))
+            // Photographing an ID is the biggest thing Hey asks for. The consent page said all of this before the
+            // face check, but that can be minutes ago — or skipped entirely, coming in from Settings → Verification.
+            // The same promises, in the same words, at the moment the photo is actually asked for.
+            IdPromise("Checked, then deleted", "The photo is deleted as soon as the check is done. If someone at Hey has to look at it, it is kept encrypted for up to 7 days, then deleted.")
+            IdPromise("Your ID number is never kept", "Hey keeps the name, the type of ID, its country and expiry, and the result. Nothing else off the card.")
+            IdPromise("It stays on Hey's own server", "The check runs there. Your ID is not sent to any other company.")
+            Spacer(Modifier.height(12.dp))
             DocType.entries.forEach { d ->
                 SettingsRow(
                     Icons.Outlined.Badge, d.label,
@@ -1221,10 +1324,11 @@ private fun idTitle(type: DocType): String = when (type) {
 
 /** A white page with the Ink top bar: used for the ID type list and the ID results. */
 @Composable
-private fun IdPage(title: String, onBack: () -> Unit, toast: String?, buttons: @Composable () -> Unit, content: @Composable () -> Unit) {
+private fun IdPage(title: String, onBack: () -> Unit, toast: String?, buttons: @Composable () -> Unit, step: String? = null, content: @Composable () -> Unit) {
     StatusBarIcons(darkIcons = false, darkNavIcons = true) // Ink top bar, white body
     Column(Modifier.fillMaxSize().background(HeyColors.Surface)) {
-        ScreenTopBar(title, onBack = onBack)
+        // "Step 5 of 5" rides in the bar's own subtitle slot rather than as another element on the page.
+        ScreenTopBar(title, onBack = onBack, subtitle = step)
         Column(
             Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(top = 20.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -1239,6 +1343,24 @@ private fun IdPage(title: String, onBack: () -> Unit, toast: String?, buttons: @
         ) {
             Toast(toast)
             buttons()
+        }
+    }
+}
+
+/**
+ * One promise about the ID photo, on the screen that asks for it: a small check, a short title, one plain sentence.
+ * Deliberately not the brass seal — the seal means a verified person, not a reassurance (DESIGN.md).
+ */
+@Composable
+private fun IdPromise(title: String, body: String) {
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 5.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Icon(Icons.Outlined.Check, contentDescription = null, tint = HeyColors.Success, modifier = Modifier.padding(top = 2.dp).size(18.dp))
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            T(title, size = HeyType.Secondary, weight = FontWeight.SemiBold, color = HeyColors.Ink)
+            T(body, size = HeyType.Secondary, color = HeyColors.Slate, lineHeight = 19.sp)
         }
     }
 }
@@ -1357,14 +1479,17 @@ private fun IdCamera(title: String, onBack: () -> Unit, onShot: (ByteArray) -> U
                 ) {
                     Icon(Icons.Outlined.Badge, contentDescription = null, tint = HeyColors.OnDarkMuted, modifier = Modifier.size(48.dp))
                     T(
-                        if (cameraFailed) "The camera isn't available. Choose a photo of your ID instead." else "Allow the camera to photograph your ID.",
+                        // What Hey does with the camera, and what still works if the answer is no. Saying no is one
+                        // tap away from the gallery instead (`cameraFailed` is set the moment the request is refused).
+                        if (cameraFailed) "The camera isn't available. Choose a photo of your ID instead."
+                        else "Hey uses the camera to take the photo of your ID. Nothing is sent until you have seen the photo and tapped Use photo. If you'd rather not allow the camera, you can pick a photo of your ID from this phone instead.",
                         size = 15.sp, color = HeyColors.White, align = TextAlign.Center, lineHeight = 21.sp,
                     )
                 }
             }
             // Translucent top bar over the camera.
             Row(
-                Modifier.fillMaxWidth().background(HeyColors.Stage.copy(alpha = 0.6f)).statusBarsPadding().height(64.dp).padding(horizontal = 4.dp),
+                Modifier.fillMaxWidth().background(HeyColors.Stage.copy(alpha = 0.6f)).statusBarsPadding().heightIn(min = 64.dp).padding(horizontal = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 IconBtn(Icons.AutoMirrored.Outlined.ArrowBack, "Back", onBack, tint = HeyColors.White)
@@ -1440,7 +1565,7 @@ private fun IdReview(photo: ByteArray?, onBack: () -> Unit, onRetake: () -> Unit
                 )
             }
             Row(
-                Modifier.fillMaxWidth().statusBarsPadding().height(64.dp).padding(horizontal = 4.dp),
+                Modifier.fillMaxWidth().statusBarsPadding().heightIn(min = 64.dp).padding(horizontal = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 IconBtn(Icons.AutoMirrored.Outlined.ArrowBack, "Back", onBack, tint = HeyColors.White)

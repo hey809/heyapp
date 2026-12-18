@@ -103,10 +103,12 @@ fun PeopleScreen(vm: HeyViewModel) {
                 item(key = "h-results") { SectionHeader(if (searching) "Results" else "On Hey") }
                 items(shown, key = { it.id }) { p ->
                     val blocked = p.relation == "blocked"
+                    val online = p.relation == "connected" && vm.isOnline(p)
                     PersonRow(
                         vm, p,
-                        subtitle = if (blocked) "Blocked" else personLine(p),
-                        online = p.relation == "connected" && vm.isOnline(p),
+                        // The word as well as the green dot, so being online is not told by colour alone.
+                        subtitle = if (blocked) "Blocked" else if (online) "online · ${personLine(p)}" else personLine(p),
+                        online = online,
                     ) {
                         when (p.relation) {
                             "connected" -> HeyButton("Message", onClick = { vm.open(Screen.Chat(p.id)) }, variant = Variant.OUTLINE, small = true)

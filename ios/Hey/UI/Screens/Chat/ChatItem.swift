@@ -47,6 +47,22 @@ struct ChatItem: Identifiable, Hashable {
         }
     }
 
+    /// 8.1 (B1): the server's own label — untrusted; `kind` is what Hey acts on (the sealed one, once opened).
+    var serverKind: String {
+        switch source {
+        case .direct(let m): return m.serverKind
+        case .group(let m): return m.serverKind
+        }
+    }
+
+    /// 8.1 (B1): the opened message says it is something other than the server's label.
+    var kindTampered: Bool {
+        switch source {
+        case .direct(let m): return m.kindTampered
+        case .group(let m): return m.kindTampered
+        }
+    }
+
     var createdAt: Date {
         switch source {
         case .direct(let m): return m.createdAt

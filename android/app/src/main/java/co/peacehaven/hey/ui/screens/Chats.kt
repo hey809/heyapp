@@ -168,7 +168,21 @@ fun ChatsScreen(vm: HeyViewModel) {
                             { vm.tab = Tab.PEOPLE },
                         )
                     }
-                    all.isEmpty() -> Unit // still loading: keep the list quiet
+                    // Still loading. This used to draw nothing at all, which on a fresh sign-in is a blank white
+                    // screen — the very first thing a new user sees after handing over a face and an ID photo.
+                    // `Loading()` is no use here: it is fillMaxSize, and inside a LazyColumn item the height is
+                    // unbounded, so it would measure to nothing. Hence a plain row with its own height.
+                    all.isEmpty() -> item {
+                        Box(
+                            Modifier
+                                .fillMaxWidth()
+                                .height(160.dp)
+                                .semantics { liveRegion = LiveRegionMode.Polite },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            T("Loading your chats…", size = HeyType.Secondary, color = HeyColors.Slate)
+                        }
+                    }
                     list.isEmpty() && q.isNotEmpty() -> item {
                         EmptyState(Icons.Outlined.SearchOff, "No results", "No chats match “$q”.")
                     }

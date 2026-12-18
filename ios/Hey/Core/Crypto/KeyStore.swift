@@ -109,17 +109,27 @@ final class KeyStore: @unchecked Sendable {
 
     private static let deviceAccount = "device"
     private static let tofuAccount = "tofu"
+    /// 8.1: the view-once photos this phone has opened (see `viewOnceOpened`).
+    private static let viewOnceAccount = "viewonce-opened"
+    /// 8.1: how many opened view-once ids are kept (the newest; ids only grow). Thousands of view-once photos to one
+    /// person on one phone is far past real use, and it keeps the Keychain item small.
+    static let defaultViewOnceLimit = 5000
 
     private let store: SecretStore
     private let lock = NSLock()
     private var device: DeviceState?
     private var tofu: [String: Line] = [:]
+    private var viewOnce: Set<Int> = []
+    /// See `defaultViewOnceLimit`; smaller in tests.
+    let viewOnceLimit: Int
     private var loaded = false
     private var idxCache: KeyPair?
 
     /// A key store over `store` (the Keychain by default).
-    init(store: SecretStore = KeychainSecretStore(service: "co.peacehaven.hey.keys")) {
+    init(store: SecretStore = KeychainSecretStore(service: "co.peacehaven.hey.keys"),
+         viewOnceLimit: Int = KeyStore.defaultViewOnceLimit) {
         self.store = store
+        self.viewOnceLimit = viewOnceLimit
     }
 
     // ---- persistence ----
@@ -129,6 +139,11 @@ final class KeyStore: @unchecked Sendable {
         loaded = true
         if let d = store.data(Self.deviceAccount) { device = try? JSONDecoder().decode(DeviceState.self, from: d) }
         if let t = store.data(Self.tofuAccount) { tofu = (try? JSONDecoder().decode([String: Line].self, from: t)) ?? [:] }
+        if let v = store.data(Self.viewOnceAccount) { viewOnce = Set((try? JSONDecoder().decode([Int].self, from: v)) ?? []) }
+    }
+
+    private func saveViewOnceLocked() {
+        if let v = try? JSONEncoder().encode(viewOnce.sorted()) { store.set(v, for: Self.viewOnceAccount) }
     }
 
     private func saveDeviceLocked() {
@@ -180,6 +195,12 @@ final class KeyStore: @unchecked Sendable {
                let pk = HeyCrypto.unb64(d.signPk), pk.count == 32 { return false }
             let sign = try HeyCrypto.signKeypair()
             let spk = try HeyCrypto.boxKeypair()
+            // 8.1: the opened-view-once record belongs to the account, like the TOFU table — but new keys for the SAME
+            // account (a repair) keep it, or rebuilding the keys would reset it.
+            if device?.owner != userId {
+                viewOnce = []
+                saveViewOnceLocked()
+            }
             device = DeviceState(owner: userId, signPk: HeyCrypto.b64(sign.pk), signSk: HeyCrypto.b64(sign.sk),
                                  spkId: 1, spkPk: HeyCrypto.b64(spk.pk), spkSk: HeyCrypto.b64(spk.sk), spkAt: now)
             tofu = [:]
@@ -328,8 +349,36 @@ final class KeyStore: @unchecked Sendable {
         locked {
             device = nil
             tofu = [:]
+            viewOnce = []
             idxCache = nil
             store.removeAll()
+        }
+    }
+
+    // ---- 8.1: view-once photos opened on this phone ----
+
+    /**
+     * The phone's own record of the view-once photos it has opened, so that a server which resets `opened` (or keeps
+     * the file it was told to delete) cannot show one twice here. SECURITY-AUDIT.md B1 follow-up: the server is not
+     * trusted with this.
+     *
+     * Per account, and it lives and dies with the account's KEYS, in the same Keychain service: wiped by `wipe()`
+     * (Settings ▸ wipe, emergency wipe) and replaced when another account's keys are made (`ensureKeys`). It is
+     * deliberately NOT cleared by signing out — the keys aren't either, and clearing it would let "sign out, sign back
+     * in" undo it on the very phone it protects. It holds message ids only, never content.
+     */
+    func viewOnceOpened(_ messageId: Int) -> Bool {
+        locked { device != nil && viewOnce.contains(messageId) }
+    }
+
+    /// Records that this phone opened view-once message `messageId`. Nothing is recorded before there are keys.
+    func markViewOnceOpened(_ messageId: Int) {
+        locked {
+            guard device != nil, viewOnce.insert(messageId).inserted else { return }
+            if viewOnce.count > viewOnceLimit {
+                viewOnce = Set(viewOnce.sorted().suffix(viewOnceLimit))
+            }
+            saveViewOnceLocked()
         }
     }
 

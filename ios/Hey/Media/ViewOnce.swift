@@ -189,7 +189,14 @@ struct ViewOnceScreen: View {
             // someone wanted a moment with, all vanished mid-look, and the only way to see the rest was the thing the
             // screen exists to prevent. The photo now stays until the viewer closes it, the room check fails, or a
             // screenshot is taken; `seen` still decides whether it is marked opened when the screen goes.
-            if clear { seen = true }
+            if clear && !seen {
+                seen = true
+                // 8.1: written to this phone's own record the moment the photo is first shown, not when the screen
+                // closes — if Hey is killed while the photo is open, it must still count as opened on the next launch.
+                // The server is told on close as before (`disappear`); this is the local record only, so nothing is
+                // cleared from under the photo that is on screen now.
+                model.keyStore.markViewOnceOpened(messageId)
+            }
         }
     }
 

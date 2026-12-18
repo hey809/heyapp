@@ -37,6 +37,31 @@ final class UITests: XCTestCase {
         XCTAssertEqual(numbers, Array(1...SignUpStep.total))
     }
 
+    // MARK: - KindLabel ("What the server sees": the server's label, in words)
+
+    func testKindLabelsAreWords() {
+        XCTAssertEqual(KindLabel.words("text"), "Text message")
+        XCTAssertEqual(KindLabel.words("image"), "Photo")
+        XCTAssertEqual(KindLabel.words("viewonce"), "View-once photo")
+        XCTAssertEqual(KindLabel.words("video"), "Video")
+        XCTAssertEqual(KindLabel.words("audio"), "Voice note")
+        XCTAssertEqual(KindLabel.words("file"), "Document")
+    }
+
+    /// The label is the server's, so an unexpected one is shown as it is, never hidden or guessed at.
+    func testAnUnknownLabelIsShownAsItIs() {
+        XCTAssertEqual(KindLabel.words("hologram"), "“hologram”")
+        XCTAssertEqual(KindLabel.words(""), "(none)")
+    }
+
+    /// The relabel notice names what the SEALED label said, in words, and says which one Hey used.
+    func testTheTamperNoticeSaysWhichLabelHeyUsed() {
+        let line = KindLabel.tamperNotice(sealed: "viewonce")
+        XCTAssertTrue(line.hasPrefix("The server changed how this message was labelled."), line)
+        XCTAssertTrue(line.contains("Hey used the label sealed inside the message"), line)
+        XCTAssertTrue(line.contains("View-once photo"), line)
+    }
+
     // MARK: - PushPrimer (explain notifications before iOS asks)
 
     private let now = Date(timeIntervalSince1970: 1_800_000_000)

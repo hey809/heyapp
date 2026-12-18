@@ -57,6 +57,10 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.graphics.ImageBitmap
 import co.peacehaven.hey.net.ApiError
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import co.peacehaven.hey.HeyViewModel
 import co.peacehaven.hey.ui.CameraPreview
 import co.peacehaven.hey.ui.viewOnceFrame
@@ -76,8 +80,6 @@ import co.peacehaven.hey.verify.ViewOnceGate
 import kotlinx.coroutines.delay
 import java.time.LocalDateTime
 
-private const val VIEW_SECONDS = 10
-
 /*
  * 7.3 §A — strict view-once (prod/VERIFY-CONTRACT.md).
  *
@@ -86,6 +88,13 @@ private const val VIEW_SECONDS = 10
  * screen. The photo is drawn ONLY while all three pass. Darkness and the face are given two bad frames in a row; a
  * camera closes the photo on the first. Closing destroys the photo here and now and leaves this screen at once —
  * the server is told afterwards, in the background, with the screen already gone.
+ *
+ * 8.0 — there is no longer a ten-second timer (docs/ACCESSIBILITY.md, shared item 1). The promise is "view ONCE",
+ * not "view for ten seconds", so the fixed limit bought no privacy while costing real people the photo: someone who
+ * reads slowly, who magnifies the screen and has to pan around it, or who is working out what they are looking at,
+ * lost it mid-look with no way to ask for it back (WCAG 2.2.1). The photo now stays up until the viewer closes it
+ * or leaves the screen. "Once" is unchanged and is still enforced by the two things that actually enforce it: the
+ * message is marked opened on the way out, and every room check below still closes the photo on the spot.
  */
 
 @Composable
@@ -104,7 +113,6 @@ fun ViewOnceScreen(vm: HeyViewModel, userId: String, messageId: Long) {
     var modelMissing by remember { mutableStateOf(false) }
     var frames by remember { mutableIntStateOf(0) }
     var away by remember { mutableStateOf(false) }
-    var left by remember { mutableIntStateOf(VIEW_SECONDS) }
     var seen by remember { mutableStateOf(false) }
 
     // ---- the gate: one per screen, fed from the one analyser thread ----
@@ -175,14 +183,12 @@ fun ViewOnceScreen(vm: HeyViewModel, userId: String, messageId: Long) {
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    // Count down only while the photo is visible.
-    LaunchedEffect(clear, left) {
-        if (clear && left > 0) {
-            seen = true
-            delay(1000)
-            left -= 1
-            if (left == 0) vm.back()
-        }
+    // The moment the photo actually goes on screen, this viewing counts as THE viewing. `seen` is what makes
+    // `markOpened` run on the way out (below), so it is the whole of "once" — it used to be set inside the
+    // ten-second countdown, and when that went it had to come with it, or the photo would have stayed openable
+    // for ever. It is deliberately latched: it is never set back to false once the photo has been seen.
+    LaunchedEffect(clear) {
+        if (clear) seen = true
     }
 
     // Once seen, it's gone for good when this screen closes.
@@ -228,17 +234,15 @@ fun ViewOnceScreen(vm: HeyViewModel, userId: String, messageId: Long) {
                 T("Photo from ${sender?.first ?: "your contact"}", size = 18.sp, weight = FontWeight.Bold, family = Display, color = HeyColors.White)
                 T("View once · gone when you close it", size = 12.sp, color = HeyColors.OnDarkMuted)
             }
-            Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                T(if (clear) "0:%02d".format(left) else "Paused", size = 13.sp, family = Mono, color = HeyColors.White)
-                Box(Modifier.width(84.dp).height(4.dp).clip(RoundedCornerShape(2.dp)).background(Color(0x26FFFFFF))) {
-                    Box(
-                        Modifier
-                            .fillMaxHeight()
-                            .fillMaxWidth(left / VIEW_SECONDS.toFloat())
-                            .background(if (clear) HeyColors.Blue400 else Color(0xFF6B7A9E))
-                    )
-                }
-            }
+            // Was a countdown and a draining bar. With no timer there is nothing to count down, but whether the
+            // photo is on screen right now still matters a great deal — and a blind user has no other way to know
+            // the room check just hid it, so this is the one live region on the screen.
+            T(
+                if (clear) "Showing" else "Paused",
+                Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                size = 13.sp, family = Mono,
+                color = if (clear) HeyColors.White else HeyColors.OnDarkMuted,
+            )
         }
 
         // stage
@@ -255,8 +259,12 @@ fun ViewOnceScreen(vm: HeyViewModel, userId: String, messageId: Long) {
             if (clear) {
                 Box(Modifier.fillMaxSize().clip(RoundedCornerShape(10.dp)), contentAlignment = Alignment.Center) {
                     photo?.let { Image(it, contentDescription = "View-once photo", contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize()) }
-                    // Name + number stamped across the photo, so a leak can be traced.
-                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    // Name + number stamped across the photo, so a leak can be traced. It is 16 copies of the same
+                    // line, which TalkBack would otherwise read out one after another — the viewer's own name and
+                    // the last four digits of their number, sixteen times, over the description of the photo they
+                    // are trying to look at. It is a watermark for whoever photographs the screen, not information
+                    // for the person holding the phone, so it is hidden from the semantics tree entirely.
+                    Box(Modifier.fillMaxSize().clearAndSetSemantics {}, contentAlignment = Alignment.Center) {
                         Column(
                             Modifier.requiredSize(900.dp).rotate(-24f),
                             verticalArrangement = Arrangement.spacedBy(28.dp, Alignment.CenterVertically),

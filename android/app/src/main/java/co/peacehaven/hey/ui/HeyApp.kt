@@ -212,8 +212,14 @@ fun HeyApp(vm: HeyViewModel) {
                 vm.dismissNotificationPrompt()
             }
             ConfirmDialog(
-                title = "Notifications",
-                body = "Allow Hey to notify you about messages and calls?",
+                title = "Get told about new messages?",
+                // Every claim here is checked against the code: the body is always the fixed text "New message"
+                // (notify/HeyNotifications.kt), and the title is the sender's name only when the notification
+                // setting allows it, otherwise just "Hey" (HeyViewModel.notifyIncoming). Hence "at most who".
+                body = "Hey will show a notification when a message or a call comes in. It never shows what was " +
+                    "said — at most who it is from.\n\n" +
+                    "If you say no, everything still works: messages arrive as usual and you'll see them when you open " +
+                    "Hey. You can turn notifications on later in the phone's Settings.",
                 confirmLabel = "Allow",
                 onConfirm = {
                     vm.dismissNotificationPrompt()
@@ -221,6 +227,7 @@ fun HeyApp(vm: HeyViewModel) {
                 },
                 onDismiss = { vm.dismissNotificationPrompt() },
                 danger = false,
+                dismissLabel = "Not now",
             )
         }
 

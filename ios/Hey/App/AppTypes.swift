@@ -54,6 +54,33 @@ enum SignUpStep {
 }
 
 /**
+ * 8.1 — a message's kind in words, for "What the server sees" (ChatTools `ServerSeesSheet`). The sheet shows the
+ * server's own label next to Hey's verdict, and when the two disagree (SECURITY-AUDIT.md B1: the server relabelled
+ * the message) it says so in one plain sentence. Showing people that the server tried, and that it didn't work, is
+ * the point of Hey; hiding it would be the opposite. Pure, tested in HeyTests/UITests.swift.
+ */
+enum KindLabel {
+    /// "Photo" for "image". The server's label may be anything, so one this version doesn't know is shown verbatim.
+    static func words(_ kind: String) -> String {
+        switch kind {
+        case "text": return "Text message"
+        case "image": return "Photo"
+        case "viewonce": return "View-once photo"
+        case "video": return "Video"
+        case "audio": return "Voice note"
+        case "file": return "Document"
+        case "": return "(none)"
+        default: return "“\(kind)”"
+        }
+    }
+
+    /// The line shown when the server's label differs from the one sealed in the message.
+    static func tamperNotice(sealed: String) -> String {
+        "The server changed how this message was labelled. Hey used the label sealed inside the message: \(words(sealed))."
+    }
+}
+
+/**
  * 8.1 — when to explain notifications before iOS asks (`NotificationPrimer`, shown by RootView; the asking is done by
  * `PushCenter`, Hey/Calls). On a messenger a refused notification permission is close to unrecoverable — iOS shows its
  * dialog once, and after that the only way is the Settings app — so it is never asked cold.
