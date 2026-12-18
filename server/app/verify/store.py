@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import base64
 import json
+import logging
 import secrets
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -112,9 +113,19 @@ def load_review(user_id: str, name: str) -> dict[str, bytes]:
     return {k: base64.b64decode(v) for k, v in json.loads(payload).items()}
 
 
-def delete_review(name: str | None) -> None:
-    if name:
+def delete_review(name: str | None) -> bool:
+    """Remove one sealed review file. Returns True if it is gone (deleted, or never there).
+
+    v8.0 (SECURITY-AUDIT.md H2): these are photographs of government ID, so a delete that silently failed was the
+    worst version of this bug. The failure is reported to the caller and logged instead of raising into it."""
+    if not name:
+        return True
+    try:
         _review_path(name).unlink(missing_ok=True)
+        return True
+    except OSError as exc:
+        logging.getLogger("hey.verify").warning("could not delete review image %s: %s", name, exc.__class__.__name__)
+        return False
 
 
 def review_deadline(now: datetime) -> datetime:

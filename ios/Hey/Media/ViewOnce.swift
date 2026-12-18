@@ -65,7 +65,7 @@ struct ViewOnceBubble: View {
         }
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(canOpen ? .isButton : [])
-        .accessibilityHint(canOpen ? "Opens the photo once, for 10 seconds" : "")
+        .accessibilityHint(canOpen ? "Opens the photo once. It is gone when you close it." : "")
     }
 }
 
@@ -78,7 +78,8 @@ struct ViewOnceBubble: View {
  *   is told afterwards, from the background. Light and face need 2 consecutive bad frames; a camera closes on the
  *   first one.
  * - A camera costs the viewer nothing (owner's decision): destroyed, the sender told, nothing else.
- * - 10 seconds, counting only while the photo is visible; marked opened when this screen closes, once it was seen.
+ * - 8.1: **no timer.** The photo stays until the viewer closes it, a check fails or a screenshot is taken — "view
+ *   once", not "view for ten seconds". It is marked opened when this screen closes, once it was seen.
  * - Hidden while Hey is in the background or the screen is recorded / mirrored.
  * - iPhone extra: a screenshot (iOS can't block them) destroys the photo and, since 7.3, tells the sender too
  *   (`flag: screenshot`).
@@ -97,7 +98,6 @@ struct ViewOnceScreen: View {
     @State private var loaded = false
     @State private var photo: UIImage?
     @State private var gone: String?
-    @State private var left = 10
     @State private var seen = false
     @State private var destroyed = false
     @State private var captured = UIScreen.main.isCaptured
@@ -184,14 +184,12 @@ struct ViewOnceScreen: View {
             screenshotTaken()
         }
         .task(id: clear) {
-            // Count down only while the photo is visible.
-            while clear && left > 0 && !Task.isCancelled {
-                seen = true
-                try? await Task.sleep(nanoseconds: 1_000_000_000)
-                if Task.isCancelled || !clear { return }
-                left -= 1
-                if left == 0 { model.back() }
-            }
+            // 8.1 (owner's decision): there is no countdown any more. It said "view once", took the photo away after
+            // ten seconds, and the two do not mean the same thing — a long message in a photo, a document, a face
+            // someone wanted a moment with, all vanished mid-look, and the only way to see the rest was the thing the
+            // screen exists to prevent. The photo now stays until the viewer closes it, the room check fails, or a
+            // screenshot is taken; `seen` still decides whether it is marked opened when the screen goes.
+            if clear { seen = true }
         }
     }
 
@@ -209,14 +207,14 @@ struct ViewOnceScreen: View {
                     .foregroundColor(HeyColors.onDarkMuted)
             }
             Spacer()
-            VStack(alignment: .trailing, spacing: 6) {
-                Text(clear ? String(format: "0:%02d", left) : "Paused").font(HeyFont.mono(13)).foregroundColor(.white)
-                ZStack(alignment: .leading) {
-                    Capsule().fill(Color.white.opacity(0.15)).frame(width: 84, height: 4)
-                    Capsule().fill(clear ? HeyColors.blue400 : Color(hex: 0x6B7A9E)).frame(width: 84 * CGFloat(left) / 10, height: 4)
-                }
+            // 8.1: the countdown and its bar are gone with the timer. What is left is the one thing the viewer needs
+            // to know while looking: whether the photo is on screen or has been paused by the room check.
+            if !clear {
+                Text("Paused")
+                    .font(HeyFont.mono(13))
+                    .foregroundColor(.white)
+                    .accessibilityLabel("Paused")
             }
-            .accessibilityElement(children: .combine)
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 6)
@@ -262,7 +260,9 @@ struct ViewOnceScreen: View {
                 Text("The sender will be told it was opened without the room check.")
                     .font(HeyFont.body(13)).foregroundColor(HeyColors.onDarkMuted).multilineTextAlignment(.center)
             } else if checkPassed {
-                Text("The timer is paused while the photo is hidden.").font(HeyFont.body(13)).foregroundColor(HeyColors.onDarkMuted)
+                // 8.1: there is no timer to pause any more — nothing is being used up while it is hidden.
+                Text("The photo comes back as soon as the check passes again.")
+                    .font(HeyFont.body(13)).foregroundColor(HeyColors.onDarkMuted).multilineTextAlignment(.center)
             }
         }
         .frame(maxWidth: 360)

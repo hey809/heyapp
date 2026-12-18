@@ -122,8 +122,10 @@ struct HeyTextField: View {
             .frame(minHeight: 54) // Dynamic Type: the field grows rather than clipping what was typed
             .background(RoundedRectangle(cornerRadius: 14).fill(HeyColors.surface))
             .overlay(
+                // 8.1: the resting border is `control` (3.34:1). A white field on a white sheet outlined at 1.52:1
+                // left nothing to show where to tap (WCAG 1.4.11).
                 RoundedRectangle(cornerRadius: 14)
-                    .stroke(isError ? HeyColors.danger : (focused ? HeyColors.ink : HeyColors.lineStrong), lineWidth: focused ? 2 : 1)
+                    .stroke(isError ? HeyColors.danger : (focused ? HeyColors.ink : HeyColors.control), lineWidth: focused ? 2 : 1)
             )
         }
     }
@@ -147,12 +149,14 @@ struct DobField: View {
                 if date == nil {
                     Button { date = Dob.defaultDate() } label: {
                         HStack {
-                            Text("Select your date of birth").font(HeyFont.body(HeyType.body)).foregroundColor(HeyColors.slateLight)
+                            Text("Select your date of birth").font(HeyFont.body(HeyType.body)).foregroundColor(HeyColors.slate)
+                                .fixedSize(horizontal: false, vertical: true)
                             Spacer()
                             Image(systemName: "calendar").foregroundColor(HeyColors.slate)
                         }
                         .padding(.horizontal, 14)
-                        .frame(height: 54)
+                        .padding(.vertical, 8)
+                        .frame(minHeight: 54) // Dynamic Type: grows rather than clipping
                         .contentShape(Rectangle())
                     }
                     .accessibilityLabel("Date of birth, required")
@@ -168,7 +172,7 @@ struct DobField: View {
                 }
             }
             .background(RoundedRectangle(cornerRadius: 14).fill(HeyColors.surface))
-            .overlay(RoundedRectangle(cornerRadius: 14).stroke(problem != nil ? HeyColors.danger : HeyColors.lineStrong, lineWidth: 1))
+            .overlay(RoundedRectangle(cornerRadius: 14).stroke(problem != nil ? HeyColors.danger : HeyColors.control, lineWidth: 1))
             if let problem {
                 FieldError(text: problem.message)
             } else {
@@ -197,6 +201,23 @@ private struct Footnote: View {
     let text: String
     var body: some View {
         Text(text).font(HeyFont.body(13)).foregroundColor(HeyColors.slate).multilineTextAlignment(.center)
+    }
+}
+
+/// The step counter (`SignUpStep`, App/AppTypes.swift): quiet, mono, above the step's heading. Nothing is drawn for a
+/// stage that has no number.
+struct StepLabel: View {
+    let stage: Stage
+    /// Ink surfaces use the muted-on-dark grey.
+    var onDark: Bool = false
+
+    var body: some View {
+        if let text = SignUpStep.label(for: stage) {
+            Text(text.uppercased())
+                .font(HeyFont.mono(HeyType.caption, relativeTo: .caption))
+                .foregroundColor(onDark ? HeyColors.onDarkMuted : HeyColors.slate)
+                .accessibilityLabel(text)
+        }
     }
 }
 
@@ -285,11 +306,13 @@ struct ServerRow: View {
             HStack(spacing: 8) {
                 Image(systemName: "server.rack").font(.system(size: 14)).foregroundColor(HeyColors.slate)
                 Text("Server · \(host)").font(HeyFont.mono(13)).foregroundColor(HeyColors.slate).lineLimit(1)
+                    .minimumScaleFactor(0.8)
                 Spacer()
-                Text(action).font(HeyFont.body(14, .semibold)).foregroundColor(HeyColors.cobalt)
+                Text(action).font(HeyFont.body(14, .semibold)).foregroundColor(HeyColors.cobalt).lineLimit(1)
             }
             .padding(.horizontal, 12)
-            .frame(height: 44)
+            .padding(.vertical, 6)
+            .frame(minHeight: 44) // Dynamic Type: grows rather than clipping the address
             .background(RoundedRectangle(cornerRadius: 12).fill(HeyColors.ground))
         }
         .buttonStyle(PressFadeStyle())
@@ -307,10 +330,13 @@ struct PhoneView: View {
 
     var body: some View {
         WelcomeShell(compact: false) {
-            Text(title)
-                .font(HeyFont.body(HeyType.headline, .semibold))
-                .foregroundColor(HeyColors.ink)
-                .accessibilityAddTraits(.isHeader)
+            VStack(alignment: .leading, spacing: 4) {
+                StepLabel(stage: .phone)
+                Text(title)
+                    .font(HeyFont.body(HeyType.headline, .semibold))
+                    .foregroundColor(HeyColors.ink)
+                    .accessibilityAddTraits(.isHeader)
+            }
             serverRow
             HStack(alignment: .bottom, spacing: 10) {
                 Button { showCountryPicker = true } label: {
@@ -321,8 +347,8 @@ struct PhoneView: View {
                     }
                     .padding(.leading, 14)
                     .padding(.trailing, 8)
-                    .frame(height: 54)
-                    .overlay(RoundedRectangle(cornerRadius: 14).stroke(HeyColors.lineStrong, lineWidth: 1))
+                    .frame(minHeight: 54) // Dynamic Type: grows with the dial code beside the phone field
+                    .overlay(RoundedRectangle(cornerRadius: 14).stroke(HeyColors.control, lineWidth: 1))
                 }
                 .accessibilityLabel("Country code \(model.countryCode)")
                 HeyTextField(label: "Phone number", text: Binding(
@@ -466,10 +492,12 @@ struct VerifyCodeView: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
+                    StepLabel(stage: .verify).padding(.top, 8)
                     Text("Enter the code")
                         .font(HeyFont.display(HeyType.hero, relativeTo: .largeTitle))
                         .foregroundColor(HeyColors.ink)
-                        .padding(.top, 8)
+                        .padding(.top, 4)
+                        .accessibilityAddTraits(.isHeader)
                     HStack(spacing: 6) {
                         Text("Sent to \(shownPhone)").font(HeyFont.body(15)).foregroundColor(HeyColors.slate).lineLimit(1)
                         Button("Edit") { model.backToPhone() }
@@ -564,7 +592,8 @@ struct VerifyCodeView: View {
             .foregroundColor(.clear)
             .tint(.clear)
             .accessibilityLabel("Six-digit code")
-            .frame(height: 52)
+            .accessibilityValue(code.isEmpty ? "Empty" : code.map(String.init).joined(separator: " "))
+            .frame(minHeight: 52)
 
             HStack(spacing: 8) {
                 ForEach(0..<length, id: \.self) { i in
@@ -574,8 +603,10 @@ struct VerifyCodeView: View {
                     Text(ch)
                         .font(HeyFont.mono(22))
                         .foregroundColor(HeyColors.ink)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.6) // six boxes can't widen, so the digit shrinks instead of clipping
                         .frame(maxWidth: .infinity)
-                        .frame(height: 52)
+                        .frame(minHeight: 52)
                         .background(RoundedRectangle(cornerRadius: 12).fill(HeyColors.ground))
                         .overlay(
                             RoundedRectangle(cornerRadius: 12)
@@ -601,6 +632,9 @@ struct VerifyCodeView: View {
  */
 struct VerificationFlowView: View {
     @EnvironmentObject private var model: AppModel
+    /// 8.1: the ID explainer has been read (see `idStep`). Per visit to the step, on purpose — someone who comes back
+    /// to this screen after a failure is about to be asked for a photo of their passport again.
+    @State private var idIntroSeen = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -613,7 +647,7 @@ struct VerificationFlowView: View {
             }
             .padding(.horizontal, 4)
             .padding(.trailing, 16)
-            .frame(height: HeySpace.barHeight)
+            .frame(minHeight: HeySpace.barHeight)
 
             switch model.stage {
             case .face: faceStep
@@ -639,6 +673,8 @@ struct VerificationFlowView: View {
             Text("Face check")
                 .font(HeyFont.display(HeyType.hero, relativeTo: .largeTitle))
                 .foregroundColor(.white)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityAddTraits(.isHeader)
             Text("Shows people you're a real person. A few photos go to your Hey server for the check and are deleted right after.")
                 .font(HeyFont.body(15))
                 .foregroundColor(HeyColors.onDarkMuted)
@@ -650,10 +686,70 @@ struct VerificationFlowView: View {
         .padding(.bottom, 16)
     }
 
-    private var idStep: some View {
-        IdCheckView(onResult: { model.idChecked($0) }, onLater: { model.skipId() })
+    /**
+     * 8.1: the ID step used to open straight onto `IdCheckView`'s "Which ID do you have?" — the single biggest ask in
+     * the app, with no sentence saying why it is being made, who ever sees the photo, or that it can be left; and
+     * choosing a document type is also what makes iOS ask for the camera, a dialog that is shown once and is painful
+     * to undo. So one screen comes first. It is a separate screen rather than a header above the camera on purpose:
+     * `IdCheckView` draws a live preview in a `GeometryReader` and needs the height.
+     *
+     * `IdCheckView` already says what happens to the photos ("Your ID number is never stored. The photos are deleted
+     * after the check."), so this says the three things it does not: what the seal buys, who sees it, the way out.
+     */
+    @ViewBuilder private var idStep: some View {
+        if idIntroSeen {
+            IdCheckView(onResult: { model.idChecked($0) }, onLater: { model.skipId() })
+                .padding(.horizontal, 24)
+                .padding(.bottom, 16)
+        } else {
+            VStack(alignment: .leading, spacing: 0) {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 14) {
+                        Text("Photo of your ID")
+                            .font(HeyFont.display(HeyType.hero, relativeTo: .largeTitle))
+                            .foregroundColor(.white)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityAddTraits(.isHeader)
+                        idPoint("checkmark.seal",
+                                "This is what the seal means. A document said this name is yours, so nobody can open a Hey account pretending to be you.")
+                        idPoint("eye.slash",
+                                "Nobody else ever sees it. Other people see the seal beside your name and nothing else — not the photo, not the number, not your date of birth.")
+                        idPoint("camera",
+                                "Next, Hey asks for the camera. You photograph the front of the document, and the back if it has one. You can pick a photo from your library instead.")
+                        idPoint("clock.arrow.circlepath",
+                                "You can do this later. Hey works without it; you simply won't have the seal until you do. It waits for you in Settings ▸ Verification.")
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.bottom, 16)
+                }
+                VStack(spacing: 10) {
+                    HeyButton("Photograph my ID", variant: .white, fullWidth: true) {
+                        Haptics.tap()
+                        idIntroSeen = true
+                    }
+                    HeyButton("Verify later", variant: .ghostLight, fullWidth: true) { model.skipId() }
+                }
+            }
             .padding(.horizontal, 24)
             .padding(.bottom, 16)
+        }
+    }
+
+    /// One line of the ID step's three, with its SF Symbol.
+    private func idPoint(_ icon: String, _ text: String) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: icon)
+                .font(.system(size: 14))
+                .foregroundColor(HeyColors.brassBright)
+                .frame(width: 18)
+                .accessibilityHidden(true)
+            Text(text)
+                .font(HeyFont.body(14))
+                .foregroundColor(HeyColors.onDarkMuted)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+        }
+        .accessibilityElement(children: .combine)
     }
 
     private var resultStep: some View {
@@ -693,10 +789,14 @@ struct ProfileBasicsView: View {
         VStack(spacing: 0) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    Text("Set up your profile")
-                        .font(HeyFont.display(HeyType.hero, relativeTo: .largeTitle))
-                        .foregroundColor(HeyColors.ink)
-                        .padding(.bottom, 8)
+                    VStack(alignment: .leading, spacing: 4) {
+                        StepLabel(stage: .profile)
+                        Text("Set up your profile")
+                            .font(HeyFont.display(HeyType.hero, relativeTo: .largeTitle))
+                            .foregroundColor(HeyColors.ink)
+                            .accessibilityAddTraits(.isHeader)
+                    }
+                    .padding(.bottom, 8)
                     VStack(alignment: .leading, spacing: 6) {
                         HeyTextField(label: "Full name", text: Binding(get: { name }, set: { name = String($0.prefix(80)); model.error = nil }),
                                      contentType: .name, capitalization: .words)

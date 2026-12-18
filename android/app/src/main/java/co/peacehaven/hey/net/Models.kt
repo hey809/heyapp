@@ -207,13 +207,17 @@ data class Contact(
 /**
  * kind: text | image | viewonce | file | audio | video. Since v5 there is no text: the content is in [envelope], the
  * encrypted copy for THIS device (null if none was made for it). The view model opens it (PROTOCOL.md §2).
+ *
+ * [kind] is what the message IS: once it has been opened, the kind sealed inside it, never the server's column
+ * ([serverKind]); see [SealedKind] (SECURITY-AUDIT.md B1).
  */
 @Serializable
 data class Message(
     val id: Long,
     @SerialName("sender_id") val senderId: String,
     @SerialName("recipient_id") val recipientId: String,
-    val kind: String,
+    /** The server's plaintext `kind` column. Untrusted: read [kind]. Only "what the server sees" should show this. */
+    @SerialName("kind") val serverKind: String,
     val envelope: Envelope? = null,
     @SerialName("attachment_id") val attachmentId: String? = null,
     val filename: String? = null,
@@ -229,7 +233,86 @@ data class Message(
     /** Scheduled (5.1 §7): only my own devices see it until [deliverAt]. */
     val scheduled: Boolean = false,
     @SerialName("deliver_at") val deliverAt: String? = null,
-)
+) {
+    /** What this message is: the sealed kind once opened, the server's [serverKind] until then (B1). */
+    val kind: String get() = SealedKind.kindOf("message", id, serverKind, envelope)
+
+    /** True when the opened message says it is something other than what the server labelled it: tampering. */
+    val kindTampered: Boolean get() = SealedKind.tampered(serverKind, SealedKind.factOf(envelope))
+}
+
+/**
+ * SECURITY-AUDIT.md B1: what a message IS comes from inside the envelope, never from the server.
+ *
+ * The server stores `kind` in a plaintext column it controls, and the envelope's associated data does not bind it
+ * (PROTOCOL.md §2). One `UPDATE messages SET kind='image'` used to turn a view-once photo into an ordinary one. The
+ * sender seals `t` and `kind` inside the plaintext (§2.1), which the AEAD does authenticate, so after a message is
+ * opened that sealed value is the only one that counts:
+ *
+ *  - sealed `t:"text"` → "text"; sealed `t:"file"` → its sealed `kind`, whatever the server says.
+ *  - a sealed file kind this version doesn't know → "file", but never weaker than "viewonce" if the server said so.
+ *  - not opened yet (or no envelope, or it didn't open) → the server's kind, the only thing there is. Such a message
+ *    has no content to show anyway; every path that shows content opens it first, which records the sealed kind.
+ *  - any opened message whose server kind differs is tampering: logged once (message id and the two kinds — no
+ *    content), and [Message.kindTampered] says so.
+ *
+ * [E2ee.open][co.peacehaven.hey.crypto.E2ee.open] records each opened envelope's sealed `t`/`kind` here; [Message.kind]
+ * and [GroupMessage.kind] read it, keyed by the message's own envelope (copies of a message keep their envelope, so
+ * they keep the verdict). The app swaps in a Compose snapshot map ([useStore]) so a screen already showing a message
+ * redraws the moment its sealed kind is known.
+ */
+object SealedKind {
+    /** What one envelope's sealed plaintext said: `t` ("text" | "file") and, for a file, `kind`. */
+    data class Fact(val t: String, val kind: String?)
+
+    /** The file kinds this version knows (§2.1). */
+    val FILE_KINDS: Set<String> = setOf("image", "video", "audio", "file", "viewonce")
+
+    /** The kind to act on. [fact] null = not opened: only the server's word exists. */
+    fun effective(serverKind: String, fact: Fact?): String = when {
+        fact == null -> serverKind
+        fact.t == "text" -> "text"
+        fact.t == "file" -> when {
+            fact.kind != null && fact.kind in FILE_KINDS -> fact.kind
+            serverKind == "viewonce" -> "viewonce"
+            else -> "file"
+        }
+        else -> serverKind // E2ee never records any other `t` (decode rejects it)
+    }
+
+    /** The opened message disagrees with the server's label. */
+    fun tampered(serverKind: String, fact: Fact?): Boolean = fact != null && effective(serverKind, fact) != serverKind
+
+    /** Where tampering is reported. No message content ever reaches it. */
+    @Volatile var onTamper: (String) -> Unit = { System.err.println(it) }
+
+    @Volatile private var facts: MutableMap<Envelope, Fact> = java.util.concurrent.ConcurrentHashMap()
+    private val reported: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+
+    /** Use [store] (thread-safe) for the facts from now on, keeping any already recorded. */
+    fun useStore(store: MutableMap<Envelope, Fact>) {
+        store.putAll(facts)
+        facts = store
+    }
+
+    /** Called by E2ee for every envelope that opened. */
+    fun record(env: Envelope, t: String, kind: String?) {
+        val fact = Fact(t, kind)
+        if (facts[env] != fact) facts[env] = fact
+    }
+
+    fun factOf(env: Envelope?): Fact? = env?.let { facts[it] }
+
+    /** [effective] for one message, logging the first time a mismatch is seen for it. */
+    fun kindOf(what: String, id: Long, serverKind: String, env: Envelope?): String {
+        val fact = factOf(env)
+        val kind = effective(serverKind, fact)
+        if (fact != null && kind != serverKind && reported.add("$what:$id")) {
+            onTamper("Hey: $what $id was relabelled by the server (server kind \"$serverKind\", sealed kind \"$kind\"); using the sealed kind")
+        }
+        return kind
+    }
+}
 
 /** 7.3 §B: why a view-once photo was closed — "camera" | "screenshot". */
 @Serializable
@@ -323,7 +406,8 @@ data class GroupMessage(
     @SerialName("group_id") val groupId: String,
     @SerialName("sender_id") val senderId: String? = null,
     @SerialName("sender_name") val senderName: String = "",
-    val kind: String,
+    /** The server's plaintext `kind` column. Untrusted: read [kind] (B1, [SealedKind]). */
+    @SerialName("kind") val serverKind: String,
     /** Only server-made `system` messages carry text; user messages are in [envelope]. */
     val text: String? = null,
     val envelope: Envelope? = null,
@@ -336,7 +420,13 @@ data class GroupMessage(
     @SerialName("expires_at") val expiresAt: String? = null,
     val scheduled: Boolean = false,
     @SerialName("deliver_at") val deliverAt: String? = null,
-)
+) {
+    /** What this message is: the sealed kind once opened, the server's [serverKind] until then (B1). */
+    val kind: String get() = SealedKind.kindOf("group message", id, serverKind, envelope)
+
+    /** True when the opened message says it is something other than what the server labelled it: tampering. */
+    val kindTampered: Boolean get() = SealedKind.tampered(serverKind, SealedKind.factOf(envelope))
+}
 
 @Serializable
 data class Group(

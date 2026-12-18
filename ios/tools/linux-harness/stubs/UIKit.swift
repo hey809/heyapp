@@ -20,6 +20,17 @@ open class UIColor: NSObject, @unchecked Sendable {
     open var cgColor: CGColor { CGColor() }
 }
 
+// 8.1: VoiceOver announcements (Kit/Feedback.swift `Announce`). Apple: `UIAccessibility.post(notification:argument:)`,
+// `UIAccessibility.Notification.announcement`, `UIAccessibility.isVoiceOverRunning`.
+public enum UIAccessibility {
+    public struct Notification: Hashable, Sendable {
+        public init() {}
+        public static let announcement = Notification()
+    }
+    public static func post(notification: Notification, argument: Any?) {}
+    public static var isVoiceOverRunning: Bool { false }
+}
+
 open class UIFont: NSObject, @unchecked Sendable {
     public init?(name fontName: String, size fontSize: CGFloat) {}
     private override init() {}

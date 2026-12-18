@@ -42,7 +42,9 @@ struct SettingsView: View {
                     SettingsRow(icon: "server.rack", title: model.serverAddress,
                                 subtitle: model.isLive ? "Connected" : "Not connected · retrying…",
                                 action: { newServer = model.serverAddress; editingServer = true }) {
-                        Circle().fill(model.isLive ? HeyColors.online : HeyColors.lineStrong).frame(width: 8, height: 8)
+                        // 8.1: `control`, not `lineStrong` — the "not connected" dot was 1.52:1, i.e. not there.
+                        // The subtitle says it in words too, so the dot is never the only signal.
+                        Circle().fill(model.isLive ? HeyColors.online : HeyColors.control).frame(width: 8, height: 8)
                             .accessibilityHidden(true)
                     }
                     .accessibilityHint("Change the server address")

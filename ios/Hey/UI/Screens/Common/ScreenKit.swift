@@ -82,7 +82,7 @@ struct ChoiceRow: View {
             HStack(spacing: 20) {
                 Image(systemName: selected ? "checkmark.circle.fill" : "circle")
                     .font(.system(size: 22))
-                    .foregroundColor(selected ? HeyColors.cobalt : HeyColors.lineStrong)
+                    .foregroundColor(selected ? HeyColors.cobalt : HeyColors.control) // 8.1: 3:1, see HeyColors.control
                     .frame(width: 24)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(label).font(HeyFont.body(HeyType.body)).foregroundColor(HeyColors.ink)
@@ -189,7 +189,10 @@ struct LockLine: View {
             Text(text)
                 .font(HeyFont.body(HeyType.caption, relativeTo: .caption))
                 .foregroundColor(HeyColors.slate)
-                .lineLimit(1)
+                // 8.1: two lines. This is the sentence that tells someone who can read what they are about to send;
+                // at the larger text sizes one line cut it off mid-promise ("Encrypted · only you and Aara…").
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 20)
@@ -219,6 +222,85 @@ struct InlineNotice: View {
     }
 }
 
+/**
+ * 8.1 — "Connecting…" while the live connection is down (`model.loaded && !model.isLive`).
+ *
+ * The old version was one word in 12 pt grey on a grey strip in the Chats tab only, which left the user to guess
+ * whether it mattered. It matters in one specific way and no other: the live socket carries INCOMING messages, typing
+ * and presence, while sending goes over HTTPS and keeps working. So the line says exactly that, and the chat screen
+ * — where it actually matters — shows it too.
+ */
+struct ConnectionNotice: View {
+    var body: some View {
+        HStack(spacing: 8) {
+            ProgressView()
+                .scaleEffect(0.7)
+                .tint(HeyColors.slate)
+                .frame(width: 16, height: 16)
+            Text("Connecting to your server… new messages may not arrive until it's back.")
+                .font(HeyFont.body(HeyType.caption, relativeTo: .caption))
+                .foregroundColor(HeyColors.slate)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, HeySpace.gutter)
+        .padding(.vertical, 7)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(HeyColors.ground)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.updatesFrequently)
+    }
+}
+
+/**
+ * 8.1 — the screen that comes before iOS asks about notifications. On a messenger a "Don't Allow" is close to fatal
+ * and close to unrecoverable: iOS shows its dialog once per install, and after that the only route is the Settings app.
+ * Until 8.1 that dialog came cold, 1.5 s after the first unlocked visit, over an empty Chats tab.
+ *
+ * Wiring: `PushCenter.offerPrimerIfDue` decides it is due (`PushPrimer.shouldOffer`, AppTypes.swift) and posts
+ * `.heyPushPrimerDue`; RootView shows this in a sheet; "Turn on notifications" posts `.heyPushPrimerAllow` and only
+ * then does PushCenter ask iOS; "Not now" posts `.heyPushPrimerLater` (offered again in three days, at most three times).
+ */
+struct NotificationPrimer: View {
+    /// "Turn on notifications" — PushCenter asks iOS next.
+    let onAllow: () -> Void
+    /// "Not now" — nothing is asked; it is offered again later.
+    let onLater: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Image(systemName: "bell.badge")
+                .font(.system(size: 34))
+                .foregroundColor(HeyColors.cobalt)
+                .accessibilityHidden(true)
+            Text("Know when someone messages you")
+                .font(HeyFont.body(HeyType.headline, .semibold, relativeTo: .headline))
+                .foregroundColor(HeyColors.ink)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityAddTraits(.isHeader)
+            Text("Without notifications, Hey only shows new messages while you have it open — and a call can't ring at all.")
+                .font(HeyFont.body(HeyType.body))
+                .foregroundColor(HeyColors.slate)
+                .fixedSize(horizontal: false, vertical: true)
+            Text("A Hey notification never carries what was written. At most it names who it is from, and only if you choose that in Settings ▸ Privacy ▸ Notification previews — it says nothing by default.")
+                .font(HeyFont.body(HeyType.secondary, relativeTo: .subheadline))
+                .foregroundColor(HeyColors.slate)
+                .fixedSize(horizontal: false, vertical: true)
+            Text("iPhone will ask next, and it only asks once.")
+                .font(HeyFont.body(HeyType.secondary, .medium, relativeTo: .subheadline))
+                .foregroundColor(HeyColors.ink)
+                .fixedSize(horizontal: false, vertical: true)
+            HeyButton("Turn on notifications", fullWidth: true) {
+                Haptics.tap()
+                onAllow()
+            }
+            HeyButton("Not now", variant: .ghost, fullWidth: true, action: onLater)
+        }
+        .padding(.horizontal, HeySpace.gutter)
+        .padding(.vertical, 8)
+    }
+}
+
 /// Round 24 pt selection check: Cobalt with a tick when selected, an outline otherwise.
 struct SelectCheck: View {
     let selected: Bool
@@ -229,7 +311,7 @@ struct SelectCheck: View {
                 Circle().fill(HeyColors.cobalt)
                 Image(systemName: "checkmark").font(.system(size: 12, weight: .bold)).foregroundColor(.white)
             } else {
-                Circle().stroke(HeyColors.lineStrong, lineWidth: 1.5)
+                Circle().stroke(HeyColors.control, lineWidth: 1.5) // 8.1: 3:1, see HeyColors.control
             }
         }
         .frame(width: 24, height: 24)
@@ -249,11 +331,13 @@ struct GroundField: View {
 
     var body: some View {
         Group {
+            // 8.1: the prompt is `slate`, not `slateLight` — on Ground that was 4.32:1, under AA for text, and a
+            // placeholder often carries the only instruction a field has ("HEY-XXXX-…"). On white it stays light.
             if multiline {
-                TextField("", text: $text, prompt: Text(placeholder).foregroundColor(HeyColors.slateLight), axis: .vertical)
+                TextField("", text: $text, prompt: Text(placeholder).foregroundColor(HeyColors.slate), axis: .vertical)
                     .lineLimit(1...6)
             } else {
-                TextField("", text: $text, prompt: Text(placeholder).foregroundColor(HeyColors.slateLight))
+                TextField("", text: $text, prompt: Text(placeholder).foregroundColor(HeyColors.slate))
             }
         }
         .font(mono ? HeyFont.mono(16) : HeyFont.body(HeyType.body))
@@ -514,7 +598,9 @@ struct TermsCheckbox: View {
             Button(action: onToggle) {
                 Image(systemName: accepted ? "checkmark.square.fill" : "square")
                     .font(.system(size: 22, weight: accepted ? .semibold : .regular))
-                    .foregroundColor(accepted ? HeyColors.cobalt : HeyColors.lineStrong)
+                    // 8.1: unticked was `lineStrong` — 1.52:1 on white. The one control the stores require you to
+                    // find and tick was all but invisible. `control` is 3.34:1 (WCAG 1.4.11).
+                    .foregroundColor(accepted ? HeyColors.cobalt : HeyColors.control)
                     .frame(width: HeySpace.touch, height: HeySpace.touch)
                     .contentShape(Rectangle())
             }

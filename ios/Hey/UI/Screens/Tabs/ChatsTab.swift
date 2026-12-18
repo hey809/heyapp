@@ -56,14 +56,7 @@ struct ChatsTab: View {
                         .background(HeyColors.surface)
                 }
                 if model.loaded && !model.isLive {
-                    Text("Connecting…")
-                        .font(HeyFont.body(HeyType.caption))
-                        .foregroundColor(HeyColors.slate)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, HeySpace.gutter)
-                        .padding(.vertical, 6)
-                        .background(HeyColors.ground)
-                        .accessibilityAddTraits(.updatesFrequently)
+                    ConnectionNotice() // 8.1: says what being disconnected means, not just the word "Connecting…"
                 }
                 if !model.orderedConversations.isEmpty {
                     HStack(spacing: 8) {
@@ -157,8 +150,9 @@ struct ChatsTab: View {
                         size: HeySpace.listAvatar,
                         online: !selfChat && model.isOnline(contact.id, fallback: contact.online))
         } content: {
-            // In chats the seal means the LINE is verified on this phone (codes compared).
-            RowTitle(displayName(contact), verified: model.lineVerified(contact.id))
+            // In chats the seal means the LINE is verified on this phone (codes compared) — so that, and not
+            // "Verified", is what VoiceOver says here.
+            RowTitle(displayName(contact), verified: model.lineVerified(contact.id), sealText: "Line sealed")
             if typing {
                 RowSubtitle("typing…", color: HeyColors.cobalt, weight: .medium)
             } else if camera {

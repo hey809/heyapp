@@ -1,7 +1,9 @@
 package co.peacehaven.hey.crypto
 
+import androidx.compose.runtime.mutableStateMapOf
 import co.peacehaven.hey.net.Api
 import co.peacehaven.hey.net.Bundle
+import co.peacehaven.hey.net.SealedKind
 import kotlinx.serialization.json.Json
 
 /** A message after this phone tried to open it. */
@@ -23,6 +25,12 @@ sealed interface Opened {
 class E2ee(val crypto: HeyCrypto, val keys: KeyStore, private val api: Api) {
 
     val bundles = BundleCache()
+
+    init {
+        // B1: a message's kind is read from what it sealed (SealedKind). A snapshot map, so a chat already showing a
+        // message the server mislabelled redraws as what it really is the moment it opens.
+        SealedKind.useStore(mutableStateMapOf())
+    }
 
     /** Called when a contact's identity key is seen for the first time or changed ([KeyStore.Seen.CHANGED] = re-issued). */
     var onLineSeen: (userId: String, seen: KeyStore.Seen) -> Unit = { _, _ -> }
@@ -90,7 +98,10 @@ class E2ee(val crypto: HeyCrypto, val keys: KeyStore, private val api: Api) {
         if (env.dev != me) return Opened.Failed
         for (senderIdx in senderIdxCandidates(senderId, env.fromDev)) {
             val bytes = crypto.decryptEnvelope(env, me, idx.sk, { keys.spkSk(it) }, senderIdx) ?: continue
-            return decode(bytes)?.let { Opened.Ok(it) } ?: Opened.Failed
+            val plain = decode(bytes) ?: return Opened.Failed
+            // B1: remember what the sender sealed, so Message.kind is that and not the server's column.
+            SealedKind.record(env, plain.t, plain.kind)
+            return Opened.Ok(plain)
         }
         return Opened.Failed
     }

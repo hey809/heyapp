@@ -341,7 +341,8 @@ struct Message: Codable, Hashable, Identifiable {
     var id: Int
     var senderId: String
     var recipientId: String
-    var kind: String
+    /// The server's plaintext `kind` column. Untrusted: read `kind`. Only "what the server sees" should show this.
+    var serverKind: String
     var envelope: Envelope?
     var attachmentId: String?
     var filename: String?
@@ -358,6 +359,28 @@ struct Message: Codable, Hashable, Identifiable {
     /// 5.1 §7: only my own devices see it until `deliverAt`.
     @DefaultFalse var scheduled: Bool = false
     var deliverAt: Date?
+
+    enum CodingKeys: String, CodingKey {
+        case id, senderId, recipientId, serverKind = "kind", envelope, attachmentId, filename, size, durationMs
+        case createdAt, read, opened, deleted, flag, expiresAt, scheduled, deliverAt
+    }
+
+    /// The memberwise initializer, unchanged: `kind:` is the server's label.
+    init(id: Int, senderId: String, recipientId: String, kind: String, envelope: Envelope? = nil,
+         attachmentId: String? = nil, filename: String? = nil, size: Int = 0, durationMs: Int = 0, createdAt: Date,
+         read: Bool = false, opened: Bool = false, deleted: Bool = false, flag: String? = nil, expiresAt: Date? = nil,
+         scheduled: Bool = false, deliverAt: Date? = nil) {
+        self.id = id; self.senderId = senderId; self.recipientId = recipientId; self.serverKind = kind
+        self.envelope = envelope; self.attachmentId = attachmentId; self.filename = filename; self.size = size
+        self.durationMs = durationMs; self.createdAt = createdAt; self.read = read; self.opened = opened
+        self.deleted = deleted; self.flag = flag; self.expiresAt = expiresAt; self.scheduled = scheduled
+        self.deliverAt = deliverAt
+    }
+
+    /// What this message is: the sealed kind once opened, the server's `serverKind` until then (B1, `SealedKind`).
+    var kind: String { SealedKind.kind(of: "message", id: id, serverKind: serverKind, envelope: envelope) }
+    /// The opened message says it is something other than what the server labelled it: tampering.
+    var kindTampered: Bool { SealedKind.tampered(serverKind: serverKind, fact: SealedKind.fact(of: envelope)) }
 }
 
 /// `POST /api/messages/{id}/flag`. 7.3 B: `reason` says which it was; "camera" is what it always meant.
@@ -570,7 +593,8 @@ struct GroupMessage: Codable, Hashable, Identifiable {
     var groupId: String
     var senderId: String?
     @DefaultEmpty var senderName: String = ""
-    var kind: String
+    /// The server's plaintext `kind` column. Untrusted: read `kind` (B1, `SealedKind`).
+    var serverKind: String
     var text: String?
     var envelope: Envelope?
     var attachmentId: String?
@@ -582,6 +606,16 @@ struct GroupMessage: Codable, Hashable, Identifiable {
     var expiresAt: Date?
     @DefaultFalse var scheduled: Bool = false
     var deliverAt: Date?
+
+    enum CodingKeys: String, CodingKey {
+        case id, groupId, senderId, senderName, serverKind = "kind", text, envelope, attachmentId, filename, size
+        case durationMs, createdAt, deleted, expiresAt, scheduled, deliverAt
+    }
+
+    /// What this message is: the sealed kind once opened, the server's `serverKind` until then (B1, `SealedKind`).
+    var kind: String { SealedKind.kind(of: "group message", id: id, serverKind: serverKind, envelope: envelope) }
+    /// The opened message says it is something other than what the server labelled it: tampering.
+    var kindTampered: Bool { SealedKind.tampered(serverKind: serverKind, fact: SealedKind.fact(of: envelope)) }
 }
 
 /// A group or a community (`kind: "community"` lists its groups in `groups`).
@@ -1142,4 +1176,88 @@ func initialsOf(_ name: String) -> String {
     let parts = name.split(whereSeparator: { $0.isWhitespace }).prefix(2)
     let s = parts.compactMap { $0.first.map { String($0).uppercased() } }.joined()
     return s.isEmpty ? "?" : s
+}
+
+// MARK: - B1: what a message IS comes from inside the envelope
+
+/**
+ * SECURITY-AUDIT.md B1. The server stores `kind` in a plaintext column it controls, and the envelope's associated data
+ * does not bind it (PROTOCOL.md §2). One `UPDATE messages SET kind='image'` used to turn a view-once photo into an
+ * ordinary one. The sender seals `t` and `kind` inside the plaintext (§2.1), which the AEAD does authenticate, so once
+ * a message is opened that sealed value is the only one that counts:
+ *
+ *  - sealed `t:"text"` → "text"; sealed `t:"file"` → its sealed `kind`, whatever the server says.
+ *  - a sealed file kind this version doesn't know → "file", but never weaker than "viewonce" if the server said so.
+ *  - not opened yet (or no envelope, or it didn't open) → the server's kind, the only thing there is. Such a message
+ *    has no content to show; every path that shows content opens it first, which records the sealed kind.
+ *  - an opened message whose server kind differs is tampering: logged once (message id and the two kinds — no
+ *    content), and `Message.kindTampered` says so.
+ *
+ * `E2ee.open` records each opened envelope's sealed `t`/`kind` here; `Message.kind` / `GroupMessage.kind` read it,
+ * keyed by the message's own envelope (copies of a message keep their envelope, so they keep the verdict). Views
+ * redraw because AppModel publishes `opened` right after `E2ee.open` returns, i.e. after the fact is recorded.
+ */
+enum SealedKind {
+    /// What one envelope's sealed plaintext said: `t` ("text" | "file") and, for a file, `kind`.
+    struct Fact: Hashable { var t: String; var kind: String? }
+
+    /// The file kinds this version knows (§2.1).
+    static let fileKinds: Set<String> = ["image", "video", "audio", "file", "viewonce"]
+
+    /// The kind to act on. `fact` nil = not opened: only the server's word exists.
+    static func effective(serverKind: String, fact: Fact?) -> String {
+        guard let fact else { return serverKind }
+        switch fact.t {
+        case "text": return "text"
+        case "file":
+            if let k = fact.kind, fileKinds.contains(k) { return k }
+            return serverKind == "viewonce" ? "viewonce" : "file"
+        default: return serverKind // E2ee never records any other `t` (Plain.decode rejects it)
+        }
+    }
+
+    /// The opened message disagrees with the server's label.
+    static func tampered(serverKind: String, fact: Fact?) -> Bool {
+        fact != nil && effective(serverKind: serverKind, fact: fact) != serverKind
+    }
+
+    private final class Store: @unchecked Sendable {
+        let lock = NSLock()
+        var facts: [Envelope: Fact] = [:]
+        var reported: Set<String> = []
+        var onTamper: (String) -> Void = { NSLog("%@", $0) }
+    }
+    private static let store = Store()
+
+    /// Where tampering is reported. No message content ever reaches it.
+    static var onTamper: (String) -> Void {
+        get { store.lock.lock(); defer { store.lock.unlock() }; return store.onTamper }
+        set { store.lock.lock(); store.onTamper = newValue; store.lock.unlock() }
+    }
+
+    /// Called by E2ee for every envelope that opened.
+    static func record(_ env: Envelope, t: String, kind: String?) {
+        store.lock.lock(); store.facts[env] = Fact(t: t, kind: kind); store.lock.unlock()
+    }
+
+    static func fact(of env: Envelope?) -> Fact? {
+        guard let env else { return nil }
+        store.lock.lock(); defer { store.lock.unlock() }
+        return store.facts[env]
+    }
+
+    /// `effective` for one message, logging the first time a mismatch is seen for it.
+    static func kind(of what: String, id: Int, serverKind: String, envelope: Envelope?) -> String {
+        let sealed = SealedKind.fact(of: envelope)
+        let kind = effective(serverKind: serverKind, fact: sealed)
+        guard sealed != nil, kind != serverKind else { return kind }
+        store.lock.lock()
+        let first = store.reported.insert("\(what):\(id)").inserted
+        let log = store.onTamper
+        store.lock.unlock()
+        if first {
+            log("Hey: \(what) \(id) was relabelled by the server (server kind \"\(serverKind)\", sealed kind \"\(kind)\"); using the sealed kind")
+        }
+        return kind
+    }
 }

@@ -127,6 +127,12 @@ class Settings:
         # to switch the site on; leave it out and /admin answers 404. Only the hash is kept (hash_admin_password
         # above), so the password is not in memory and cannot be read out of the process.
         self.admin_password_hash = hash_admin_password(os.getenv("ADMIN_PASSWORD", "").strip(), self.secret_key)
+        # v8.0 (SECURITY-AUDIT.md M2): the operator session cookie carries `Secure` by default — it opens a site
+        # holding photographs of government ID, and it used to depend on HEY_ENV, which defaults to "development"
+        # when unset, so a deployed-but-unconfigured server sent it in clear. A request that arrived over loopback
+        # HTTP is exempt automatically (the owner's own laptop); set this only for another local setup that serves
+        # /admin over plain HTTP, such as a tunnel that terminates TLS elsewhere without forwarding the scheme.
+        self.admin_insecure_cookie = _bool("ADMIN_INSECURE_COOKIE", False)
 
     def review_accounts(self) -> dict[str, str]:
         """{normalised phone: code} for the App Store review accounts that are set up (phone and code both given)."""

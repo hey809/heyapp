@@ -10,6 +10,13 @@ struct RootView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var captured = UIScreen.main.isCaptured
     @State private var pendingLink: String?
+    /// 8.1: PushCenter says the notification explanation is due (`.heyPushPrimerDue`).
+    @State private var primerDue = false
+
+    /// 8.1: the explanation waits behind anything more important — the lock, the PIN setup, the updated Terms.
+    private var primerShowable: Bool {
+        primerDue && model.stage == .app && !model.needsPinSetup && !model.locked && !model.termsOutdated
+    }
 
     var body: some View {
         ZStack {
@@ -48,6 +55,26 @@ struct RootView: View {
             captured = UIScreen.main.isCaptured
         }
         .onOpenURL(perform: handle)
+        // 8.1: notifications are explained before iOS asks (PushPrimer, AppTypes.swift). A swipe-down is neither
+        // answer: nothing is recorded and it is offered again on a later launch.
+        .onReceive(NotificationCenter.default.publisher(for: .heyPushPrimerDue)) { _ in primerDue = true }
+        .sheet(isPresented: Binding(get: { primerShowable }, set: { if !$0 { primerDue = false } })) {
+            ScrollView {
+                NotificationPrimer(
+                    onAllow: {
+                        primerDue = false
+                        NotificationCenter.default.post(name: .heyPushPrimerAllow, object: nil)
+                    },
+                    onLater: {
+                        primerDue = false
+                        NotificationCenter.default.post(name: .heyPushPrimerLater, object: nil)
+                    })
+                .padding(.top, 20)
+            }
+            .background(HeyColors.surface)
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+        }
         .confirmDialog(isPresented: Binding(get: { pendingLink != nil }, set: { if !$0 { pendingLink = nil } }),
                        title: "Link this device?",
                        message: "It will be able to read and send your messages from now on. You can remove it in Linked devices.",

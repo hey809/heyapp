@@ -22,8 +22,11 @@ enum VerifyCopy {
 
     /// Settings → Verification: what is stored.
     static let stored: [(String, String)] = [
-        ("Kept", "Your face template (numbers, encrypted), the name and type of ID that was read, its country and expiry, the results and when they happened."),
-        ("Not kept", "Your face photos and ID photos — they're deleted right after the check. Your ID number, Aadhaar number and full date of birth are never stored."),
+        // 8.1 (legal review): this used to say the full date of birth is "never stored" — but the date typed on the
+        // profile IS stored, on the account (server `users.dob`, returned only to its owner). What is never kept is
+        // the date READ FROM THE ID: only whether it matched (`dob_result`: match / mismatch / unknown).
+        ("Kept", "Your face template (numbers, encrypted), the name and type of ID that was read, its country and expiry, whether the date of birth on it matched your profile, and the results and when they happened. Your date of birth itself is kept with your profile, where only you can see it."),
+        ("Not kept", "Your face photos and ID photos — they're deleted right after the check. Your ID number and Aadhaar number are never stored, and nor is the date of birth read from your ID."),
         ("Under review", "If a person has to look at your ID, the photos are kept encrypted for at most 7 days, then deleted automatically."),
         ("Deleting", "Everything here is deleted when you delete your account (Settings → Delete account)."),
         ("Who sees it", "Other people only see the verified badge — never your photos, template or ID details."),
@@ -156,8 +159,14 @@ final class FaceFlow: ObservableObject {
     @Published private(set) var stepProgress: Double = 0
     /// The guided challenge is live (pose frames are going to the server).
     @Published private(set) var recording = false
+    /// 8.1: whole seconds left on the current step, once `extendAt` or fewer remain; nil otherwise. The step used to
+    /// run out at 30 s with nothing on screen saying time was passing — someone slow, shaky or in poor light simply
+    /// "failed" and started the whole check again.
+    @Published private(set) var secondsLeft: Int?
 
     let mode: Mode
+    /// When the current step started (`verifyClock()`); `moreTime()` resets it.
+    private var stepStart: TimeInterval = 0
     let analyzer = FaceAnalyzer()
     private var task: Task<Void, Never>?
     private var monitorTask: Task<Void, Never>?
@@ -203,10 +212,30 @@ final class FaceFlow: ObservableObject {
         analyzer.clear()
         if busy { phase = .ready }
         recording = false
+        secondsLeft = nil
+    }
+
+    /**
+     * 8.1 — "Need more time": the CURRENT step starts its 30 s again, in the same server session, keeping every frame
+     * already accepted. Nothing is sent and no new session is opened. The server allows it as it stands: a session
+     * lives 120 s, each accepted frame keeps it alive at least 60 s more, and it is capped at 300 s from the start
+     * (`routers/verify.py`, `SESSION_MAX_SECONDS`). Past that cap the next pose answers "This check has expired", which
+     * `run` turns into the ordinary "Let's try that again".
+     */
+    func moreTime() {
+        guard case .step = phase else { return }
+        stepStart = verifyClock()
+        secondsLeft = nil
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
     }
 
     /// Seconds one step may take before the whole check restarts (contract 6.0.1).
     private static let stepTimeout: TimeInterval = 30
+    /// 8.1: "Need more time" is offered once this many seconds of a step remain. WCAG 2.2.1 asks for at least 20 s
+    /// between the warning and the limit, so it is 20 and not the 10 of the visible countdown (`countdownAt`).
+    static let extendAt = 20
+    /// 8.1: the numbers themselves are shown for the last 10 s only — before that the button is enough.
+    static let countdownAt = 10
     /// Pause between pose frames: with the round trip that gives ~3–4 a second, one in flight.
     private static let poseGap: TimeInterval = 0.27
 
@@ -215,7 +244,8 @@ final class FaceFlow: ObservableObject {
      * server says whether it satisfies the step (`ok` → the full-size twin of that frame is kept), how far the step
      * is (`progress`, the only source of the bar), what to tell the person (`hint`), and when it moved to the next
      * step (`next`) or finished (`done`). 409 → resync to the server's step. A step that takes over 30 s → "Let's try
-     * that again" (Try again starts a new session). Then the kept frames go to `/face` (or `/face/check`).
+     * that again" (Try again starts a new session) — 8.1: unless "Need more time" (`moreTime()`) reset its clock, which
+     * is offered with 20 s to go. Then the kept frames go to `/face` (or `/face/check`).
      */
     private func run(api: Api, onUnauthorized: @escaping () -> Void) async {
         phase = .starting
@@ -227,14 +257,19 @@ final class FaceFlow: ObservableObject {
             let perStep = max(1, min(4, 16 / max(1, steps.count)))
             var kept: [[Data]] = Array(repeating: [], count: steps.count)
             var i = 0
-            var stepStart = verifyClock()
+            stepStart = verifyClock()
+            secondsLeft = nil
             var lastSent = 0.0
             analyzer.setHints(false)
             recording = true
             hint = nil
             phase = .step(0)
             poses: while true {
-                if verifyClock() - stepStart > Self.stepTimeout { throw StepTimeout() }
+                let remaining = Self.stepTimeout - (verifyClock() - stepStart)
+                if remaining <= 0 { throw StepTimeout() }
+                // 8.1: the countdown, from `extendAt` seconds out (updated once per pose round, ~3–4 a second)
+                let left: Int? = remaining <= Double(Self.extendAt) ? Int(remaining.rounded(.up)) : nil
+                if left != secondsLeft { secondsLeft = left }
                 let wait = Self.poseGap - (verifyClock() - lastSent)
                 if wait > 0 { try await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000)) }
                 try Task.checkCancellation()
@@ -251,10 +286,14 @@ final class FaceFlow: ObservableObject {
                 } catch let e as ApiError where e.code == 409 {
                     // the server is on another step: follow it
                     if let n = e.next, let j = steps.firstIndex(of: n), j != i {
-                        i = j; stepStart = verifyClock(); stepProgress = 0; phase = .step(i)
+                        i = j; stepStart = verifyClock(); secondsLeft = nil; stepProgress = 0; phase = .step(i)
                         continue
                     }
                     throw StepTimeout() // out of step and no way to resync: start over
+                } catch let e as ApiError where e.code == 400 && e.message.localizedCaseInsensitiveContains("expired") {
+                    // 8.1: the session outlived the server's cap (300 s, reachable now that "Need more time" exists).
+                    // That is a fresh start, not an error: the same "Let's try that again" as a step running out.
+                    throw StepTimeout()
                 }
                 hint = r.hint
                 if r.ok {
@@ -267,10 +306,11 @@ final class FaceFlow: ObservableObject {
                 if let n = r.next, n != step {
                     notify(nil) // step complete
                     guard let j = steps.firstIndex(of: n) else { break poses }
-                    i = j; stepStart = verifyClock(); stepProgress = 0; hint = nil; phase = .step(i)
+                    i = j; stepStart = verifyClock(); secondsLeft = nil; stepProgress = 0; hint = nil; phase = .step(i)
                 }
             }
             recording = false
+            secondsLeft = nil
             analyzer.clear()
             var frames: [FaceFrame] = []
             for (j, list) in kept.enumerated() { for d in list { frames.append(FaceFrame(step: steps[j], jpeg: d)) } }
@@ -304,6 +344,7 @@ final class FaceFlow: ObservableObject {
             phase = .error("Something went wrong: \(error.localizedDescription)")
         }
         recording = false
+        secondsLeft = nil
     }
 
     private func notify(_ kind: UINotificationFeedbackGenerator.FeedbackType?) {
@@ -371,7 +412,14 @@ struct FaceCheckView: View {
             // the status arrived after the sheet went up: they agreed before (an earlier start)
             if agreed == true && !consented { consented = true; consent = false; startCamera() }
         }
+        // 8.1: a VoiceOver user is told when time is running short and that more is available — the WCAG 2.2.1 warning,
+        // given with the 20 s it asks for (FaceFlow.extendAt).
+        .onChange(of: flow.secondsLeft != nil) { warned in
+            if warned { Announce.say("\(FaceFlow.extendAt) seconds left on this step. Need more time is available.") }
+        }
         .onChange(of: flow.phase) { p in
+            // 8.1: every step and every outcome is said out loud — the check was silent to VoiceOver from start to end
+            if let text = spoken(p) { Announce.say(text) }
             if p == .needsConsent { consented = false; consent = true }
             switch p {
             case .sending, .passed, .failed, .blocked: camera.stop() // nothing more to see; the camera goes off
@@ -493,6 +541,10 @@ struct FaceCheckView: View {
                 title(faceStepPrompt(flow.challenges[i]))
                 if let h = flow.hint { sub(h, warn: true) }
                 sub("Step \(i + 1) of \(flow.challenges.count)")
+                // 8.1: the last ten seconds of a step are counted out loud on screen (see FaceFlow.secondsLeft)
+                if let s = flow.secondsLeft, s <= FaceFlow.countdownAt {
+                    sub(s == 1 ? "1 second left on this step" : "\(s) seconds left on this step", warn: true)
+                }
             case .sending:
                 HStack(spacing: 10) {
                     ProgressView().tint(fg)
@@ -524,6 +576,20 @@ struct FaceCheckView: View {
         .accessibilityAddTraits(.updatesFrequently)
     }
 
+    /// 8.1: what VoiceOver hears when the check reaches `phase` (nil = nothing worth interrupting for).
+    private func spoken(_ phase: FaceFlow.Phase) -> String? {
+        switch phase {
+        case .ready, .starting, .needsConsent: return nil
+        case .step(let i):
+            guard flow.challenges.indices.contains(i) else { return nil }
+            return "Step \(i + 1) of \(flow.challenges.count). \(faceStepPrompt(flow.challenges[i]))"
+        case .sending: return "Checking"
+        case .passed: return flow.mode == .check ? "It's you" : "Face verified"
+        case .retry(let text), .failed(let text), .error(let text): return text
+        case .blocked(let text, let wait): return [text, wait].compactMap { $0 }.joined(separator: ". ")
+        }
+    }
+
     private var attemptsText: String? {
         guard let n = model.verifyStatus?.attemptsLeft else { return nil }
         return n == 1 ? "1 try left today." : "\(n) tries left today."
@@ -534,7 +600,9 @@ struct FaceCheckView: View {
     }
 
     private func sub(_ text: String, warn: Bool = false) -> some View {
-        Text(text).font(HeyFont.body(14)).foregroundColor(warn ? HeyColors.brassBright : muted)
+        // 8.1: a warning on a LIGHT screen was brassBright — 1.93:1 on white, the least readable line on the screen
+        // and the one telling you what to fix. `warn` is 5.93:1 on white (Android's colour); brassBright stays on Ink.
+        Text(text).font(HeyFont.body(14)).foregroundColor(warn ? (onDark ? HeyColors.brassBright : HeyColors.warn) : muted)
             .fixedSize(horizontal: false, vertical: true)
     }
 
@@ -546,6 +614,13 @@ struct FaceCheckView: View {
                           fullWidth: true, action: begin)
             case .retry, .failed, .error, .needsConsent:
                 HeyButton("Try again", variant: onDark ? .white : .primary, icon: "arrow.clockwise", fullWidth: true, action: begin)
+            case .step:
+                // 8.1: restarts THIS step's 30 s in the same session — nothing done so far is lost (FaceFlow.moreTime)
+                if flow.secondsLeft != nil {
+                    HeyButton("Need more time", variant: onDark ? .white : .primary, icon: "clock.arrow.circlepath",
+                              fullWidth: true) { flow.moreTime() }
+                        .accessibilityHint("Gives this step another 30 seconds")
+                }
             case .passed:
                 if flow.mode == .enroll {
                     HeyButton("Continue", variant: onDark ? .white : .primary, fullWidth: true, action: onPassed)

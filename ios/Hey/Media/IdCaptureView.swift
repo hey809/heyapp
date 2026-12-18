@@ -453,7 +453,7 @@ struct IdCheckView: View {
                     }
                 }
             }
-            Text("Your ID number is never stored. The photos are deleted after the check.")
+            Text("Your ID number is never stored. The photos are deleted after the check — or, if a person needs to look at your ID, kept encrypted for at most 7 days.")
                 .font(HeyFont.body(13)).foregroundColor(HeyColors.onDarkMuted)
         }
     }

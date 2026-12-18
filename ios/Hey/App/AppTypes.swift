@@ -22,6 +22,74 @@ enum Stage: Equatable {
     case app
 }
 
+/**
+ * 8.1 — "Step 2 of 3" above the heading of a sign-up step (`StepLabel`, UI/Onboarding/OnboardingView.swift).
+ *
+ * Signing up gave no sense of its length: screens went by (address, Log in / Create account, number, code, profile)
+ * with nothing saying how many were left, and the first thing that DID count was the face check's "STEP 1 OF 2",
+ * which reads as step 1 of the whole thing. The three counted here are the steps everyone goes through. The server
+ * address and the Log in / Create account choice come before them — they are not part of making the account — and the
+ * two verification steps are optional and carry their own label, so neither is counted. Pure, so it is testable
+ * (HeyTests/UITests.swift); it lives here rather than in the view for that reason.
+ */
+enum SignUpStep {
+    /// How many steps a new account takes.
+    static let total = 3
+
+    /// "Step 2 of 3" for a stage that is one of those steps, nil for every other stage.
+    static func label(for stage: Stage) -> String? {
+        guard let n = number(of: stage) else { return nil }
+        return "Step \(n) of \(total)"
+    }
+
+    /// 1, 2 or 3 for the phone, code and profile steps; nil for the rest.
+    static func number(of stage: Stage) -> Int? {
+        switch stage {
+        case .phone: return 1
+        case .verify: return 2
+        case .profile: return 3
+        case .server, .welcome, .face, .idPhoto, .verifyResult, .app: return nil
+        }
+    }
+}
+
+/**
+ * 8.1 — when to explain notifications before iOS asks (`NotificationPrimer`, shown by RootView; the asking is done by
+ * `PushCenter`, Hey/Calls). On a messenger a refused notification permission is close to unrecoverable — iOS shows its
+ * dialog once, and after that the only way is the Settings app — so it is never asked cold.
+ *
+ * Whether iOS has had its answer is NOT kept here: it is the system's `authorizationStatus`, which only changes once
+ * the person has answered the dialog. (Until 8.1 a "hey.pushAsked" flag was set BEFORE the dialog, so a dialog that
+ * never appeared was never asked again.) What is kept is the person's "Not now" on Hey's own screen: it is offered
+ * again after three days, and after the third "Not now" it is left alone.
+ */
+enum PushPrimer {
+    /// How many times "Not now" was chosen (UserDefaults, Int).
+    static let laterCountKey = "hey.pushPrimer.laterCount"
+    /// When "Not now" was last chosen (UserDefaults, Date).
+    static let laterAtKey = "hey.pushPrimer.laterAt"
+    /// After this many "Not now"s it is not offered again.
+    static let maxLater = 3
+    /// How long a "Not now" holds before it is offered again.
+    static let waitAfterLater: TimeInterval = 3 * 86_400
+
+    /// Whether to show the explanation now. `undetermined`: iOS has never had an answer to its dialog.
+    static func shouldOffer(undetermined: Bool, laterCount: Int, lastLaterAt: Date?, now: Date) -> Bool {
+        guard undetermined, laterCount < maxLater else { return false }
+        guard let lastLaterAt else { return true }
+        return now.timeIntervalSince(lastLaterAt) >= waitAfterLater
+    }
+}
+
+extension Notification.Name {
+    /// 8.1, PushCenter → RootView: the notification explanation is due (`PushPrimer.shouldOffer` said so).
+    static let heyPushPrimerDue = Notification.Name("hey.pushPrimer.due")
+    /// 8.1, RootView → PushCenter: "Turn on notifications" — ask iOS now.
+    static let heyPushPrimerAllow = Notification.Name("hey.pushPrimer.allow")
+    /// 8.1, RootView → PushCenter: "Not now" — remember it (`PushPrimer.laterCountKey` / `laterAtKey`).
+    static let heyPushPrimerLater = Notification.Name("hey.pushPrimer.later")
+}
+
 /// The four tabs (DESIGN.md: Chats · Groups · People · Calls).
 enum AppTab: Hashable, CaseIterable {
     case chats, groups, people, calls

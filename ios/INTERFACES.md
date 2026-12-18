@@ -13,6 +13,10 @@ is the map. Android equivalents in brackets.
 | `Hey/Media/**`, `Hey/Calls/**` | **media builder** | Camera, QR scan/generate, face check, ID capture, voice notes + voice changer, view-once viewer + room check (ONNX), video/file pickers, WebRTC calls (+ CallKit if wanted). |
 | `Hey/UI/Onboarding/OnboardingView.swift` → `VerificationFlowView` | core | 6.0: embeds `FaceCheckView` / `IdCheckView` / `IdResultView` from `Hey/Media` and calls the AppModel verification methods below. |
 
+8.1 note: that split was the 6.0–8.0 division of labour. The launch push gave **all of `Hey/UI/**` and `Hey/App/**`**
+to one owner (the iOS UI/UX lead), who also keeps this file. `Hey/Core/**`, `Hey/Media/**`, `Hey/Calls/**`,
+`project.yml` and `tools/**` are still other people's — see "8.1 — iOS UI audit" for what was found in them.
+
 Both builders may **add** behaviour to `AppModel` only through `extension AppModel { … }` in their own folders.
 AppModel's state setters are `private(set)`: an extension can read every `@Published` value and call every method below,
 but changes state only through those methods (or the hooks). If you need a new state field or a setter, ask the core.
@@ -38,7 +42,8 @@ the Log in / Create account screen) · `AppTab` (.chats .groups .people .calls) 
 scan(mode: .alias/.link/.verify, target:), line, privacy, blocked, linkedDevices, lockSettings, sos, flipHide,
 scheduled, verification) · `ChatRef` (`.user(id)` / `.group(id)`, `.key` = "u:…"/"g:…") · `ChatNotice` · `ScheduledItem` ·
 `ChatNotice.danger` (7.3 B: a red system row) · `SosWarning` · `VoiceStyle` (.off .deep .bright .robot .radio) · `NotifyMode` (.hidden .sender) · `disappearOptions`,
-`sosOptions`, `placeRadii`, `disappearLabel(_:)`, `radiusLabel(_:)`.
+`sosOptions`, `placeRadii`, `disappearLabel(_:)`, `radiusLabel(_:)` · 8.1 `SignUpStep` (`.label(for: Stage)` →
+"Step 2 of 3", `.number(of:)`, `.total` — pure, tested in `HeyTests/UITests.swift`, drawn by `StepLabel`).
 
 `Legal` (Core/Legal.swift, pure, 8.0 A): `Legal.Page` (.terms .privacy .support, `.title`, `.path`) ·
 `Legal.url(_:server:)` · `Legal.fallbackVersion` · `Legal.needsReconsent(_:)` ·
@@ -184,13 +189,15 @@ send with `model.liveSocket.send(JSONValue)`; `model.api.groupWorld(id:)`.
 
 ## Design system (`Hey/UI`) [ui/theme/Theme.kt, ui/Kit.kt]
 
-- Tokens: `HeyColors.*` (ink, slate, slateLight, ground, wallpaper, surface, cobalt, brass, line, danger, online,
-  onDarkMuted…), `HeyFont.display/body/mono(size, weight)` (Bricolage / Figtree / JetBrains Mono, bundled and
+- Tokens: `HeyColors.*` (ink, slate, slateLight, ground, wallpaper, surface, cobalt, brass, line, `control` (8.1: the
+  stroke of an unticked box / unselected radio / field edge, ≥ 3:1 — `lineStrong` is 1.52:1 and is for dividers),
+  danger, online, onDarkMuted…), `HeyFont.display/body/mono(size, weight)` (Bricolage / Figtree / JetBrains Mono, bundled and
   registered via `UIAppFonts`), `HeyType` sizes, `HeySpace` (gutter 16, row 72, avatars 50/38/96, touch 44, bar 64),
   `HeyMotion.small/medium/large`, `HeyAppearance.apply()`, `.inkStatusBar()`.
 - Kit: `TabTopBar(title) { actions }`, `ScreenTopBar(title, subtitle:, onBack:) { actions }`,
   `ListRow { leading } content: { RowTitle; RowSubtitle } trailing: { … }` + `.onTap {}` / `.onLongPress {}`,
-  `RowTitle(_:verified:)`, `RowSubtitle(_:color:)`, `UnreadBadge(count:)`, `SectionHeader(_:)`,
+  `RowTitle(_:verified:color:sealText:)` (8.1: `sealText` is what the seal MEANS in this list — "Line sealed" in the
+  chat list, "Verified" elsewhere), `RowSubtitle(_:color:)`, `UnreadBadge(count:)`, `SectionHeader(_:)`,
   `SettingsRow(icon:title:subtitle:danger:action:) { trailing }`, `SwitchRow(icon:title:subtitle:isOn:)`,
   `InsetDivider`, `HeyDivider`, `SearchField(text:placeholder:autoFocus:)`, `EmptyState(icon:title:message:actionLabel:action:)`,
   `Fab(_:label:action:)`, `.confirmDialog(isPresented:title:message:confirmLabel:danger:onConfirm:)`,
@@ -198,7 +205,9 @@ send with `model.liveSocket.send(JSONValue)`; `model.api.groupWorld(id:)`.
   `HeyLogo`, `AvatarImage(id:name:hasPhoto:isGroup:size:online:)` (authed load + cache), `Avatar`, `toneFor(_:)`,
   `ToastView` / `.toastHost(_:)`, `HeyButton(_:variant:small:icon:enabled:fullWidth:action:)` (.primary .outline
   .ghost .danger .white .ghostLight), `IconBtn(_:label:tint:size:background:action:)` (≥ 44 pt), `Chip`,
-  `PressFadeStyle`. Also reusable from the onboarding / lock files: `HeyTextField`, `FieldError`,
+  `PressFadeStyle`, 8.1 `Announce.say(_:)` / `.announcing(_:)` (Kit/Feedback.swift — VoiceOver announcements; every
+  toast is already announced by `toastHost`). Also reusable from the onboarding / lock files:
+  `HeyTextField`, `FieldError`,
   `UnevenTopRoundedRectangle` (UI/Onboarding), `PinShell` (UI/Lock), `PrivacyCover`, `SosBanners` (App/RootView).
 
 ## Screens (`Hey/UI/Screens`, UI builder)
@@ -219,7 +228,7 @@ send with `model.liveSocket.send(JSONValue)`; `model.api.groupWorld(id:)`.
 | `People/LineAndCode.swift` | `LineView`, `MyCodeView`, `ScanView` | line page (alias, verify QR, Scan their code, devices + fingerprints, sealed since, server record), invite code & QR (share, scan, new code, pause, type a code), scanner screen for `.scan` (uses `QRScannerView`; the media builder's `ScanCodeScreen` is not routed) |
 | `Settings/VerificationScreen.swift` | `VerificationSettingsView`, `VerifyFlowSheet`, `VerifyFlowKind` | 6.0 Settings → Verification: server status, do / redo face + ID, tries left, what is stored |
 | `Settings/SettingsScreens.swift` | `SettingsView`, `AboutSheet`, `EncryptionInfoSheet`, `DeleteAccountSheet`, `PrivacyView`, `SosView`, `FlipHideView`, `ScheduledView`, `BlockedView`, `LinkedDevicesView`, `LockSettingsView` | Settings (me, account, privacy, app lock, server change keeping the session, About with Privacy policy / Terms / Support links, Sign out, **Delete account**: what is deleted, typed DELETE + PIN) and its pages |
-| `Common/ScreenKit.swift` | `ConfirmSpec` + `.confirmAlert`, `Haptics`, `ChoiceRow`, `FilterPill`, pills, `GroundField`, `GroupAvatarView`, `TabMenu`, `SuspendedNotice`, `LegalConsentLine` | shared pieces |
+| `Common/ScreenKit.swift` | `ConfirmSpec` + `.confirmAlert`, `Haptics`, `ChoiceRow`, `FilterPill`, pills, `GroundField`, `GroupAvatarView`, `TabMenu`, `SuspendedNotice`, `LegalConsentLine`, 8.1 `ConnectionNotice` (shown by `ChatsTab` and `ChatView`) and `NotificationPrimer` (written, not presented — see "8.1 — iOS UI audit") | shared pieces |
 | `AppModel+Screens.swift` | `deleteAccount()`, `report(userId:groupId:reason:note:messages:)`, `reportMessages(from:in:selected:)`, `legalURL(_:)`, `ReportReason`, `ReportMessage`, `LegalPage` | `DELETE /api/me {"confirm":"DELETE"}` (then wipe + sign out); `POST /api/reports` (≤ 20 messages, text ≤ 4000, note ≤ 2000, 429 worded); `<server>/legal/terms|privacy|support` |
 
 ## Media hooks (UI builder ↔ media builder)
@@ -304,13 +313,89 @@ best-effort DELETE with the old token also runs after sign-out).
   should stay controllable while locked (CallKit's own UI already shows on the lock screen).
 - Verification is never required by the screens (My profile shows Face / ID status and links to Settings → Verification).
 
+## 8.1 — iOS UI audit
+
+The screens were read end to end before anything was changed, against one question: does an iPhone user believe this
+app with their private conversations? Most of it holds up — the design system, the words in the confirms, the
+verification copy and the empty states are better than this section's length suggests. What follows is only what was
+specifically weak, where, and what was done. **Nothing was restyled for its own sake.**
+
+### What the type-check does and does not cover (read this before editing a screen)
+
+`run.sh` checks **48 named files**, not the folder. These are **not** in it, and a mistake in them is invisible until
+Xcode: `App/HeyApp.swift`, `Screens/Chat/ChatView.swift`, `Chat/Bubbles.swift`, `Chat/ChatTools.swift`, all four
+`Screens/Tabs/*`, `Screens/Groups/GroupScreens.swift`, and `Calls/PushCenter.swift` (no PushKit / UserNotifications stubs). They are stood in for by `tools/linux-harness/Shims.swift`, so
+**their types must keep the signatures Shims declares** (`ChatsTab()`, `ChatView(ref:)`, `CreateGroupView(parentId:community:)`…).
+Shared logic therefore belongs in a *checked* file (`Kit/*`, `Screens/Common/ScreenKit.swift`, `App/AppTypes.swift`)
+with the uncovered screen only calling it — that is why 8.1's new pieces live where they do.
+
+### Weak, and fixed
+
+| Where | What was wrong | 8.1 |
+|---|---|---|
+| **Sign-up, all of it** | No step ever said where you were or how much was left. The first thing that counted steps was the face check's "STEP 1 OF 2", which reads as step 1 of the whole sign-up. | `SignUpStep` (App/AppTypes.swift, pure, 4 tests) + `StepLabel` on the phone, code and profile steps: "Step 1 of 3". The address and Log in / Create account are before the account exists; face and ID are optional and say so. |
+| **The ID step** (`VerificationFlowView.idStep`) | Opened straight onto `IdCheckView`'s "Which ID do you have?". The single biggest ask in the app had no sentence for why it was being made, who sees the photo, or that it can be skipped — and picking a type is also what makes iOS ask for the camera. | One screen first: what the seal buys, that nobody but the server ever sees the document, that the camera comes next, and that Settings ▸ Verification keeps it waiting. "Photograph my ID" / "Verify later". A separate screen, not a header, because `IdCheckView` draws a live preview in a `GeometryReader` and needs the height. |
+| **The lock screen** | **No exit at all.** Forget the PIN and you are left tapping a keypad: no explanation, nothing to press, and `locked` is `private(set)` so no screen can get out of it. | "Forgot your PIN?" under the keypad → what the position actually is (only a hash is kept, so nobody can send it back) and what getting back in costs (reinstall; the account returns, messages sealed to this phone's keys do not). `PinShell` gained `footer:` / `onFooter:`. |
+| **Choosing the PIN** | "4 to 6 digits. You'll use it to open Hey." — said nothing about it being unrecoverable, which is the one thing worth knowing *before* choosing. | Says it. |
+| **The unticked Terms checkbox** | `lineStrong` on white is **1.52:1** — WCAG 1.4.11 wants 3:1 for a control's state. The one box the stores require you to find and tick was all but invisible, and the Continue button beside it is disabled until it is ticked. | New token `HeyColors.control` (#848D9E, 3.34:1 on white, 3.04:1 on Ground) for the box, `ChoiceRow`, `SelectCheck`, text-field borders and the `.outline` button. Dividers keep `lineStrong`. |
+| **Placeholder text on Ground** | `slateLight` on Ground is **4.32:1**, under AA — and a placeholder often carries the only instruction a field has ("HEY-XXXX-…"). | `slate` (5.41:1) for prompts in `SearchField` and `GroundField`. `slateLight` is untouched elsewhere: on white it is 4.76:1 and carries the timestamps. |
+| **Danger text on `dangerBg`** | 4.46:1 — fails AA by a hair, in the re-issued-line banner and the camera-detected pill, which are the two rows that matter most. | `dangerBg` → #FCEBEA (4.60:1). Indistinguishable by eye. |
+| **Every top bar** | 64 pt fixed, with a title that scales with Dynamic Type: at the accessibility sizes the title was clipped top and bottom on every screen in the app. | `minHeight` + `minimumScaleFactor` in `TabTopBar`, `ScreenTopBar` and `ChatView`'s own header. |
+| **Fixed-height rows in onboarding** | `ServerRow` (44), the country-code button (54), `DobField`'s empty state (54), the six code boxes (52) all clipped their contents at large text sizes. | `minHeight` everywhere; the code digits shrink (`minimumScaleFactor`) because six boxes cannot widen. |
+| **The composer's lock line** | `lineLimit(1)`, so the one sentence that says who can read what you are about to send was cut off mid-promise at larger sizes. | Two lines. |
+| **Online** | A green dot and nothing else: `AvatarImage` puts `.accessibilityElement()` over it, which discards the dot's own label, so VoiceOver never said it. | The avatar's label says it — "Aarav, online". |
+| **Missed calls** | Same words and the same icon as an answered incoming call, differing by red text alone. | "Missed · Today, 14:05" and its own symbol. |
+| **"Connecting…"** | One grey word on a grey strip, in the Chats tab only, leaving the user to guess whether it mattered. It matters in exactly one way: the live socket carries *incoming* messages, typing and presence — sending goes over HTTPS and keeps working. | `ConnectionNotice` (ScreenKit) says that, and the **chat screen** shows it too, which is where it costs you something. |
+| **The seal in the chat list** | Said "Verified" to VoiceOver where the mark means *the line is sealed* — the same badge, a different claim. | `RowTitle(sealText:)`; the chat list passes "Line sealed". |
+| **Notifications were asked for cold** (`Calls/PushCenter.swift`, assigned) | 1.5 s after the first unlocked visit, iOS's one-shot dialog came over an empty Chats tab with nothing explained — and the "asked" flag was set *before* the dialog, so one that never appeared was never asked again. | `NotificationPrimer` comes first (RootView sheet, behind the lock / PIN / updated Terms). iOS is asked only from "Turn on notifications". The record of whether iOS asked is its own `authorizationStatus`, so an unanswered dialog is offered again. "Not now" waits 3 days, at most 3 times (`PushPrimer`, AppTypes.swift, 4 tests). PushCenter and RootView talk through three `Notification.Name`s because checked files see PushCenter only through Shims. |
+| **Face check: 30 s per step, then start over** (`Media/FaceVerifyView.swift`, assigned) | Nothing said time was passing, and running out restarted the whole check in a new session. | "Need more time" appears with 20 s left (WCAG 2.2.1 asks for 20 s of warning) and restarts the *step's* clock in the same session, keeping accepted frames (`FaceFlow.moreTime`). The seconds are shown in the last 10. A session past the server's 300 s cap ("This check has expired") becomes the ordinary "Let's try that again" instead of an error. No server change was needed. |
+| **Face-check warnings on a light screen** (`FaceVerifyView.sub`, assigned) | `brassBright` regardless of background: 1.93:1 on white. | `HeyColors.warn` (5.93:1) on light, brassBright (8.97:1) stays on Ink. |
+| **"Full date of birth is never stored"** (`VerifyCopy.stored`, legal review) | Untrue: the date typed on the profile is kept on the account. | Now says exactly what is true: the profile's date is kept, visible only to its owner; the date READ FROM the ID is not — only whether it matched (server `dob_result`). |
+| **Every privacy toggle** | `SettingsRow` combines its children, which swallowed the `Toggle`: VoiceOver said "Hide in screen recordings, button" and never whether it was **on**. In a privacy app that is the state that matters. | `SwitchRow` declares itself as one control with a value ("On" / "Off"), the subtitle folded into the label (it was being dropped too) and a double-tap that flips it. |
+| **Nothing was ever announced** | No `UIAccessibility.post` anywhere in the app. `.updatesFrequently` marks an element as changing often; it does not read the change out, so every error — all of which arrive as toasts — was silent. | Every toast in the app is now announced by `toastHost` (`Announce`, Kit/Feedback.swift; the same text twice within a second is said once, because two toast hosts can be on screen together). `ChatView` also announces "Sending photo", and the face check announces each step, the time warning and the result. The harness's UIKit stub gained `UIAccessibility` so this is type-checked. |
+| **View-once closed itself after 10 seconds** (`Media/ViewOnce.swift`, owner's decision, assigned) | "View once" and "view for ten seconds" are not the same promise. A photo of a document or a long message vanished mid-read, and the only way to see the rest was the thing this screen exists to prevent. | The timer, its countdown and its bar are gone. The photo stays until the viewer closes it, the room check fails or a screenshot is taken — all unchanged. `seen` still decides whether it is marked opened. "Paused" still shows while a check is failing. |
+
+### Weak, and deliberately not fixed tonight
+
+- **Dark Mode is not designed, and the app pins itself light** (`HeyApp`: `.preferredColorScheme(.light)`). That is the
+  right call for tonight — every token in `Theme.swift` is a fixed light colour, so a partial dark mode would put
+  near-black text on the system's dark `List`, `DatePicker` wheel and menus. Doing it properly means per-trait colours
+  (colour sets in `Assets.xcassets` or `UIColor(dynamicProvider:)`, which the harness stubs cannot express) plus a pass
+  over every `.white` literal and every place `ink` is used as *text*. Post-launch. **One thing is missing meanwhile:**
+  `preferredColorScheme` only covers the SwiftUI tree, so UIKit-presented surfaces (the photo picker, Quick Look,
+  `AVPlayer`, share sheets, the launch screen) still follow the system and appear dark around a light app — see
+  "For the owner: project.yml" below.
+- **`NavigationStack` wraps the `TabView`**, with one `model.path` for all four tabs, so a tab does not keep its own
+  history. It works and every screen draws its own bar, but it is not the iOS shape and cannot be changed safely
+  without a build.
+- **Swipe-back is a real risk, not a known failure.** Every pushed screen hides the system nav bar
+  (`.toolbar(.hidden, for: .navigationBar)`). In UIKit that reliably killed `interactivePopGestureRecognizer`;
+  `NavigationStack` is said to keep it. **Nobody here can test it, and it is the first thing to check on a device** —
+  an iPhone user swipes before they look for a Back button. Every screen does draw one, so nothing traps the user.
+- **Fixed icon sizes.** 57 `.font(.system(size:))` on SF Symbols across 16 files do not scale with Dynamic Type. All
+  text does scale, nothing clips because of them, and 57 edits across mostly unchecked files buys less than it risks.
+- **A row with buttons in it** (`PeopleTab.incomingRow`: Accept / Decline inside a `ListRow` that combines its
+  children) reads to VoiceOver as one element with actions rather than two buttons. Changing `ListRow`'s accessibility
+  shape would change every list in the app; it wants a device to judge.
+- **Toasts are the error channel** (`model.toast`), so an error still cannot say what to do next (it IS announced
+  now). Persistent, actionable errors are the right answer and a bigger change than tonight allows.
+
+### Still open, in files not assigned here
+
+- `Media/IdCaptureView.swift`, the ID type picker: "The photos are deleted after the check." An ID that goes to a
+  person for review is kept encrypted for up to 7 days first (`VerifyCopy.stored` says so). Worth the same care as
+  the date-of-birth line.
+- The harness (8.1): `run.sh` and `test.sh` now each build in a private temp directory removed on exit
+  (`HEY_HARNESS_KEEP=1` keeps it), so concurrent runs no longer delete each other's modules, and `test.sh` no longer
+  needs `run.sh` first. `test.sh` also runs `HeyTests/UITests.swift` (with `Hey/App/AppTypes.swift`).
+
 ## Known gaps (not in the core)
 
-- **Not compiled with Xcode here** (no Mac). 7.3: `tools/linux-harness/run.sh` type-checks 45 files (Core, App,
+- **Not compiled with Xcode here** (no Mac). 8.1: `tools/linux-harness/run.sh` type-checks 48 files (Core, App,
   Kit, onboarding, settings, profile, root, lock, the verification media files, and since 7.3 `ViewOnce.swift`,
   `ViewOnceGuard.swift`, `PhoneDetector.swift` and `Onboarding.swift`) with Swift 6.0.3 against stand-ins of the
-  Apple frameworks (incl. new `CoreML` and `Vision` Core ML stand-ins); `test.sh` runs `CoreTests` on Linux
-  (30 tests). The Core ML model itself cannot be EXECUTED off macOS, so `tools/coreml/verify_on_mac.py` has to be
+  Apple frameworks (incl. new `CoreML` and `Vision` Core ML stand-ins); `test.sh` runs `CoreTests` and, since 8.1,
+  `UITests` on Linux (50 tests at 8.1). The Core ML model itself cannot be EXECUTED off macOS, so `tools/coreml/verify_on_mac.py` has to be
   run once on a Mac. The chat screens, calls and the remaining media
   files are not in that set. `PhoneDetector.run()` sits behind `#if canImport(OnnxRuntimeBindings)`, so the ONNX half
   of it is reviewed, not compiled, here. First `xcodebuild` may still surface errors where the stand-ins differ from

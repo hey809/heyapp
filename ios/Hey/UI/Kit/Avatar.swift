@@ -48,7 +48,7 @@ struct OnlineDot: View {
             .frame(width: dot - border * 2, height: dot - border * 2)
             .padding(border)
             .background(Circle().fill(ring))
-            .accessibilityLabel("online")
+            .accessibilityHidden(true) // the avatar around it says "online" (AvatarImage / the row it sits in)
     }
 }
 
@@ -104,7 +104,9 @@ struct AvatarImage: View {
             }
         }
         .accessibilityElement()
-        .accessibilityLabel(name)
+        // `accessibilityElement()` ignores the children, so the dot's own "online" label never reached VoiceOver:
+        // being online was a green dot and nothing else. It is said here instead.
+        .accessibilityLabel(online ? "\(name), online" : name)
         .task(id: "\(id)|\(hasPhoto)|\(model.avatarVersion)") {
             guard photoAllowed else { image = nil; return }
             image = isGroup ? await model.groupAvatar(groupId: id) : await model.avatar(userId: id)

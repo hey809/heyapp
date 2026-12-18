@@ -1072,3 +1072,121 @@ private final class SeenRecorder: @unchecked Sendable {
     func add(_ id: String, _ s: KeyStore.Seen) { lock.lock(); items.append((id, s)); lock.unlock() }
     var all: [(String, KeyStore.Seen)] { lock.lock(); defer { lock.unlock() }; return items }
 }
+
+// ---- SECURITY-AUDIT.md B1: the server's `kind` column is untrusted ----
+//
+// One `UPDATE messages SET kind='image'` turned a view-once photo into an ordinary one, because the app believed the
+// server's plaintext column instead of the `kind` sealed inside the envelope (PROTOCOL.md §2.1). Once a message is
+// opened, the sealed kind is what it IS; a disagreement is tampering.
+extension CoreTests {
+
+    private func b1Message(_ id: Int, serverKind: String) throws -> Message {
+        let json = """
+        {"id": \(id), "sender_id": "alice", "recipient_id": "bob", "kind": "\(serverKind)",
+         "envelope": {"dev": "bob", "from_dev": "alice", "eph": "e-\(id)", "spk": 1, "n": "n-\(id)", "c": "c-\(id)"},
+         "attachment_id": "att-\(id)", "created_at": "2026-12-18T09:00:00Z"}
+        """
+        return try Api.decoder.decode(Message.self, from: Data(json.utf8))
+    }
+
+    private func b1CaptureLog(_ body: () -> Void) -> [String] {
+        let lines = SealedKindLog()
+        let before = SealedKind.onTamper
+        SealedKind.onTamper = { lines.add($0) }
+        body()
+        SealedKind.onTamper = before
+        return lines.all
+    }
+
+    /// The audit's proof, end to end through the real E2ee: Alice seals a view-once photo, the server relabels it.
+    func testB1ServerRelabelsViewOnceAsImageButTheSealedKindWins() async throws {
+        let api = Api(base: "https://example.invalid", token: nil)
+        let aliceKeys = KeyStore(store: MemorySecretStore()); let bobKeys = KeyStore(store: MemorySecretStore())
+        try aliceKeys.ensureKeys(userId: "alice"); try bobKeys.ensureKeys(userId: "bob")
+        let alice = E2ee(keys: aliceKeys, api: api, onLineSeen: { _, _ in })
+        let bob = E2ee(keys: bobKeys, api: api, onLineSeen: { _, _ in })
+        let toBob = await alice.accept(try bundle(for: bobKeys, userId: "bob"))
+        _ = await bob.accept(try bundle(for: aliceKeys, userId: "alice"))
+        let sealed = Plain(t: "file", text: "secret caption", kind: "viewonce", key: "k", nonce: "n", hash: "h",
+                           name: "photo.jpg", mime: "image/jpeg", size: 10, sentAt: 7)
+        let envs = try await alice.seal(sealed, to: [toBob])
+        let env = try XCTUnwrap(envs.first)
+
+        var m = try b1Message(9001, serverKind: "image") // the tampered row
+        m.envelope = env
+        XCTAssertEqual(m.kind, "image", "not opened yet: the server's word is all there is")
+        XCTAssertFalse(m.kindTampered)
+
+        let opened = await bob.open(env, senderId: "alice")
+        XCTAssertEqual(opened.plain?.kind, "viewonce")
+        let log = b1CaptureLog {
+            XCTAssertEqual(m.kind, "viewonce", "the sealed kind wins")
+            XCTAssertEqual(m.kind, "viewonce")
+        }
+        XCTAssertTrue(m.kindTampered, "a disagreement is tampering")
+        XCTAssertEqual(m.serverKind, "image", "the server's column is still there to inspect")
+        XCTAssertEqual(log.count, 1, "logged once per message: \(log)")
+        XCTAssertTrue(log.first?.contains("9001") == true)
+        XCTAssertFalse(log.first?.contains("secret caption") == true, "no content in the log")
+        XCTAssertFalse(log.first?.contains(env.c) == true, "no ciphertext in the log")
+        // every copy the app makes keeps the verdict (the envelope travels with it)
+        var read = m; read.read = true; read.opened = true
+        XCTAssertEqual(read.kind, "viewonce")
+    }
+
+    func testB1GroupMessagesGetTheSameRule() throws {
+        let json = """
+        {"id": 77, "group_id": "g1", "sender_id": "alice", "kind": "image",
+         "envelope": {"dev": "bob", "from_dev": "alice", "eph": "e-g77", "spk": 1, "n": "n-g77", "c": "c-g77"},
+         "created_at": "2026-12-18T09:00:00Z"}
+        """
+        let g = try Api.decoder.decode(GroupMessage.self, from: Data(json.utf8))
+        SealedKind.record(try XCTUnwrap(g.envelope), t: "file", kind: "viewonce")
+        _ = b1CaptureLog { XCTAssertEqual(g.kind, "viewonce") }
+        XCTAssertTrue(g.kindTampered)
+        XCTAssertEqual(g.serverKind, "image")
+    }
+
+    func testB1AgreementIsNotTampering() throws {
+        for (i, k) in ["image", "video", "audio", "file", "viewonce"].enumerated() {
+            let m = try b1Message(9100 + i, serverKind: k)
+            SealedKind.record(try XCTUnwrap(m.envelope), t: "file", kind: k)
+            let log = b1CaptureLog { XCTAssertEqual(m.kind, k) }
+            XCTAssertFalse(m.kindTampered, k)
+            XCTAssertTrue(log.isEmpty, "nothing logged for an honest message: \(log)")
+        }
+        let t = try b1Message(9200, serverKind: "text")
+        SealedKind.record(try XCTUnwrap(t.envelope), t: "text", kind: nil)
+        XCTAssertEqual(t.kind, "text")
+        XCTAssertFalse(t.kindTampered)
+        // and the memberwise init still takes `kind:` (the server's label)
+        let plainInit = Message(id: 1, senderId: "a", recipientId: "b", kind: "viewonce", createdAt: Date())
+        XCTAssertEqual(plainInit.kind, "viewonce")
+        XCTAssertEqual(plainInit.serverKind, "viewonce")
+    }
+
+    func testB1SealedWinsInEveryDirection() {
+        let vo = SealedKind.Fact(t: "file", kind: "viewonce")
+        for server in ["image", "text", "file", "video", "audio", "system", ""] {
+            XCTAssertEqual(SealedKind.effective(serverKind: server, fact: vo), "viewonce", server)
+            XCTAssertTrue(SealedKind.tampered(serverKind: server, fact: vo), server)
+        }
+        XCTAssertEqual(SealedKind.effective(serverKind: "image", fact: .init(t: "text", kind: nil)), "text")
+        XCTAssertEqual(SealedKind.effective(serverKind: "viewonce", fact: .init(t: "file", kind: "image")), "image",
+                       "the sender decides; the server can't make an ordinary photo view-once either")
+        XCTAssertEqual(SealedKind.effective(serverKind: "image", fact: .init(t: "file", kind: "hologram")), "file")
+        XCTAssertEqual(SealedKind.effective(serverKind: "viewonce", fact: .init(t: "file", kind: "hologram")), "viewonce",
+                       "an unknown sealed kind is never weaker than view-once")
+        XCTAssertEqual(SealedKind.effective(serverKind: "image", fact: .init(t: "file", kind: nil)), "file")
+        XCTAssertEqual(SealedKind.effective(serverKind: "image", fact: nil), "image")
+        XCTAssertFalse(SealedKind.tampered(serverKind: "image", fact: nil))
+    }
+}
+
+/// Collects tamper log lines (thread-safe).
+private final class SealedKindLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var items: [String] = []
+    func add(_ s: String) { lock.lock(); items.append(s); lock.unlock() }
+    var all: [String] { lock.lock(); defer { lock.unlock() }; return items }
+}

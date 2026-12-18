@@ -105,6 +105,9 @@ struct ChatView: View {
             } else {
                 ScrollViewReader { proxy in
                     VStack(spacing: 0) {
+                        // 8.1: the chat is where a dropped live connection actually costs you something, so the
+                        // notice belongs here as well as in the Chats tab (ScreenKit.swift).
+                        if model.loaded && !model.isLive { ConnectionNotice() }
                         reissuedBanner
                         pinBar(proxy)
                         messages(proxy)
@@ -114,6 +117,9 @@ struct ChatView: View {
             }
         }
         .background(HeyColors.wallpaper.ignoresSafeArea(edges: .bottom))
+        // 8.1: `sending` is the only sign a photo or voice note is on its way, and it was silent to VoiceOver. (Toasts
+        // — every send failure — are announced by `toastHost` for the whole app; see Kit/Feedback.swift `Announce`.)
+        .announcing(model.sending.map { "Sending \($0)" })
         .onAppear(perform: appeared)
         .sheet(item: $sheet, onDismiss: afterSheet) { s in
             sheetContent(s)
@@ -163,6 +169,7 @@ struct ChatView: View {
                                 .font(HeyFont.body(HeyType.body, .semibold, relativeTo: .headline))
                                 .foregroundColor(.white)
                                 .lineLimit(1)
+                                .minimumScaleFactor(0.7) // Dynamic Type: the name shrinks, the bar grows, nothing clips
                             if let uid = userId, model.lineVerified(uid) { SealBadge(size: 15, accessibilityText: "Line sealed") }
                         }
                         statusLine
@@ -186,7 +193,7 @@ struct ChatView: View {
             chatMenu
         }
         .padding(.horizontal, 4)
-        .frame(height: HeySpace.barHeight)
+        .frame(minHeight: HeySpace.barHeight) // see Kit/TopBars.swift: the bar grows with the text size
         .background(HeyColors.ink.ignoresSafeArea(edges: .top))
     }
 
@@ -711,7 +718,9 @@ struct ChatView: View {
 
     private var field: some View {
         HStack(alignment: .bottom, spacing: 0) {
-            TextField("", text: $text, prompt: Text("Message").foregroundColor(HeyColors.slateLight), axis: .vertical)
+            // 8.1: `slate`, not `slateLight` — the prompt sits on Ground, where slateLight is 4.32:1 (under AA).
+            // Same change as SearchField and GroundField; this one was missed in the first pass.
+            TextField("", text: $text, prompt: Text("Message").foregroundColor(HeyColors.slate), axis: .vertical)
                 .font(HeyFont.body(HeyType.body))
                 .foregroundColor(HeyColors.ink)
                 .lineLimit(1...5)

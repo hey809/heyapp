@@ -10,6 +10,11 @@ _tmp = tempfile.mkdtemp(prefix="hey-test-")
 os.environ["DATABASE_URL"] = os.environ.get("TEST_DATABASE_URL", f"sqlite+aiosqlite:///{_tmp}/test.db")
 os.environ.update(DATA_DIR=f"{_tmp}/data", SECRET_KEY="test-secret-key-for-unit-tests-only-0123456789", DEMO_OTP="true",
                   HEY_ENV="development",
+                  # v8.0 (SECURITY-AUDIT.md M2): /admin's session cookie is `Secure` by default now, and TestClient
+                  # talks plain HTTP to a host called "testserver", so the cookie jar would drop it and every
+                  # /admin test would see a signed-out browser. This is the opt-out the fix provides for exactly
+                  # that case. tests/test_admin_session_80.py turns it back off to prove the default itself.
+                  ADMIN_INSECURE_COOKIE="true",
                   VERIFY_KEY="dGVzdC1vbmx5LXZlcmlmeS1rZXktMzItYnl0ZXMhISE=")  # base64 of "test-only-verify-key-32-bytes!!!"
 # The server folder may hold the owner's working .env (real SMS provider, reviewer phones). Tests never use it: these
 # are set (empty) BEFORE the app reads .env, and .env never overrides what is already in the environment.

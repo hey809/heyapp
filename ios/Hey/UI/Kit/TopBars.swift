@@ -1,7 +1,8 @@
 import SwiftUI
 
 /*
- * Every top bar is Ink (under the status bar too) with white title and icons, 64 pt, no divider (DESIGN.md).
+ * Every top bar is Ink (under the status bar too) with white title and icons, 64 pt and taller when the text size
+ * asks for it, no divider (DESIGN.md).
  * Icons placed in `actions` must be white or `HeyColors.onDarkMuted`; badges stay Cobalt. Screens using these bars
  * hide the system navigation bar (`.toolbar(.hidden, for: .navigationBar)`) and get light status-bar content.
  * The animated CipherField strip behind the bars is not part of the core (see INTERFACES.md "Known gaps").
@@ -25,13 +26,16 @@ struct TabTopBar<Actions: View>: View {
                 .tracking(-0.2)
                 .foregroundColor(.white)
                 .lineLimit(1)
+                // Dynamic Type: the title scales with the text size, so a fixed 64 pt bar cut the top and bottom off
+                // it at the accessibility sizes. The bar now grows, and the title shrinks a little before it does.
+                .minimumScaleFactor(0.7)
                 .accessibilityAddTraits(.isHeader)
             Spacer(minLength: 8)
             HStack(spacing: 0) { actions }
         }
         .padding(.leading, HeySpace.gutter)
         .padding(.trailing, 4)
-        .frame(height: HeySpace.barHeight)
+        .frame(minHeight: HeySpace.barHeight)
         .frame(maxWidth: .infinity)
         .background(HeyColors.ink.ignoresSafeArea(edges: .top))
     }
@@ -65,12 +69,14 @@ struct ScreenTopBar<Actions: View>: View {
                     .font(HeyFont.body(19, .semibold, relativeTo: .headline))
                     .foregroundColor(.white)
                     .lineLimit(1)
+                    .minimumScaleFactor(0.7) // see TabTopBar: the title must not be clipped at accessibility sizes
                     .accessibilityAddTraits(.isHeader)
                 if let subtitle {
                     Text(subtitle)
                         .font(HeyFont.body(HeyType.caption, relativeTo: .caption))
                         .foregroundColor(HeyColors.onDarkMuted)
                         .lineLimit(1)
+                        .minimumScaleFactor(0.8)
                 }
             }
             .padding(.leading, 4)
@@ -78,7 +84,7 @@ struct ScreenTopBar<Actions: View>: View {
             HStack(spacing: 0) { actions }
         }
         .padding(.horizontal, 4)
-        .frame(height: HeySpace.barHeight)
+        .frame(minHeight: HeySpace.barHeight)
         .frame(maxWidth: .infinity)
         .background(HeyColors.ink.ignoresSafeArea(edges: .top))
     }

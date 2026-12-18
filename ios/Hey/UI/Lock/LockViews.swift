@@ -14,7 +14,11 @@ struct SetPinView: View {
         let choosing = first == nil
         PinShell(
             title: choosing ? "Choose a PIN" : "Enter it again",
-            subtitle: choosing ? "\(pinMin) to \(pinMax) digits. You'll use it to open Hey." : "To make sure it's right.",
+            // 8.1: a PIN that cannot be recovered is chosen in five seconds and regretted for a long time, so the
+            // screen that asks for it says so. Only a one-way hash is kept (Core/Security/AppLock.swift), which is
+            // also why Hey genuinely cannot get it back for anyone.
+            subtitle: choosing ? "\(pinMin) to \(pinMax) digits, to open Hey on this phone. Hey can't recover it, so pick one you won't forget."
+                               : "To make sure it's right.",
             pin: pin,
             error: error,
             onDigit: { d in if pin.count < pinMax { pin.append(d); error = nil } },
@@ -52,6 +56,8 @@ struct LockView: View {
     @State private var error: String?
     @State private var cooling = false
     @State private var askedBiometrics = false
+    /// 8.1: the "Forgot your PIN?" explanation is up.
+    @State private var showForgot = false
 
     private var canBio: Bool { model.appLock.biometrics && AppLock.biometricsAvailable }
 
@@ -77,12 +83,22 @@ struct LockView: View {
             primary: "Unlock",
             primaryEnabled: pin.count >= pinMin && !cooling,
             onPrimary: tryPin,
-            onBiometric: bioAction
+            onBiometric: bioAction,
+            // 8.1: this screen sits above everything and had no exit at all — someone who forgot their PIN was left
+            // tapping a keypad with nothing to read and nothing to press. It cannot offer a way IN (the PIN is only
+            // ever stored as a hash), so it says plainly what the position is and what getting back in costs.
+            footer: "Forgot your PIN?",
+            onFooter: { showForgot = true }
         )
         .task {
             guard canBio, !askedBiometrics else { return }
             askedBiometrics = true
             await model.unlockWithBiometrics()
+        }
+        .alert("Forgot your PIN?", isPresented: $showForgot) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("Hey keeps only a one-way hash of your PIN, so nobody can read it back — not Hey, not your server, not anyone who takes this phone. That's the point of it, and it's also why it can't be sent to you.\n\nThe way back is to delete Hey, install it again and sign in with your phone number. Your account, your profile and your connections come back. Your older messages don't: they were sealed to the keys on this phone, and a new install has new keys.")
         }
     }
 
@@ -116,6 +132,9 @@ struct PinShell: View {
     let primaryEnabled: Bool
     let onPrimary: () -> Void
     let onBiometric: (() -> Void)?
+    /// 8.1: a quiet line under the primary button ("Forgot your PIN?"). Nothing is drawn without both of these.
+    var footer: String? = nil
+    var onFooter: (() -> Void)? = nil
 
     var body: some View {
         VStack(spacing: 0) {
@@ -144,6 +163,10 @@ struct PinShell: View {
             keypad
             HeyButton(primary, variant: .white, enabled: primaryEnabled, fullWidth: true, action: onPrimary)
                 .padding(.top, 20)
+            if let footer, let onFooter {
+                HeyButton(footer, variant: .ghostLight, small: true, fullWidth: true, action: onFooter)
+                    .padding(.top, 4)
+            }
         }
         .padding(.horizontal, 24)
         .padding(.bottom, 16)
@@ -194,6 +217,8 @@ struct PinShell: View {
             Text(String(d))
                 .font(HeyFont.mono(26))
                 .foregroundColor(.white)
+                .lineLimit(1)
+                .minimumScaleFactor(0.6) // the keys can't grow (3 × 4 must fit), so the digit shrinks, never clips
                 .frame(width: 72, height: 72)
                 .background(Circle().fill(HeyColors.inkSoft))
         }

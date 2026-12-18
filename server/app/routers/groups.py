@@ -22,6 +22,36 @@ from .attachments import ENCRYPTED, blob_path, delete_blob
 
 router = APIRouter(prefix="/api/groups", tags=["groups"])
 
+# v8.0 — the cap docs/PROTOCOL.md §2 has always promised ("one AEAD per device is fine (group cap: 50 members)").
+# Every message to a group carries one envelope per device of every member and a message is refused past 500
+# envelopes, so an uncapped group did not fail when it was built: it failed later, as a group nobody could write to.
+# Applies to communities as well, whose announcement chat fans out the same way. Read at call time (tests lower it).
+GROUP_MAX_MEMBERS = 50
+
+
+def _too_many(kind: str) -> HTTPException:
+    noun = "A community" if kind == "community" else "A group"
+    return HTTPException(status.HTTP_400_BAD_REQUEST, f"{noun} can have up to {GROUP_MAX_MEMBERS} members.")
+
+
+async def _room_for(session: AsyncSession, g: Group, adding: int) -> None:
+    """400 unless `adding` more people fit in `g` under GROUP_MAX_MEMBERS.
+
+    The group row is locked first (SELECT … FOR UPDATE on PostgreSQL; SQLite has no row locks but serialises
+    writers), so two admins adding people at the same moment cannot both pass the count and overshoot together.
+    The lock is held until the caller commits."""
+    if adding <= 0:
+        return
+    await session.execute(select(Group.id).where(Group.id == g.id).with_for_update())
+    count = (await session.execute(select(func.count()).select_from(GroupMember).where(GroupMember.group_id == g.id))).scalar_one()
+    if count + adding > GROUP_MAX_MEMBERS:
+        left = max(0, GROUP_MAX_MEMBERS - count)
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            f"{'A community' if g.kind == 'community' else 'A group'} can have up to {GROUP_MAX_MEMBERS} members"
+            + (f" — there is room for {left} more." if left else ", and this one is full."),
+        )
+
 
 # ---- helpers ------------------------------------------------------------------------------------
 
@@ -161,18 +191,20 @@ async def create_group(body: GroupIn, me: User = Depends(current_user), device: 
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Community not found.")
         if body.kind == "community":
             raise HTTPException(status.HTTP_400_BAD_REQUEST, "A community can't be inside another community.")
+    allowed = set(await contact_ids(session, me.id))
+    if parent:
+        allowed |= set(await _member_ids(session, parent.id))
+    to_add = [uid for uid in dict.fromkeys(body.members) if uid != me.id and uid in allowed]
+    if 1 + len(to_add) > GROUP_MAX_MEMBERS:  # v8.0: checked before anything is written — no half-made group
+        raise _too_many(body.kind)
     g = Group(name=body.name.strip(), description=body.description.strip(), kind=body.kind, parent_id=body.parent_id, created_by=me.id)
     session.add(g)
     await session.flush()
     session.add(GroupMember(group_id=g.id, user_id=me.id, role="admin"))
-    allowed = set(await contact_ids(session, me.id))
-    if parent:
-        allowed |= set(await _member_ids(session, parent.id))
     added = []
-    for uid in dict.fromkeys(body.members):
-        if uid != me.id and uid in allowed:
-            session.add(GroupMember(group_id=g.id, user_id=uid))
-            added.append(uid)
+    for uid in to_add:
+        session.add(GroupMember(group_id=g.id, user_id=uid))
+        added.append(uid)
     await _system(session, g.id, f"{me.name} created the {'community' if body.kind == 'community' else 'group'} “{g.name}”")
     await session.commit()
     await _broadcast(session, g.id, {"type": "groups_changed"})
@@ -262,7 +294,7 @@ async def add_members(group_id: str, body: MembersIn, me: User = Depends(current
     if g.parent_id:
         allowed |= set(await _member_ids(session, g.parent_id))
     existing = set(await _member_ids(session, group_id))
-    names = []
+    new_users = []
     for uid in dict.fromkeys(body.members):
         if uid in existing or uid == me.id:
             continue
@@ -270,8 +302,14 @@ async def add_members(group_id: str, body: MembersIn, me: User = Depends(current
             raise HTTPException(status.HTTP_400_BAD_REQUEST, "You can only add your own connections.")
         u = await session.get(User, uid)
         if u:
-            session.add(GroupMember(group_id=group_id, user_id=uid))
-            names.append(u.name)
+            new_users.append(u)
+    # v8.0: all or nothing. Filling the group to the brim and silently dropping the rest would leave the admin
+    # guessing who made it in.
+    await _room_for(session, g, len(new_users))
+    names = []
+    for u in new_users:
+        session.add(GroupMember(group_id=group_id, user_id=u.id))
+        names.append(u.name)
     if names:
         await _system(session, group_id, f"{me.name} added {', '.join(names)}")
     await session.commit()
@@ -286,6 +324,7 @@ async def join_group(group_id: str, me: User = Depends(current_user), device: De
     if not g or not g.parent_id or not await _member(session, g.parent_id, me.id):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Group not found.")
     if not await _member(session, group_id, me.id):
+        await _room_for(session, g, 1)  # v8.0: the PROTOCOL.md §2 cap
         session.add(GroupMember(group_id=group_id, user_id=me.id))
         await _system(session, group_id, f"{me.name} joined")
         await session.commit()

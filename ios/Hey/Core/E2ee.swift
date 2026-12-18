@@ -287,8 +287,10 @@ actor E2ee {
             guard let bytes = HeyCrypto.decryptEnvelope(env, myDeviceId: me, myIdxSk: idx.sk,
                                                         spkSkById: { self.keys.spkSk(id: $0) },
                                                         senderIdxPk: senderIdx) else { continue }
-            if let p = Plain.decode(bytes) { return .ok(p) }
-            return .failed
+            guard let p = Plain.decode(bytes) else { return .failed }
+            // B1: remember what the sender sealed, so Message.kind is that and not the server's column.
+            SealedKind.record(env, t: p.t, kind: p.kind)
+            return .ok(p)
         }
         return .failed
     }

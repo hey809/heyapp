@@ -8,8 +8,12 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
 SWIFTC="${SWIFTC:-$(command -v swiftc || echo /opt/swift/usr/bin/swiftc)}"
-OUT="$HERE/build"
-rm -rf "$OUT"; mkdir -p "$OUT/modules" "$OUT/src"
+# 8.1: a private directory per run, removed on exit. It used to be the shared `build/`, wiped with `rm -rf` at the
+# start — so two runs at once (several people, or run.sh beside test.sh) deleted each other's modules mid-compile
+# ("no such module '_Clibsodium'"). Set HEY_HARNESS_KEEP=1 to keep the directory (its path is printed) for a look.
+OUT="$(mktemp -d "${TMPDIR:-/tmp}/hey-typecheck.XXXXXX")"
+if [ "${HEY_HARNESS_KEEP:-}" = 1 ]; then echo "build dir: $OUT"; else trap 'rm -rf "$OUT"' EXIT; fi
+mkdir -p "$OUT/modules" "$OUT/src"
 
 # Stub frameworks, in dependency order.
 for m in DarwinCompat CoreGraphics CoreVideo Accelerate CoreMedia ImageIO UIKit Combine SwiftUI AVFoundation CoreImage CoreML Vision PhotosUI \

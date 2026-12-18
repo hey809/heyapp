@@ -10,7 +10,8 @@ import UserNotifications
  *   token or the session token changes, and removed on sign-out;
  * - every VoIP push is reported to CallKit at once (Apple ends apps that don't), including `{"call_id","ended":true}`
  *   pushes, which are reported and ended immediately;
- * - notification permission is asked once, shortly after the first unlocked visit to the app after sign-in;
+ * - notification permission: 8.1, explained first (`NotificationPrimer`, offered by `offerPrimerIfDue`), and iOS is
+ *   asked only from its "Turn on notifications"; iOS's own `authorizationStatus` is the record of whether it was asked;
  * - a tapped notification opens its chat (`thread-id` → `GET /api/push/threads`);
  * - the app icon badge (chats with unread messages, as the server counts) is kept current while Hey is open.
  */
@@ -28,8 +29,13 @@ final class PushCenter: NSObject {
     private var lastAttempt = Date.distantPast
     private var pendingThread: String?
     private var lastBadge = -1
+    /// 8.1: the explanation has been offered this launch (`offerPrimerIfDue`), or iOS is asking right now.
+    private var primerOffered = false
+    private var asking = false
 
-    private static let askedKey = "hey.pushAsked"
+    /// Before 8.1: set BEFORE the system dialog, so a dialog that never appeared was never asked again. Now unused —
+    /// `authorizationStatus` is the record — and removed at launch so it cannot mislead anyone reading the defaults.
+    private static let legacyAskedKey = "hey.pushAsked"
 
     /// From `application(_:didFinishLaunchingWithOptions:)`: PushKit, the notification delegate, the APNs token.
     func start() {
@@ -54,6 +60,18 @@ final class PushCenter: NSObject {
         NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)
             .sink { [weak self] _ in self?.lastBadge = -1; self?.refresh() }
             .store(in: &bag)
+        // 8.1: the answers from NotificationPrimer (presented by RootView, which cannot call in here directly)
+        NotificationCenter.default.publisher(for: .heyPushPrimerAllow)
+            .sink { [weak self] _ in self?.askNow() }
+            .store(in: &bag)
+        NotificationCenter.default.publisher(for: .heyPushPrimerLater)
+            .sink { _ in
+                let d = UserDefaults.standard
+                d.set(d.integer(forKey: PushPrimer.laterCountKey) + 1, forKey: PushPrimer.laterCountKey)
+                d.set(Date(), forKey: PushPrimer.laterAtKey)
+            }
+            .store(in: &bag)
+        UserDefaults.standard.removeObject(forKey: Self.legacyAskedKey)
     }
 
     // MARK: tokens
@@ -104,7 +122,7 @@ final class PushCenter: NSObject {
         }
         if model.deviceReady { registerIfNeeded(model) }
         if !model.needsPinSetup && !model.locked {
-            askOnce()
+            offerPrimerIfDue()
             if let t = pendingThread {
                 pendingThread = nil
                 model.openFromNotification(threadId: t)
@@ -147,13 +165,38 @@ final class PushCenter: NSObject {
         URLSession(configuration: .ephemeral).dataTask(with: r).resume()
     }
 
-    /// Asks for notification permission once, a moment after the person first lands in the app.
-    private func askOnce() {
-        let d = UserDefaults.standard
-        guard !d.bool(forKey: Self.askedKey) else { return }
-        d.set(true, forKey: Self.askedKey)
+    /**
+     * 8.1 — notifications are never asked for cold. Once per launch, a moment after the person lands in the app: if iOS
+     * has never had an answer (`.notDetermined`) and `PushPrimer.shouldOffer` agrees, RootView is told to show
+     * `NotificationPrimer`. iOS is asked only from its "Turn on notifications" (`askNow`).
+     */
+    private func offerPrimerIfDue() {
+        guard !primerOffered, !asking else { return }
+        primerOffered = true
         Task {
-            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            let settings = await UNUserNotificationCenter.current().notificationSettings()
+            let d = UserDefaults.standard
+            let due = PushPrimer.shouldOffer(undetermined: settings.authorizationStatus == .notDetermined,
+                                             laterCount: d.integer(forKey: PushPrimer.laterCountKey),
+                                             lastLaterAt: d.object(forKey: PushPrimer.laterAtKey) as? Date,
+                                             now: Date())
+            guard due else { return }
+            try? await Task.sleep(nanoseconds: 1_000_000_000) // let the first screen settle before a sheet comes up
+            NotificationCenter.default.post(name: .heyPushPrimerDue, object: nil)
+        }
+    }
+
+    /**
+     * 8.1 — the system dialog, after the person chose "Turn on notifications". Nothing is recorded as "asked" here:
+     * iOS changes `authorizationStatus` only once the dialog has actually been answered, so if it never appeared
+     * (or `requestAuthorization` failed) the status stays `.notDetermined` and the explanation is offered again on the
+     * next launch.
+     */
+    private func askNow() {
+        guard !asking else { return }
+        asking = true
+        Task {
+            defer { asking = false }
             let ok = (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])) ?? false
             if ok { UIApplication.shared.registerForRemoteNotifications() }
         }

@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile, status
 from fastapi.responses import FileResponse
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..config import settings
@@ -14,7 +15,7 @@ from ..realtime import hub
 from ..schemas import AliasOut, AliasPatch, AuthOut, DeleteAccountIn, MeOut, MePatch, StartIn, StartOut, UsernameCheck, VerifyIn
 from ..push import clear_push_tokens
 from ..security import SUSPENDED, auth_limit, create_token, current_user, new_otp, normalise_phone
-from ..services import contact_ids, ensure_alias, me_out, new_alias, qr_text, record_terms_acceptance
+from ..services import _visible, contact_ids, ensure_alias, is_connected, me_out, new_alias, qr_text, record_terms_acceptance
 from ..countries import valid_phone
 from .. import sms as sms_mod
 from .attachments import blob_path, delete_blob
@@ -174,7 +175,27 @@ async def verify(body: VerifyIn, session: AsyncSession = Depends(get_session)):
     # 8.0 A: the app ticked the Terms/Privacy checkbox and says which version it showed (a 7.x app sends nothing and
     # records nothing, so `terms_current` stays false and its next update asks).
     record_terms_acceptance(user, body.terms_version)
-    await session.commit()
+    try:
+        await session.commit()
+    except IntegrityError:
+        # Two sign-ins for the same NEW number landing together — a retry after a timeout, a double tap, or the
+        # phone and the web app at once. Both found no account and both inserted one; the unique index on `phone`
+        # let exactly one through. The loser is not a mistake by the person (they typed the right code), so it
+        # joins the account that won instead of answering 500 with nothing to show.
+        #
+        # Only reachable when Twilio holds the code. In demo mode the local `otp_codes` row is deleted in this same
+        # transaction, and that row lock serialises the two calls — which is why this needs its own test on the
+        # Twilio path (tests/test_concurrency_80.py).
+        await session.rollback()
+        user = (await session.execute(select(User).where(User.phone == phone))).scalar_one_or_none()
+        if user is None:
+            raise
+        changed = record_terms_acceptance(user, body.terms_version)
+        if not user.alias_code:
+            ensure_alias(user)
+            changed = True
+        if changed:
+            await session.commit()
     return AuthOut(token=create_token(user), user=me_out(user))
 
 
@@ -326,8 +347,17 @@ async def get_id_photo(me: User = Depends(current_user), session: AsyncSession =
 
 @router.get("/users/{user_id}/avatar")
 async def get_avatar(user_id: str, me: User = Depends(current_user), session: AsyncSession = Depends(get_session)):
+    """v8.0 (SECURITY-AUDIT.md H1): `profile_photo_visibility` is checked HERE too, not only where the server
+    decides whether to admit a photo exists. It used to be honoured by the profile, the contact list and the group
+    member list — all of which set `has_avatar` to false — while this endpoint served the bytes to any signed-in
+    caller who knew the user id. The setting hid the flag and gave away the photo.
+
+    Same answer as a person with no photo at all (404, "No photo."): a different one would turn this endpoint into
+    a way of asking whether someone has a hidden photo."""
     u = await session.get(User, user_id)
     if not u or not u.avatar_id:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "No photo.")
+    if u.id != me.id and not _visible(u.profile_photo_visibility, await is_connected(session, me.id, u.id)):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "No photo.")
     att = await session.get(Attachment, u.avatar_id)
     if not att or not blob_path(att.id).exists():

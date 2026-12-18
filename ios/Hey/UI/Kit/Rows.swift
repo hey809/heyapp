@@ -71,16 +71,20 @@ struct RowTitle: View {
     let text: String
     var verified: Bool = false
     var color: Color = HeyColors.ink
+    /// What the seal means in THIS list, for VoiceOver. In the chat list it means the line is sealed (codes compared
+    /// on this phone), everywhere else that the person is verified — the same mark, two different claims, and saying
+    /// "Verified" for a sealed line told a VoiceOver user something the screen was not saying.
+    var sealText: String = "Verified"
 
     /// A row title.
-    init(_ text: String, verified: Bool = false, color: Color = HeyColors.ink) {
-        self.text = text; self.verified = verified; self.color = color
+    init(_ text: String, verified: Bool = false, color: Color = HeyColors.ink, sealText: String = "Verified") {
+        self.text = text; self.verified = verified; self.color = color; self.sealText = sealText
     }
 
     var body: some View {
         HStack(spacing: 5) {
             Text(text).font(HeyFont.body(HeyType.body, .semibold)).foregroundColor(color).lineLimit(1)
-            if verified { SealBadge(size: 15) }
+            if verified { SealBadge(size: 15, accessibilityText: sealText) }
         }
     }
 }
@@ -208,8 +212,23 @@ struct SwitchRow: View {
                 .labelsHidden()
                 .tint(HeyColors.cobalt)
                 .disabled(!enabled)
+                .accessibilityHidden(true) // the row below speaks for it
         }
         .opacity(enabled ? 1 : 0.5)
+        /*
+         * 8.1: `SettingsRow` combines its children, which swallowed the `Toggle` — VoiceOver read "Hide in screen
+         * recordings, button" and never said whether it was ON. Every privacy switch in the app is one of these, so
+         * a blind user could not tell what was protecting them. The row is re-declared here as one control that
+         * carries its state: label (with the explanation under it, which was also being dropped), value, and a
+         * double-tap that flips it. `.accessibilityRepresentation { Toggle }` would be the tidier way to say this,
+         * but the harness stubs do not have it, so this is the version that can be checked tonight.
+         */
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(subtitle.map { "\(title). \($0)" } ?? title)
+        .accessibilityValue(isOn ? "On" : "Off")
+        .accessibilityAddTraits(isOn ? [.isButton, .isSelected] : .isButton)
+        .accessibilityHint(enabled ? "Double tap to turn \(isOn ? "off" : "on")" : "Not available")
+        .accessibilityAction(.default) { if enabled { binding.wrappedValue.toggle() } }
     }
 }
 

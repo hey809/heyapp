@@ -1,3 +1,4 @@
+import logging
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, Form, HTTPException, UploadFile, status
@@ -13,14 +14,28 @@ from ..services import KIND_PERMISSION, require_allowed
 
 router = APIRouter(prefix="/api/attachments", tags=["attachments"])
 
+log = logging.getLogger("hey.attachments")
+
 
 def blob_path(att_id: str) -> Path:
     safe = "".join(ch for ch in att_id if ch.isalnum())
     return settings.attachments_dir / safe
 
 
-def delete_blob(att_id: str) -> None:
-    blob_path(att_id).unlink(missing_ok=True)
+def delete_blob(att_id: str) -> bool:
+    """Remove one encrypted blob. Returns True if it is gone (deleted, or never there).
+
+    v8.0 (SECURITY-AUDIT.md H2): `missing_ok` forgives a missing file and nothing else. On Windows — which is what
+    the owner deploys on — a `FileResponse` still streaming that very attachment makes `unlink` raise
+    PermissionError, and the raise used to escape into the caller's loop and abandon every blob after it. The
+    failure is reported rather than swallowed so the caller can log it, and `purge_orphan_blobs` in app/lifecycle.py
+    collects whatever is left behind on a later sweep."""
+    try:
+        blob_path(att_id).unlink(missing_ok=True)
+        return True
+    except OSError as exc:
+        log.warning("could not delete attachment blob %s: %s", att_id, exc.__class__.__name__)
+        return False
 
 
 ENCRYPTED = "application/octet-stream"  # every chat file is an encrypted blob (PROTOCOL.md §2.2); the real MIME type is inside the message

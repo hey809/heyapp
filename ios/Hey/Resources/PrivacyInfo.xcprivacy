@@ -7,7 +7,10 @@
   Message content (texts, photos, videos, voice notes, files) is end-to-end encrypted on the phone; the server holds
   only ciphertext it cannot read. Declared anyway, matching APPSTORE.md §4: Emails or Text Messages (sender/recipient
   metadata and text a reporter chooses to disclose), Other User Content (profile fields, group names, report notes),
-  Other Usage Data (last seen, call log, read receipts). Location never leaves the phone (place locks); the view-once
+  Other Usage Data (last seen, call log, read receipts). 8.1, store audit: Audio Data — voice notes are the user's own
+  recordings and are stored on the server (as ciphertext), linked to the account, for app functionality only, never
+  tracking; declared for the same reason Photos or Videos is. Live calls are not recorded or stored and are not what
+  this covers. Location never leaves the phone (place locks); the view-once
   room check runs on the phone.
   6.0 identity verification (optional, after biometric consent): face photos and ID photos are sent to the Hey server,
   checked there and deleted right after (ID photos under review: encrypted, at most 7 days) → Photos or Videos. Kept:
@@ -56,6 +59,18 @@
 		<dict>
 			<key>NSPrivacyCollectedDataType</key>
 			<string>NSPrivacyCollectedDataTypePhotosorVideos</string>
+			<key>NSPrivacyCollectedDataTypeLinked</key>
+			<true/>
+			<key>NSPrivacyCollectedDataTypeTracking</key>
+			<false/>
+			<key>NSPrivacyCollectedDataTypePurposes</key>
+			<array>
+				<string>NSPrivacyCollectedDataTypePurposeAppFunctionality</string>
+			</array>
+		</dict>
+		<dict>
+			<key>NSPrivacyCollectedDataType</key>
+			<string>NSPrivacyCollectedDataTypeAudioData</string>
 			<key>NSPrivacyCollectedDataTypeLinked</key>
 			<true/>
 			<key>NSPrivacyCollectedDataTypeTracking</key>

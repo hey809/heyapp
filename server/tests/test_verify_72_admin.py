@@ -200,6 +200,10 @@ def test_the_right_password_sets_an_http_only_same_site_cookie_for_eight_hours(c
 
 
 def test_the_cookie_is_marked_secure_on_a_production_server(client, site, monkeypatch):
+    # v8.0 (SECURITY-AUDIT.md M2): `Secure` no longer depends on HEY_ENV — it is the default, and the suite turns
+    # it off in conftest because TestClient speaks plain HTTP. Turned back on here so this still tests the cookie
+    # and not the opt-out. tests/test_admin_session_80.py covers the default and the loopback exemption.
+    monkeypatch.setattr(settings, "admin_insecure_cookie", False, raising=False)
     monkeypatch.setattr(settings, "hey_env", "production")
     assert "Secure" in _login(client).headers["set-cookie"]
 

@@ -48,7 +48,7 @@ from starlette.concurrency import run_in_threadpool
 
 from ..config import hash_admin_password, settings
 from ..db import as_utc, get_session, utcnow
-from ..models import AdminAudit, Attachment, User, VerifyState
+from ..models import AdminAudit, Attachment, Meta, User, VerifyState
 from ..readiness import admin_warning
 from ..realtime import hub
 from ..security import RateLimiter
@@ -97,8 +97,56 @@ def _on() -> None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Not found.")
 
 
-def _secure() -> bool:
-    return settings.hey_env == "production"
+LOOPBACK = {"localhost", "127.0.0.1", "::1", "[::1]"}
+EPOCH_KEY = "admin_session_epoch"  # v8.0 M2: sessions signed before this moment are revoked
+
+
+def _secure(request: Request | None = None) -> bool:
+    """Should the operator's session cookie carry `Secure`?
+
+    v8.0 (SECURITY-AUDIT.md M2): yes, unless this is plainly a local HTTP server. It used to be
+    `hey_env == "production"`, and HEY_ENV defaults to "development" when unset — so the one configuration most
+    likely to be wrong, a server put online without its environment set, sent the cookie that opens /admin in
+    clear. Secure is now the default and has to be given up on purpose.
+
+    A request that arrived over loopback HTTP is exempt, so the owner's own `http://localhost` review site keeps
+    working with no configuration: that cookie never crosses a network. Anything else on plain HTTP needs
+    ADMIN_INSECURE_COOKIE. Behind a TLS-terminating proxy the host is the public one, so this answers Secure."""
+    if settings.admin_insecure_cookie:
+        return False
+    if request is not None and request.url.scheme != "https" and (request.url.hostname or "").lower() in LOOPBACK:
+        return False
+    return True
+
+
+async def _session_epoch(session: AsyncSession) -> float | None:
+    """The moment every session issued before it stopped being valid — written by signing out.
+
+    Kept in the `meta` table rather than in memory: the cookie is a signed JWT good for 8 hours, so an in-process
+    set would forget on restart and bring a signed-out session back to life. One primary-key lookup per /admin page
+    view, on a site with a single operator."""
+    row = (await session.execute(select(Meta).where(Meta.key == EPOCH_KEY))).scalar_one_or_none()
+    if row is None or not row.value:
+        return None
+    try:
+        return float(row.value)
+    except ValueError:
+        return None
+
+
+async def _revoke_sessions(session: AsyncSession, now: datetime) -> None:
+    """Sign out: every session token issued up to `now` stops working.
+
+    One value instead of a list of spent nonces, because /admin has exactly one operator — "sign me out" meaning
+    "sign out every session of mine" is both what they want and the safer reading. Signing in afterwards works
+    normally: that token is issued after this moment."""
+    stamp = str(now.timestamp())
+    row = (await session.execute(select(Meta).where(Meta.key == EPOCH_KEY))).scalar_one_or_none()
+    if row is None:
+        session.add(Meta(key=EPOCH_KEY, value=stamp))
+    else:
+        row.value = stamp
+    await session.commit()
 
 
 def _secret() -> str:
@@ -108,7 +156,13 @@ def _secret() -> str:
 
 
 def _sign(kind: str, seconds: int, **claims) -> str:
-    return jwt.encode({"k": kind, "exp": utcnow() + timedelta(seconds=seconds), **claims}, _secret(), algorithm="HS256")
+    # `ts` is when this was signed, to full precision, and _signed_in compares it with the sign-out moment
+    # (SECURITY-AUDIT.md M2). It is a float of its own rather than the standard `iat` because PyJWT truncates a
+    # datetime claim to whole seconds — which would make signing in during the same second as signing out look
+    # revoked, locking the operator out of their own site for the rest of that second.
+    now = utcnow()
+    return jwt.encode({"k": kind, "ts": now.timestamp(), "exp": now + timedelta(seconds=seconds), **claims},
+                      _secret(), algorithm="HS256")
 
 
 def _open(token: str | None, kind: str) -> dict | None:
@@ -131,10 +185,20 @@ def _csrf_for(token: str) -> str:
     return hmac.new(_secret().encode("utf-8"), b"hey-admin-csrf-v1:" + token.encode("utf-8"), sha256).hexdigest()
 
 
-def _signed_in(request: Request) -> str | None:
-    """The session cookie if it is still valid — the value itself, because the CSRF token is tied to it."""
+async def _signed_in(request: Request, session: AsyncSession) -> str | None:
+    """The session cookie if it is still valid — the value itself, because the CSRF token is tied to it.
+
+    v8.0 (SECURITY-AUDIT.md M2): a valid signature is no longer enough. Signing out records the moment it happened
+    and any session signed at or before it is refused, so a cookie the operator has signed out of stops opening the
+    site even in someone else's hands. `_sign` stamps `ts` for exactly this comparison."""
     token = request.cookies.get(COOKIE)
-    return token if _open(token, "session") else None
+    payload = _open(token, "session")
+    if not payload:
+        return None
+    epoch = await _session_epoch(session)
+    if epoch is not None and float(payload.get("ts") or 0) <= epoch:
+        return None
+    return token
 
 
 def _to_login() -> RedirectResponse:
@@ -441,9 +505,9 @@ out switches this site off completely.</p>
 
 
 @router.get("/login", response_class=HTMLResponse)
-async def login_page(request: Request):
+async def login_page(request: Request, session: AsyncSession = Depends(get_session)):
     _on()
-    if _signed_in(request):
+    if await _signed_in(request, session):
         return _to_queue()
     pre = request.cookies.get(PRE_COOKIE)
     if not _open(pre, "pre"):
@@ -475,7 +539,8 @@ async def login(request: Request, session: AsyncSession = Depends(get_session)):
     token = _sign("session", SESSION_SECONDS, n=secrets.token_hex(8))
     await _record(session, request, "login")
     out = _to_queue()
-    out.set_cookie(COOKIE, token, max_age=SESSION_SECONDS, httponly=True, samesite="Lax", path="/admin", secure=_secure())
+    out.set_cookie(COOKIE, token, max_age=SESSION_SECONDS, httponly=True, samesite="Lax", path="/admin",
+                   secure=_secure(request))
     out.delete_cookie(PRE_COOKIE, path="/admin")
     return out
 
@@ -483,11 +548,14 @@ async def login(request: Request, session: AsyncSession = Depends(get_session)):
 @router.post("/logout")
 async def logout(request: Request, session: AsyncSession = Depends(get_session)):
     _on()
-    token = _signed_in(request)
+    token = await _signed_in(request, session)
     if not token:
         return _to_login()
     _check_csrf((await _form(request)).get("csrf", ""), token)
     await _record(session, request, "logout")
+    # v8.0 (SECURITY-AUDIT.md M2): deleting the cookie only asks the browser to forget it. The token stays signed
+    # and valid for the rest of its 8 hours, so an operator signing out of a borrowed machine had ended nothing.
+    await _revoke_sessions(session, utcnow())
     out = _to_login()
     out.delete_cookie(COOKIE, path="/admin")
     return out
@@ -516,7 +584,7 @@ def _card(st: VerifyState, u: User, now: datetime) -> str:
 async def queue(request: Request, everyone: str = Query("", alias="all"), session: AsyncSession = Depends(get_session)):
     """What is waiting for a person, newest first — or everyone who ever started verification (`?all=1`)."""
     _on()
-    token = _signed_in(request)
+    token = await _signed_in(request, session)
     if not token:
         return _to_login()
     show_all = everyone not in ("", "0", "false", "no")
@@ -692,7 +760,7 @@ ID {id_badge} · consent {_t(st.consent_version)} at {_when(st.consented_at)}</p
 @router.get("/case/{user_id}", response_class=HTMLResponse)
 async def case(user_id: str, request: Request, session: AsyncSession = Depends(get_session)):
     _on()
-    token = _signed_in(request)
+    token = await _signed_in(request, session)
     if not token:
         return _to_login()
     u, st = await _load(session, user_id)
@@ -726,7 +794,7 @@ async def _decided(session: AsyncSession, request: Request, user_id: str, token:
 @router.post("/case/{user_id}/approve")
 async def approve(user_id: str, request: Request, session: AsyncSession = Depends(get_session)):
     _on()
-    token = _signed_in(request)
+    token = await _signed_in(request, session)
     if not token:
         return _to_login()
     _check_csrf((await _form(request)).get("csrf", ""), token)
@@ -738,7 +806,7 @@ async def reject(user_id: str, request: Request, session: AsyncSession = Depends
     """The reason is what the person is shown, so it is free text first and a preset chip second (both work without
     JavaScript; the free text wins when both are filled in)."""
     _on()
-    token = _signed_in(request)
+    token = await _signed_in(request, session)
     if not token:
         return _to_login()
     form = await _form(request)
@@ -754,7 +822,7 @@ async def forget(user_id: str, request: Request, session: AsyncSession = Depends
     from .verify import forget_user  # noqa: PLC0415
 
     _on()
-    token = _signed_in(request)
+    token = await _signed_in(request, session)
     if not token:
         return _to_login()
     _check_csrf((await _form(request)).get("csrf", ""), token)
@@ -777,7 +845,7 @@ async def image(user_id: str, which: str, request: Request, t: str = "", session
     """One picture, for one case, for a few minutes: the signed token says which, the session cookie says who, and the
     bytes are unsealed into memory for this response only — nothing is ever written to disk, nothing is cached."""
     _on()
-    if not _signed_in(request):
+    if not await _signed_in(request, session):
         return _to_login()
     claims = _open(t, "image")
     if not claims or claims.get("u") != user_id or claims.get("w") != which:
@@ -817,7 +885,7 @@ _ACTION_WORDS = {"login": "signed in", "login_failed": "a wrong password was typ
 @router.get("/audit", response_class=HTMLResponse)
 async def audit(request: Request, session: AsyncSession = Depends(get_session)):
     _on()
-    token = _signed_in(request)
+    token = await _signed_in(request, session)
     if not token:
         return _to_login()
     rows = list((await session.execute(select(AdminAudit).order_by(AdminAudit.id.desc()).limit(ROWS))).scalars())

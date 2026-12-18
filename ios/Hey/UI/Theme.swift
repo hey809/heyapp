@@ -26,7 +26,19 @@ extension UIColor {
     }
 }
 
-/// Colour tokens (DESIGN.md "Tokens").
+/**
+ * Colour tokens (DESIGN.md "Tokens").
+ *
+ * **One appearance, on purpose.** Every value here is a fixed light-mode colour and `HeyApp` pins the whole app with
+ * `.preferredColorScheme(.light)`. A real dark theme needs each token to resolve per trait collection — colour sets in
+ * `Assets.xcassets`, or `UIColor(dynamicProvider:)` — and then every `.white` literal and every place `ink` is used as
+ * a *text* colour rather than a surface has to be re-checked. Half of that is worse than none: in dark mode a system
+ * `List`, `DatePicker` wheel or menu turns dark while these surfaces stay white, and near-black text on it disappears.
+ * So dark mode is a post-launch job, not a token swap. Until it is done, nothing here may be left to the system.
+ *
+ * Contrast: the pairs actually used were measured (see INTERFACES.md "8.1 iOS UI audit"). Text pairs are ≥ 4.5:1 and
+ * control strokes ≥ 3:1; `control` and `dangerBg` exist because the earlier values were not.
+ */
 enum HeyColors {
     // core palette
     static let ink = Color(hex: 0x111A2E)
@@ -62,13 +74,19 @@ enum HeyColors {
     /// Dividers.
     static let line = Color(hex: 0xE6E8EE)
     static let lineStrong = Color(hex: 0xCDD2DC)
+    /// 8.1: the stroke of a control whose STATE or boundary is only visible through it — an unticked checkbox, an
+    /// unselected radio, the edge of a text field. `lineStrong` is 1.52:1 on white, far under WCAG 1.4.11's 3:1 for
+    /// non-text parts of a control, so an unticked Terms box was nearly invisible. This is 3.34:1 on white and
+    /// 3.04:1 on Ground, and still clearly lighter than `slate` (5.95:1). Dividers and decoration keep `lineStrong`.
+    static let control = Color(hex: 0x848D9E)
     static let success = Color(hex: 0x177A55)
     static let successBg = Color(hex: 0xE2F3EB)
     static let warn = Color(hex: 0x8A5A00)
     static let warnBg = Color(hex: 0xFFF2D9)
     /// Destructive text.
     static let danger = Color(hex: 0xC23B30)
-    static let dangerBg = Color(hex: 0xFBE7E5)
+    /// 8.1: was 0xFBE7E5, on which `danger` text is 4.46:1 — just under WCAG AA. This is 4.60:1 and looks the same.
+    static let dangerBg = Color(hex: 0xFCEBEA)
     /// The online dot only.
     static let online = Color(hex: 0x1E9E62)
     /// Secondary text and unselected items on Ink.

@@ -13,6 +13,7 @@ from fastapi import HTTPException
 from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from .config import settings
 from .db import SessionLocal, as_utc, utcnow
 from .models import Attachment, Connection, Device, Envelope, Group, GroupMember, GroupMessage, Message, User
 from .realtime import hub
@@ -53,11 +54,65 @@ def expiry(seconds: int, at: datetime) -> datetime | None:
     return at + timedelta(seconds=seconds) if seconds else None
 
 
-def delete_blobs(att_ids) -> None:
+def delete_blobs(att_ids) -> list[str]:
+    """Remove the encrypted blobs of a list of attachments. Returns the ids that could NOT be removed.
+
+    v8.0 (SECURITY-AUDIT.md H2): every blob is attempted even when an earlier one fails. This loop runs AFTER the
+    commit that removed the rows, so a blob skipped here can never be found by id again — one PermissionError used
+    to abandon the whole remainder silently. What is left behind is logged and collected by `purge_orphan_blobs`."""
     from .routers.attachments import delete_blob  # noqa: PLC0415
 
+    failed: list[str] = []
     for att_id in att_ids:
-        delete_blob(att_id)
+        try:
+            if not delete_blob(att_id):
+                failed.append(att_id)
+        except OSError:  # a delete_blob that still raises must not stop the rest
+            failed.append(att_id)
+    if failed:
+        log.warning("%d of %d attachment blobs could not be deleted; the next sweep will collect them",
+                    len(failed), len(list(att_ids)) if not isinstance(att_ids, list) else len(att_ids))
+    return failed
+
+
+async def purge_orphan_blobs(session: AsyncSession, now: datetime, grace: timedelta = timedelta(hours=1)) -> int:
+    """v8.0 (SECURITY-AUDIT.md H2) — delete files in the attachments folder that no `Attachment` row points at.
+
+    The reconciliation half of the deletion promise on /legal/delete-account. Blobs are deleted after the commit
+    that removes their rows, so any failure there (a locked file on Windows, a crash, a restart) strands bytes that
+    nothing can find by id again. Walking the folder is the only way back.
+
+    `grace` is what keeps this safe: POST /api/attachments writes the file after flushing the row but before
+    committing it, so a file seconds old with no visible row is an upload in flight, not an orphan. Only files
+    whose last modification is older than the grace period are considered."""
+    folder = settings.attachments_dir
+    if not folder.is_dir():
+        return 0
+    cutoff = (now - grace).timestamp()
+    candidates = []
+    for path in folder.iterdir():
+        try:
+            if path.is_file() and path.stat().st_mtime < cutoff:
+                candidates.append(path)
+        except OSError:  # vanished between listing and stat, or unreadable: not ours to worry about
+            continue
+    if not candidates:
+        return 0
+    removed = 0
+    for part in _chunks(candidates, 500):
+        names = [p.name for p in part]
+        known = {a for (a,) in (await session.execute(select(Attachment.id).where(Attachment.id.in_(names)))).all()}
+        for path in part:
+            if path.name in known:
+                continue
+            try:
+                path.unlink(missing_ok=True)
+                removed += 1
+            except OSError as exc:
+                log.warning("orphan blob %s could not be deleted: %s", path.name, exc.__class__.__name__)
+    if removed:
+        log.info("collected %d orphaned attachment blob(s) with no database row", removed)
+    return removed
 
 
 # ---- hard deletes (disappearing, SOS, cancelled scheduled messages) ---------------------------------------
@@ -339,7 +394,8 @@ _sweep_lock = asyncio.Lock()
 async def sweep_once(now: datetime | None = None) -> dict:
     """One pass: deliver due scheduled messages, delete expired ones, run SOS warnings / wipes."""
     now = to_utc(now) if now else utcnow()
-    stats = {"delivered": 0, "group_delivered": 0, "expired": 0, "group_expired": 0, "sos_warned": 0, "sos_wiped": 0, "suspended": 0}
+    stats = {"delivered": 0, "group_delivered": 0, "expired": 0, "group_expired": 0, "sos_warned": 0, "sos_wiped": 0,
+             "suspended": 0, "orphan_blobs": 0}
     async with _sweep_lock:
         async with SessionLocal() as session:
             due = [i for (i,) in (await session.execute(select(Message.id).where(Message.deliver_at.is_not(None), Message.deliver_at <= now).order_by(Message.deliver_at, Message.id))).all()]
@@ -353,6 +409,9 @@ async def sweep_once(now: datetime | None = None) -> dict:
             stats["expired"], stats["group_expired"] = await expire_due(session, now)
             stats["sos_warned"], stats["sos_wiped"] = await sos_due(session, now)
             stats["suspended"] = await close_suspended(session)
+            # v8.0 (SECURITY-AUDIT.md H2): collect blobs whose rows are gone — a failed unlink after a deletion,
+            # or a crash between the commit and the unlink. Nothing else can ever find them.
+            stats["orphan_blobs"] = await purge_orphan_blobs(session, now)
             from .routers.verify import purge as verify_purge  # noqa: PLC0415  (v6.0: review images <= 7 days)
 
             stats["verify"] = await verify_purge(session, now)

@@ -37,7 +37,9 @@ struct HeyButton: View {
     private var colors: (bg: Color, fg: Color, outline: Color) {
         switch variant {
         case .primary: return (HeyColors.ink, .white, HeyColors.ink)
-        case .outline: return (.white, HeyColors.ink, HeyColors.lineStrong)
+        // 8.1: the outline is `control` (3.34:1), not `lineStrong` (1.52:1) — a white button on a white screen whose
+        // edge you cannot see does not read as a button (WCAG 1.4.11).
+        case .outline: return (.white, HeyColors.ink, HeyColors.control)
         case .ghost: return (.clear, HeyColors.cobalt, .clear)
         case .danger: return (.white, HeyColors.danger, HeyColors.line)
         case .white: return (.white, HeyColors.ink, .white)
@@ -137,7 +139,8 @@ struct SearchField: View {
     var body: some View {
         HStack(spacing: 10) {
             Image(systemName: "magnifyingglass").foregroundColor(HeyColors.slate).font(.system(size: 17))
-            TextField("", text: $text, prompt: Text(placeholder).foregroundColor(HeyColors.slateLight))
+            // 8.1: `slate`, not `slateLight` — the prompt sits on Ground, where slateLight is 4.32:1 (under AA).
+            TextField("", text: $text, prompt: Text(placeholder).foregroundColor(HeyColors.slate))
                 .font(HeyFont.body(HeyType.body))
                 .foregroundColor(HeyColors.ink)
                 .focused($focused)

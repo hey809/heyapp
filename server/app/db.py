@@ -129,6 +129,13 @@ _NEW_INDEXES = [
     "CREATE INDEX IF NOT EXISTS ix_group_messages_deliver_at ON group_messages (deliver_at)",
     # v8.0: ix_devices_push_token is gone — see _ALTERS below.
     "CREATE INDEX IF NOT EXISTS ix_devices_voip_token ON devices (voip_token)",
+    # v8.0: columns that every request of a hot path filters by and that had no index at all. `attachment_id` is
+    # the sharpest: GET /api/attachments/{id} looks up the owning message on every photo, file and voice-note
+    # download, and on PostgreSQL that was a parallel sequential scan of the whole messages table.
+    "CREATE INDEX IF NOT EXISTS ix_messages_attachment_id ON messages (attachment_id)",
+    "CREATE INDEX IF NOT EXISTS ix_group_messages_attachment_id ON group_messages (attachment_id)",
+    "CREATE INDEX IF NOT EXISTS ix_attachments_owner_id ON attachments (owner_id)",
+    "CREATE INDEX IF NOT EXISTS ix_attachments_recipient_id ON attachments (recipient_id)",
 ]
 
 # Changes to columns that already exist. ADD COLUMN can't do these, so they are their own step, written to be safe
@@ -216,9 +223,13 @@ async def init_db() -> None:
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
         await add_missing_columns(conn)
-        if not settings.database_url.startswith("postgresql"):
-            for stmt in _NEW_INDEXES:
-                await conn.execute(text(stmt))
+        # v8.0: on EVERY dialect, not SQLite only as before. `create_all` builds indexes just for the tables it
+        # creates and skips a table that already exists, so a PostgreSQL database carried over from an earlier Hey
+        # never gained any of these — silently including ix_messages_expires_at and ix_messages_deliver_at, the two
+        # columns the sweeper scans every 30 seconds. Runs after add_missing_columns, which has by then added any
+        # column these index. Every statement is CREATE ... IF NOT EXISTS: free on a database that already has them.
+        for stmt in _NEW_INDEXES:
+            await conn.execute(text(stmt))
         if await run_switchover(conn):
             logging.getLogger("hey.db").info("v5 switch-over done: messages from before end-to-end encryption were removed.")
 

@@ -60,7 +60,8 @@ struct CallsTab: View {
         let who = name(of: c)
         let missed = c.incoming && c.status == "missed"
         let direction = missed ? "Missed" : (c.incoming ? "Incoming" : "Outgoing")
-        let icon = missed ? "phone.arrow.down.left" : (c.incoming ? "phone.arrow.down.left" : "phone.arrow.up.right")
+        // 8.1: a missed call gets its own symbol too (it was the incoming arrow in red).
+        let icon = missed ? "phone.down" : (c.incoming ? "phone.arrow.down.left" : "phone.arrow.up.right")
         let callable = canCall(otherId)
         return ListRow {
             AvatarImage(id: otherId, name: who, hasPhoto: c.person?.hasAvatar ?? model.contact(otherId)?.hasAvatar ?? false,
@@ -71,9 +72,11 @@ struct CallsTab: View {
                 Image(systemName: icon)
                     .font(.system(size: 12))
                     .foregroundColor(missed ? HeyColors.danger : HeyColors.slate)
-                Text(detail(c))
+                // 8.1: a missed call used to differ from an answered incoming one by red text and nothing else —
+                // same words, same icon. The word is there now, so colour is not carrying it alone.
+                Text(missed ? "Missed · \(detail(c))" : detail(c))
                     .font(HeyFont.body(HeyType.secondary, relativeTo: .subheadline))
-                    .foregroundColor(HeyColors.slate)
+                    .foregroundColor(missed ? HeyColors.danger : HeyColors.slate)
                     .lineLimit(1)
             }
             .accessibilityElement(children: .combine)

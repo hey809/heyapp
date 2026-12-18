@@ -168,7 +168,13 @@ async def delete_account(session: AsyncSession, user: User) -> dict:
 
     await session.delete(user)
     await session.commit()
-    delete_blobs(dict.fromkeys(blobs))
+    # v8.0 (SECURITY-AUDIT.md H2): the rows are gone, so a blob missed here cannot be found by id ever again.
+    # delete_blobs now attempts every one and hands back what it could not remove; the sweeper's
+    # `purge_orphan_blobs` pass collects those from the folder on its next run.
+    stranded = delete_blobs(dict.fromkeys(blobs))
+    if stranded:
+        log.warning("account %s deleted, but %d blob(s) could not be removed yet; the sweeper will collect them",
+                    uid, len(stranded))
 
     # ---- tell everyone ----
     await hub.send(uid, {"type": "account_deleted"})
@@ -186,5 +192,7 @@ async def delete_account(session: AsyncSession, user: User) -> dict:
     for gid in dict.fromkeys(pinned_groups):
         if await session.get(Group, gid):
             await announce_pin(session, group_id=gid, message_id=None, by=None)
-    log.info("account deleted: %d direct, %d group messages, %d groups removed", len(direct), len(group_msgs), groups_deleted)
-    return {"direct": len(direct), "group": len(group_msgs), "groups_deleted": groups_deleted, "calls": calls_deleted}
+    log.info("account deleted: %d direct, %d group messages, %d groups removed, %d blob(s) awaiting the sweeper",
+             len(direct), len(group_msgs), groups_deleted, len(stranded))
+    return {"direct": len(direct), "group": len(group_msgs), "groups_deleted": groups_deleted, "calls": calls_deleted,
+            "blobs_pending": len(stranded)}

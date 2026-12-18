@@ -165,8 +165,10 @@ class Attachment(Base):
     __tablename__ = "attachments"
 
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
-    owner_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
-    recipient_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    # Indexed since 8.0: deleting an account and the emergency wipe both gather a person's uploads by these two
+    # columns, and the table had nothing but its primary key — a full scan of every attachment ever uploaded.
+    owner_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    recipient_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
     size: Mapped[int] = mapped_column(Integer)
     content_type: Mapped[str] = mapped_column(String(80), default="image/jpeg")
     filename: Mapped[str] = mapped_column(String(200), default="")
@@ -189,7 +191,10 @@ class Message(Base):
     recipient_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
     kind: Mapped[str] = mapped_column(String(16))  # text | image | viewonce | file | audio | video | call
     text: Mapped[str | None] = mapped_column(Text, nullable=True)  # always NULL since v5 (end-to-end encrypted)
-    attachment_id: Mapped[str | None] = mapped_column(ForeignKey("attachments.id", ondelete="SET NULL"), nullable=True)
+    # Indexed since 8.0: GET /api/attachments/{id} finds the owning message by this column to apply the view-once
+    # and scheduled rules, so it runs on EVERY download. Unindexed it was a parallel sequential scan of the whole
+    # messages table (measured: 3 125 buffers, ~21 ms at 250 000 messages) per photo, file and voice note.
+    attachment_id: Mapped[str | None] = mapped_column(ForeignKey("attachments.id", ondelete="SET NULL"), nullable=True, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     opened_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -347,7 +352,7 @@ class GroupMessage(Base):
     sender_id: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     kind: Mapped[str] = mapped_column(String(16))  # text | image | file | audio | video | system
     text: Mapped[str | None] = mapped_column(Text, nullable=True)  # only for kind == "system" (server-made, no user content)
-    attachment_id: Mapped[str | None] = mapped_column(ForeignKey("attachments.id", ondelete="SET NULL"), nullable=True)
+    attachment_id: Mapped[str | None] = mapped_column(ForeignKey("attachments.id", ondelete="SET NULL"), nullable=True, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     # v5.1 (same meaning as on Message)

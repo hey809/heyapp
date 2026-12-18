@@ -19,7 +19,7 @@ import secrets
 from datetime import timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..db import as_utc, get_session, utcnow
@@ -62,12 +62,23 @@ async def link_status(link_id: str, session: AsyncSession = Depends(get_session)
         req.status = "expired"
         await session.commit()
     if req.status == "approved" and req.token:
-        token = req.token
-        device = await session.get(Device, req.device_id)
+        token, device_id = req.token, req.device_id
+        # Claimed with a conditional UPDATE, not by assigning the fields: the browser polls this every 2 s, so two
+        # polls (two tabs, or a retry after a timeout) used to overlap, both read `approved` with the token still
+        # set, and both be handed the same device token. The second UPDATE waits on this row's lock and then
+        # matches nothing, so exactly one caller ever carries the token away.
+        claim = await session.execute(
+            update(LinkRequest)
+            .where(LinkRequest.id == req.id, LinkRequest.status == "approved", LinkRequest.token.is_not(None))
+            .values(status="used", token=None)
+        )
+        if claim.rowcount != 1:
+            await session.rollback()
+            return LinkStatusOut(status="used")
+        device = await session.get(Device, device_id)
         user = await session.get(User, device.user_id) if device else None
-        req.status, req.token = "used", None  # the token is handed out exactly once
         await session.commit()
-        return LinkStatusOut(status="approved", token=token, user=me_out(user) if user else None, device_id=req.device_id)
+        return LinkStatusOut(status="approved", token=token, user=me_out(user) if user else None, device_id=device_id)
     return LinkStatusOut(status=req.status)
 
 
