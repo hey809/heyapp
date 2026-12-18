@@ -1,0 +1,203 @@
+import SwiftUI
+
+private let pinMin = 4
+private let pinMax = 6
+
+/// First start after sign-in: choose a 4–6 digit PIN (twice). Then the app starts (keys are registered next).
+struct SetPinView: View {
+    @EnvironmentObject private var model: AppModel
+    @State private var first: String?
+    @State private var pin = ""
+    @State private var error: String?
+
+    var body: some View {
+        let choosing = first == nil
+        PinShell(
+            title: choosing ? "Choose a PIN" : "Enter it again",
+            subtitle: choosing ? "\(pinMin) to \(pinMax) digits. You'll use it to open Hey." : "To make sure it's right.",
+            pin: pin,
+            error: error,
+            onDigit: { d in if pin.count < pinMax { pin.append(d); error = nil } },
+            onDelete: { if !pin.isEmpty { pin.removeLast() } },
+            primary: choosing ? "Continue" : "Save PIN",
+            primaryEnabled: pin.count >= pinMin,
+            onPrimary: confirm,
+            onBiometric: nil
+        )
+    }
+
+    private func confirm() {
+        if let f = first {
+            if pin == f {
+                model.setPin(pin)
+            } else {
+                UINotificationFeedbackGenerator().notificationOccurred(.error)
+                error = "The PINs don't match. Start again."
+                first = nil
+                pin = ""
+            }
+        } else {
+            guard pin.count >= pinMin else { error = "Use at least \(pinMin) digits."; return }
+            first = pin
+            pin = ""
+            error = nil
+        }
+    }
+}
+
+/// The lock screen: PIN pad, Face ID / Touch ID offered at once when enabled, a pause after 3 wrong PINs.
+struct LockView: View {
+    @EnvironmentObject private var model: AppModel
+    @State private var pin = ""
+    @State private var error: String?
+    @State private var cooling = false
+    @State private var askedBiometrics = false
+
+    private var canBio: Bool { model.appLock.biometrics && AppLock.biometricsAvailable }
+
+    private var bioAction: (() -> Void)? {
+        guard canBio else { return nil }
+        let m = model
+        return { Task { await m.unlockWithBiometrics() } }
+    }
+
+    var body: some View {
+        PinShell(
+            title: "Enter your PIN",
+            subtitle: nil,
+            pin: pin,
+            error: error,
+            onDigit: { d in
+                guard !cooling, pin.count < pinMax else { return }
+                pin.append(d)
+                error = nil
+                if pin.count == pinMax { tryPin() }
+            },
+            onDelete: { if !pin.isEmpty { pin.removeLast() } },
+            primary: "Unlock",
+            primaryEnabled: pin.count >= pinMin && !cooling,
+            onPrimary: tryPin,
+            onBiometric: bioAction
+        )
+        .task {
+            guard canBio, !askedBiometrics else { return }
+            askedBiometrics = true
+            await model.unlockWithBiometrics()
+        }
+    }
+
+    private func tryPin() {
+        guard !cooling else { return }
+        if model.unlock(pin: pin) { return }
+        UINotificationFeedbackGenerator().notificationOccurred(.error)
+        pin = ""
+        let failed = model.appLock.failedAttempts
+        error = "Wrong PIN" + (failed >= 3 ? ". Wait a moment and try again." : ".")
+        if failed >= 3 {
+            cooling = true
+            let wait = 3.0 * Double(min(failed - 2, 10))
+            Task {
+                try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
+                cooling = false
+            }
+        }
+    }
+}
+
+/// Ink full-screen PIN pad shared by "choose a PIN" and "unlock".
+struct PinShell: View {
+    let title: String
+    let subtitle: String?
+    let pin: String
+    let error: String?
+    let onDigit: (Character) -> Void
+    let onDelete: () -> Void
+    let primary: String
+    let primaryEnabled: Bool
+    let onPrimary: () -> Void
+    let onBiometric: (() -> Void)?
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HeyLogo(size: 48, light: true).padding(.top, 32)
+            Text(title)
+                .font(HeyFont.display(HeyType.hero, relativeTo: .largeTitle))
+                .tracking(-0.3)
+                .foregroundColor(.white)
+                .multilineTextAlignment(.center)
+                .padding(.top, 20)
+                .accessibilityAddTraits(.isHeader)
+            if let subtitle {
+                Text(subtitle)
+                    .font(HeyFont.body(14))
+                    .foregroundColor(HeyColors.onDarkMuted)
+                    .multilineTextAlignment(.center)
+                    .padding(.top, 8)
+            }
+            dots.padding(.top, 28)
+            Text(error ?? " ")
+                .font(HeyFont.body(13))
+                .foregroundColor(HeyColors.alert)
+                .padding(.top, 14)
+                .accessibilityHidden(error == nil)
+            Spacer()
+            keypad
+            HeyButton(primary, variant: .white, enabled: primaryEnabled, fullWidth: true, action: onPrimary)
+                .padding(.top, 20)
+        }
+        .padding(.horizontal, 24)
+        .padding(.bottom, 16)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(HeyColors.ink.ignoresSafeArea())
+    }
+
+    /// Six dots: filled white for typed digits, outlined for the rest.
+    private var dots: some View {
+        HStack(spacing: 16) {
+            ForEach(0..<pinMax, id: \.self) { i in
+                let on = i < pin.count
+                Circle()
+                    .fill(on ? Color.white : Color.clear)
+                    .overlay(Circle().stroke(error != nil ? HeyColors.alert : (on ? Color.white : HeyColors.onDarkMuted), lineWidth: 1.5))
+                    .frame(width: 14, height: 14)
+            }
+        }
+        .accessibilityElement()
+        .accessibilityLabel("\(pin.count) of \(pinMax) digits entered")
+    }
+
+    /// 3 × 4 keypad of 72 pt circles. Bottom row: Face ID (when available) · 0 · delete.
+    private var keypad: some View {
+        VStack(spacing: 12) {
+            ForEach(["123", "456", "789"], id: \.self) { row in
+                HStack(spacing: 20) {
+                    ForEach(Array(row), id: \.self) { d in key(d) }
+                }
+            }
+            HStack(spacing: 20) {
+                if let onBiometric {
+                    IconBtn("faceid", label: "Unlock with \(AppLock.biometryName)", tint: .white, size: 72, action: onBiometric)
+                } else {
+                    Color.clear.frame(width: 72, height: 72)
+                }
+                key("0")
+                IconBtn("delete.left", label: "Delete", tint: .white, size: 72, action: onDelete)
+            }
+        }
+    }
+
+    private func key(_ d: Character) -> some View {
+        Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            onDigit(d)
+        } label: {
+            Text(String(d))
+                .font(HeyFont.mono(26))
+                .foregroundColor(.white)
+                .frame(width: 72, height: 72)
+                .background(Circle().fill(HeyColors.inkSoft))
+        }
+        .buttonStyle(PressFadeStyle())
+        .accessibilityLabel(String(d))
+    }
+}

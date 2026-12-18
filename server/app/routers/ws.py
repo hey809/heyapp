@@ -1,0 +1,123 @@
+import asyncio
+import logging
+
+import anyio
+
+from fastapi import APIRouter, WebSocket, WebSocketDisconnect
+
+from ..db import SessionLocal, utcnow
+from ..models import User
+from ..realtime import hub
+from ..security import auth_from_token
+from ..services import contact_ids, is_connected, _visible
+from ..world import EMOTES, _coord, world
+from .calls import relay_signal
+from .groups import _member
+
+router = APIRouter()
+log = logging.getLogger("hey.world")
+
+
+async def _world_event(user_id: str, event: dict) -> None:
+    """Fun Room presence: world_join / world_move / world_leave from a client. Bad input is ignored (debug log)."""
+    kind = event.get("type")
+    group_id = event.get("group_id")
+    if not isinstance(group_id, str) or not group_id:
+        log.debug("world: %s without group_id from %s", kind, user_id)
+        return
+    if kind == "world_leave":
+        if await world.remove(group_id, user_id):
+            await hub.send_many(world.user_ids(group_id), {"type": "world_leave", "group_id": group_id, "user_id": user_id})
+        return
+    x, y = _coord(event.get("x")), _coord(event.get("y"))
+    emote = event.get("emote", "idle")
+    if x is None or y is None or emote not in EMOTES:
+        log.debug("world: bad %s from %s: %r", kind, user_id, event)
+        return
+    if kind == "world_move" and not world.in_room(group_id, user_id):
+        log.debug("world: move before join from %s in %s", user_id, group_id)
+        return
+    async with SessionLocal() as session:
+        # Membership is checked on every event, so someone removed from the group drops out of its room.
+        m = await _member(session, group_id, user_id)
+        u = await session.get(User, user_id) if m else None
+    if not u:
+        log.debug("world: %s is not in group %s", user_id, group_id)
+        if await world.remove(group_id, user_id):
+            await hub.send_many(world.user_ids(group_id), {"type": "world_leave", "group_id": group_id, "user_id": user_id})
+        return
+    entry = await world.set(group_id, {"id": u.id, "name": u.name, "has_avatar": bool(u.avatar_id), "verified": u.verified}, x, y, emote)
+    if kind == "world_join":
+        await hub.send(user_id, {"type": "world_snapshot", "group_id": group_id, "users": world.users(group_id)})
+    await hub.send_many(world.user_ids(group_id), {"type": "world_update", "group_id": group_id, "user": entry})
+
+
+async def _leave_all_rooms(user_id: str) -> None:
+    for group_id in await world.remove_everywhere(user_id):
+        await hub.send_many(world.user_ids(group_id), {"type": "world_leave", "group_id": group_id, "user_id": user_id})
+
+
+@router.websocket("/api/ws")
+async def websocket(ws: WebSocket, token: str = ""):
+    """Live events: message, read, opened, deleted, typing, presence, contacts_changed, requests_changed, call, signal,
+    world_snapshot / world_update / world_leave (Fun Room). The socket is keyed by (user, device) so `message` and
+    `group_message` events carry this device's own envelope (PROTOCOL.md §5.3)."""
+    async with SessionLocal() as session:
+        auth = await auth_from_token(token, session)
+        if not auth:
+            await ws.close(code=4401)
+            return
+        if auth.user.banned_at is not None:  # v5.2: suspended account
+            await ws.close(code=4403)
+            return
+        user_id, device_id = auth.user.id, auth.device_id
+        await session.commit()  # last_seen of the device
+
+    await ws.accept()
+    if await hub.add(user_id, ws, device_id):
+        async with SessionLocal() as session:
+            u = await session.get(User, user_id)
+            vis = u.last_seen_visibility if u else "everyone"
+            if vis != "nobody":
+                await hub.send_many(await contact_ids(session, user_id), {"type": "presence", "user": user_id, "online": True})
+
+    try:
+        while True:
+            try:
+                event = await asyncio.wait_for(ws.receive_json(), timeout=60)
+            except asyncio.TimeoutError:
+                await ws.send_json({"type": "ping"})  # keeps tunnels and proxies from closing idle sockets
+                continue
+            if not isinstance(event, dict):
+                continue
+            kind = event.get("type")
+            if kind == "ping":
+                await ws.send_json({"type": "pong"})
+            elif kind == "typing" and isinstance(event.get("to"), str):
+                async with SessionLocal() as session:
+                    if await is_connected(session, user_id, event["to"]):
+                        u = await session.get(User, user_id)
+                        if u and u.last_seen_visibility != "nobody":
+                            await hub.send(event["to"], {"type": "typing", "from": user_id})
+            elif kind == "signal":
+                async with SessionLocal() as session:
+                    await relay_signal(session, user_id, event)
+            elif kind in ("world_join", "world_move", "world_leave"):
+                await _world_event(user_id, event)
+    except (WebSocketDisconnect, RuntimeError, ValueError):
+        pass
+    finally:
+        # Shielded: when the socket's task is cancelled (client gone mid-receive, server shutdown) the cleanup must
+        # still run, or the user would stay "online" and in their Fun Rooms.
+        with anyio.CancelScope(shield=True):
+            if await hub.remove(user_id, ws):
+                await _leave_all_rooms(user_id)
+                async with SessionLocal() as session:
+                    u = await session.get(User, user_id)
+                    if u:
+                        u.last_seen = utcnow()
+                        await session.commit()
+                    vis = u.last_seen_visibility if u else "everyone"
+                    if vis != "nobody":
+                        ids = await contact_ids(session, user_id)
+                        await hub.send_many(ids, {"type": "presence", "user": user_id, "online": False})

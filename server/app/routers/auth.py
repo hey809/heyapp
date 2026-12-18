@@ -1,0 +1,368 @@
+import re
+import secrets
+from datetime import datetime, timedelta, timezone
+
+from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile, status
+from fastapi.responses import FileResponse
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from ..config import settings
+from ..db import as_utc, get_session, utcnow
+from ..models import Attachment, OtpCode, User
+from ..realtime import hub
+from ..schemas import AliasOut, AliasPatch, AuthOut, DeleteAccountIn, MeOut, MePatch, StartIn, StartOut, UsernameCheck, VerifyIn
+from ..push import clear_push_tokens
+from ..security import SUSPENDED, auth_limit, create_token, current_user, new_otp, normalise_phone
+from ..services import contact_ids, ensure_alias, me_out, new_alias, qr_text, record_terms_acceptance
+from ..countries import valid_phone
+from .. import sms as sms_mod
+from .attachments import blob_path, delete_blob
+
+router = APIRouter(prefix="/api", tags=["auth"])
+
+USERNAME_RE = re.compile(r"^[a-z0-9][a-z0-9_.]{2,31}$")
+RESERVED = {"hey", "admin", "support", "help", "me", "you", "root", "system"}
+# 7.3 F: the two things /auth/start may say about a number, and only to a caller who stated that intent itself.
+NO_ACCOUNT = "No Hey account on this number. Create one instead."
+ACCOUNT_EXISTS = "This number already has a Hey account. Log in instead."
+
+
+def _clean_username(raw: str) -> str:
+    return raw.strip().lstrip("@").lower()
+
+
+async def _username_problem(session: AsyncSession, username: str, me_id: str | None) -> str | None:
+    if not USERNAME_RE.match(username):
+        return "3–32 characters: letters, numbers, dots or underscores. It must start with a letter or number."
+    if username in RESERVED:
+        return "That username is reserved."
+    other = (await session.execute(select(User.id).where(User.username == username))).scalar_one_or_none()
+    if other and other != me_id:
+        return "That username is taken."
+    return None
+
+
+async def _refuse_banned(session: AsyncSession, phone: str) -> None:
+    banned = (await session.execute(select(User.banned_at).where(User.phone == phone))).scalar_one_or_none()
+    if banned is not None:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, SUSPENDED)
+
+
+@router.post("/auth/start", response_model=StartOut, dependencies=[Depends(auth_limit)])
+async def start(body: StartIn, session: AsyncSession = Depends(get_session)):
+    """Step 1: send a 6-digit code to this phone.
+
+    - **Review accounts** (REVIEW_PHONE / REVIEW_PHONE_2): no SMS, fixed code in .env.
+    - **Twilio configured**: Twilio Verify sends and stores the code; we do NOT generate one.
+    - **Demo mode** (DEMO_OTP=true, Twilio not configured): a code is generated locally and returned
+      in the response (development only, when HEY_ENV=development).
+
+    SEC-011: `is_new` always returns True (the real value comes from /auth/verify).
+
+    7.3 F: `intent` says which of the two buttons the person pressed ("Log in" / "Create account"). It is the only
+    thing that can make this endpoint answer whether a number is registered, and then only for the case the caller
+    already named: `login` on a number with no account -> 404, `signup` on a number that has one -> 409. Every other
+    combination gets the ordinary reply, so a caller still cannot ask "is this number on Hey?".
+    """
+    phone = normalise_phone(body.phone)
+    # Phone validation: must start with +, 7-15 digits, known country code
+    if valid_phone(phone) is None:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Enter a valid phone number with the country code.")
+    await _refuse_banned(session, phone)
+    if body.intent is not None:
+        exists = (await session.execute(select(User.id).where(User.phone == phone))).scalar_one_or_none() is not None
+        if body.intent == "login" and not exists:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, NO_ACCOUNT)
+        if body.intent == "signup" and exists:
+            raise HTTPException(status.HTTP_409_CONFLICT, ACCOUNT_EXISTS)
+
+    # SEC-011: always report is_new=True (the real value is in /auth/verify)
+    is_new = True
+
+    # Review accounts: no SMS, no code stored, the fixed code is checked in /auth/verify
+    if phone in settings.review_accounts():
+        return StartOut(phone=phone, is_new=is_new)
+
+    if sms_mod.sms_enabled():
+        # Twilio Verify: Twilio generates, sends, and stores the code
+        ok, info = await sms_mod.send_verification(phone)
+        if not ok:
+            if settings.demo_otp:
+                # Fall back to demo mode if Twilio fails and demo is on
+                code = new_otp()
+                otp = await session.get(OtpCode, phone)
+                if otp:
+                    otp.code, otp.expires_at, otp.attempts = code, utcnow() + timedelta(minutes=10), 0
+                else:
+                    session.add(OtpCode(phone=phone, code=code, expires_at=utcnow() + timedelta(minutes=10)))
+                await session.commit()
+                demo_code = code if settings.hey_env == "development" else None
+                return StartOut(phone=phone, is_new=is_new, demo_code=demo_code)
+            raise HTTPException(status.HTTP_502_BAD_GATEWAY, f"We couldn't send the SMS ({info}). Try again in a minute.")
+        # Twilio handles the code; nothing to store locally
+        return StartOut(phone=phone, is_new=is_new)
+    elif settings.demo_otp:
+        # No Twilio, demo mode: generate and store a code locally
+        code = new_otp()
+        otp = await session.get(OtpCode, phone)
+        if otp:
+            otp.code, otp.expires_at, otp.attempts = code, utcnow() + timedelta(minutes=10), 0
+        else:
+            session.add(OtpCode(phone=phone, code=code, expires_at=utcnow() + timedelta(minutes=10)))
+        await session.commit()
+        demo_code = code if settings.hey_env == "development" else None
+        return StartOut(phone=phone, is_new=is_new, demo_code=demo_code)
+    else:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "SMS isn't set up on the server (Twilio keys missing in .env).")
+
+
+@router.post("/auth/verify", response_model=AuthOut, dependencies=[Depends(auth_limit)])
+async def verify(body: VerifyIn, session: AsyncSession = Depends(get_session)):
+    """Step 2: check the code. Creates the account the first time; signs in after that.
+    The profile (name, username, ID photo, face check) is filled in by the app afterwards.
+
+    When Twilio is configured, the code is checked via Twilio Verify (not a local OTP row).
+    When in demo mode without Twilio, the local OTP row is checked as before.
+    Review accounts always use the fixed code from .env.
+
+    8.0 A: `terms_version` (optional) is the version string the app showed beside its Terms/Privacy checkbox — see
+    GET /api/legal/version. It is recorded on the account; `GET /api/me` then reports `terms_current`."""
+    phone = normalise_phone(body.phone)
+    await _refuse_banned(session, phone)
+    review_code = settings.review_accounts().get(phone)
+    if review_code is not None:
+        # Review account: check against the fixed code
+        if not secrets.compare_digest(body.code.strip(), review_code):
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, "That code is wrong. Check it and try again.")
+    elif sms_mod.sms_enabled():
+        # Twilio Verify: check the code with Twilio
+        # But first check if there's a local OTP (fallback from a failed Twilio send in demo mode)
+        otp = await session.get(OtpCode, phone)
+        if otp and as_utc(otp.expires_at) >= utcnow():
+            # Local OTP exists (demo fallback); check it
+            if otp.attempts >= 5:
+                raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "Too many wrong codes. Ask for a new one.")
+            if body.code.strip() != otp.code:
+                otp.attempts += 1
+                await session.commit()
+                raise HTTPException(status.HTTP_400_BAD_REQUEST, "That code is wrong. Check it and try again.")
+            await session.delete(otp)
+        else:
+            # No local OTP; check with Twilio
+            approved, info = await sms_mod.check_verification(phone, body.code.strip())
+            if not approved:
+                raise HTTPException(status.HTTP_400_BAD_REQUEST, "That code is wrong. Check it and try again.")
+    else:
+        # Demo mode without Twilio: check local OTP
+        otp = await session.get(OtpCode, phone)
+        if not otp or as_utc(otp.expires_at) < utcnow():
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, "This code has expired. Ask for a new one.")
+        if otp.attempts >= 5:
+            raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "Too many wrong codes. Ask for a new one.")
+        if body.code.strip() != otp.code:
+            otp.attempts += 1
+            await session.commit()
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, "That code is wrong. Check it and try again.")
+        await session.delete(otp)
+
+    user = (await session.execute(select(User).where(User.phone == phone))).scalar_one_or_none()
+    if user is None:
+        user = User(phone=phone)
+        session.add(user)
+    ensure_alias(user)
+    # 8.0 A: the app ticked the Terms/Privacy checkbox and says which version it showed (a 7.x app sends nothing and
+    # records nothing, so `terms_current` stays false and its next update asks).
+    record_terms_acceptance(user, body.terms_version)
+    await session.commit()
+    return AuthOut(token=create_token(user), user=me_out(user))
+
+
+@router.post("/auth/logout")
+async def logout(me: User = Depends(current_user), session: AsyncSession = Depends(get_session)):
+    """Signs out every device of the account (all tokens carry the user's token version). v5.2: their push tokens are
+    cleared too, so a signed-out phone gets no more notifications."""
+    me.token_version += 1
+    await clear_push_tokens(session, user_id=me.id)
+    await session.commit()
+    return {"ok": True}
+
+
+# ---- my profile ---------------------------------------------------------------------
+
+@router.get("/me", response_model=MeOut)
+async def get_me(me: User = Depends(current_user), session: AsyncSession = Depends(get_session)):
+    if not me.alias_code:
+        ensure_alias(me)
+        await session.commit()
+    return me_out(me)
+
+
+@router.delete("/me")
+async def delete_me(body: DeleteAccountIn, me: User = Depends(current_user), session: AsyncSession = Depends(get_session)):
+    """v5.2 — delete my account and everything about me (`{"confirm":"DELETE"}`; App Store guideline 5.1.1(v)).
+    Irreversible. Every token of the account stops working, including the one that made this call. See app/account.py."""
+    from ..account import delete_account  # noqa: PLC0415
+
+    await delete_account(session, me)
+    return {"ok": True}
+
+
+@router.get("/username/check", response_model=UsernameCheck)
+async def check_username(u: str = Query(min_length=1, max_length=40), me: User = Depends(current_user), session: AsyncSession = Depends(get_session)):
+    username = _clean_username(u)
+    problem = await _username_problem(session, username, me.id)
+    return UsernameCheck(username=username, available=problem is None, reason=problem)
+
+
+@router.patch("/me", response_model=MeOut)
+async def patch_me(body: MePatch, me: User = Depends(current_user), session: AsyncSession = Depends(get_session)):
+    if body.name is not None:
+        new_name = body.name.strip()[:80]
+        if new_name != me.name:
+            me.name = new_name
+            # v6.0: a verified ID is tied to the name it was verified for
+            from .verify import recheck_name  # noqa: PLC0415
+
+            await recheck_name(session, me)
+    if body.dob is not None and body.dob != me.dob:
+        # v7.1: date of birth — private, 13 or older, and it has to be the one on the ID
+        today = datetime.now(timezone.utc).date()
+        age = today.year - body.dob.year - ((today.month, today.day) < (body.dob.month, body.dob.day))
+        if age > 120:
+            raise HTTPException(422, "Enter a valid date of birth")
+        if age < 13:
+            raise HTTPException(422, "You must be at least 13 to use Hey")
+        me.dob = body.dob
+        from .verify import recheck_dob  # noqa: PLC0415
+
+        await recheck_dob(session, me)
+    if body.username is not None:
+        username = _clean_username(body.username)
+        problem = await _username_problem(session, username, me.id)
+        if problem:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, problem)
+        me.username = username
+    for field in ("headline", "bio", "company", "title", "location", "website"):
+        value = getattr(body, field)
+        if value is not None:
+            setattr(me, field, value.strip())
+    # v6.0: `face_verified` from a client is ignored (old apps still send it). Only POST /api/verify/face and the
+    # operator tool set the badges.
+    if body.read_receipts is not None:
+        me.read_receipts = body.read_receipts
+    if body.discoverable is not None:
+        me.discoverable = body.discoverable
+    # v6.1 privacy visibility settings
+    for vis_field in ("profile_photo_visibility", "last_seen_visibility", "about_visibility"):
+        value = getattr(body, vis_field)
+        if value is not None:
+            setattr(me, vis_field, value)
+    await session.commit()
+    await hub.send_many(await contact_ids(session, me.id), {"type": "contacts_changed"})
+    return me_out(me)
+
+
+async def _store_photo(session: AsyncSession, me: User, file: UploadFile, purpose: str, max_mb: int = 10) -> Attachment:
+    data = await file.read(max_mb * 1024 * 1024 + 1)
+    if len(data) > max_mb * 1024 * 1024:
+        raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, f"Photos can be up to {max_mb} MB.")
+    if not data:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "The file is empty.")
+    att = Attachment(
+        owner_id=me.id, recipient_id=me.id, size=len(data), content_type=(file.content_type or "image/jpeg")[:80],
+        filename=(file.filename or "photo.jpg")[:200], purpose=purpose, used=True,
+    )
+    session.add(att)
+    await session.flush()
+    blob_path(att.id).write_bytes(data)
+    return att
+
+
+@router.post("/me/avatar", response_model=MeOut)
+async def set_avatar(file: UploadFile, me: User = Depends(current_user), session: AsyncSession = Depends(get_session)):
+    """Profile photo. Anyone signed in can see it (like LinkedIn)."""
+    old = me.avatar_id
+    att = await _store_photo(session, me, file, "avatar")
+    me.avatar_id = att.id
+    await session.commit()
+    if old:
+        delete_blob(old)
+    cids = await contact_ids(session, me.id)
+    await hub.send_many(cids, {"type": "contacts_changed"})
+    await hub.send_many(cids, {"type": "avatar_changed", "user_id": me.id, "has_avatar": True})
+    return me_out(me)
+
+
+@router.delete("/me/avatar", response_model=MeOut)
+async def remove_avatar(me: User = Depends(current_user), session: AsyncSession = Depends(get_session)):
+    if me.avatar_id:
+        delete_blob(me.avatar_id)
+        me.avatar_id = None
+        await session.commit()
+        cids = await contact_ids(session, me.id)
+        await hub.send_many(cids, {"type": "contacts_changed"})
+        await hub.send_many(cids, {"type": "avatar_changed", "user_id": me.id, "has_avatar": False})
+    return me_out(me)
+
+
+@router.post("/me/id-photo", response_model=MeOut)
+async def set_id_photo(file: UploadFile, me: User = Depends(current_user)):
+    """Kept so apps older than 6.0 don't break — but since 6.0 it does nothing: the upload is read and dropped, no
+    badge is set and nothing is stored. The real check is POST /api/verify/id."""
+    await file.read(10 * 1024 * 1024 + 1)
+    return me_out(me)
+
+
+@router.get("/me/id-photo")
+async def get_id_photo(me: User = Depends(current_user), session: AsyncSession = Depends(get_session)):
+    if not me.id_photo_id:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "No ID photo on file.")
+    att = await session.get(Attachment, me.id_photo_id)
+    if not att or not blob_path(att.id).exists():
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "No ID photo on file.")
+    return FileResponse(blob_path(att.id), media_type=att.content_type, headers={"Cache-Control": "no-store"})
+
+
+@router.get("/users/{user_id}/avatar")
+async def get_avatar(user_id: str, me: User = Depends(current_user), session: AsyncSession = Depends(get_session)):
+    u = await session.get(User, user_id)
+    if not u or not u.avatar_id:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "No photo.")
+    att = await session.get(Attachment, u.avatar_id)
+    if not att or not blob_path(att.id).exists():
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "No photo.")
+    return FileResponse(blob_path(att.id), media_type=att.content_type, headers={
+        "Cache-Control": "private, no-cache",
+        "ETag": f'"{att.id}"',
+    })
+
+
+# ---- my invite alias (code + QR) --------------------------------------------------------
+
+def _alias_out(me: User) -> AliasOut:
+    return AliasOut(alias=me.alias_code or "", enabled=me.alias_enabled, qr_text=qr_text(me.alias_code or ""), rotated_at=as_utc(me.alias_rotated_at))
+
+
+@router.get("/alias", response_model=AliasOut)
+async def get_alias(me: User = Depends(current_user), session: AsyncSession = Depends(get_session)):
+    if not me.alias_code:
+        ensure_alias(me)
+        await session.commit()
+    return _alias_out(me)
+
+
+@router.post("/alias/rotate", response_model=AliasOut)
+async def rotate_alias(me: User = Depends(current_user), session: AsyncSession = Depends(get_session)):
+    """New code and QR. The old code stops working immediately; existing connections are untouched."""
+    me.alias_code = new_alias()
+    me.alias_rotated_at = utcnow()
+    await session.commit()
+    return _alias_out(me)
+
+
+@router.patch("/alias", response_model=AliasOut)
+async def toggle_alias(body: AliasPatch, me: User = Depends(current_user), session: AsyncSession = Depends(get_session)):
+    me.alias_enabled = body.enabled
+    await session.commit()
+    return _alias_out(me)

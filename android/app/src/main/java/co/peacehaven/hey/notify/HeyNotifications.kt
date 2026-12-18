@@ -1,0 +1,192 @@
+package co.peacehaven.hey.notify
+
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.media.AudioAttributes
+import android.media.RingtoneManager
+import android.os.Build
+import androidx.core.app.NotificationCompat
+import co.peacehaven.hey.MainActivity
+import co.peacehaven.hey.R
+
+/**
+ * Local Android notifications for messages and calls arriving over the WebSocket.
+ * FCM push (for when the app is killed) is a separate future task.
+ */
+object HeyNotifications {
+
+    const val CHANNEL_MESSAGES = "hey_messages"
+    const val CHANNEL_CALLS = "hey_calls"
+    const val CHANNEL_GROUPS = "hey_groups"
+
+    private const val NOTIFY_ID_MESSAGE = 1001
+    private const val NOTIFY_ID_CALL = 2001
+    private const val NOTIFY_ID_GROUP = 3001
+
+    /** How many ids each kind rotates through, so several messages stack instead of replacing each other. */
+    private const val ROTATING_IDS = 50
+    private var messageCounter = 0
+    private var groupCounter = 0
+
+    /** Create the notification channels on app start. Safe to call multiple times. */
+    fun createChannels(context: Context) {
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+
+        val msgSound = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+        val ringSound = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
+        val audioAttr = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+            .build()
+        val ringAttr = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+            .build()
+
+        // Messages channel
+        val messages = NotificationChannel(CHANNEL_MESSAGES, "Messages", NotificationManager.IMPORTANCE_HIGH).apply {
+            description = "New message notifications"
+            setSound(msgSound, audioAttr)
+            enableVibration(true)
+        }
+        nm.createNotificationChannel(messages)
+
+        // Calls channel
+        val calls = NotificationChannel(CHANNEL_CALLS, "Calls", NotificationManager.IMPORTANCE_MAX).apply {
+            description = "Incoming call notifications"
+            setSound(ringSound, ringAttr)
+            enableVibration(true)
+        }
+        nm.createNotificationChannel(calls)
+
+        // Groups channel
+        val groups = NotificationChannel(CHANNEL_GROUPS, "Groups", NotificationManager.IMPORTANCE_HIGH).apply {
+            description = "Group message notifications"
+            setSound(msgSound, audioAttr)
+            enableVibration(true)
+        }
+        nm.createNotificationChannel(groups)
+    }
+
+    /**
+     * Show a message notification. [title] is the sender name (or "Hey" for private notifications).
+     * The body is always "New message" — never the message content.
+     * [chatUserId] is used to open the right chat when tapped.
+     */
+    fun showMessageNotification(context: Context, title: String, chatId: String?, isGroup: Boolean = false) {
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+
+        val intent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            if (chatId != null) {
+                putExtra(Tap.OPEN_CHAT, chatId)
+                // 8.0: groups are opened by the same extra; this says which kind of chat the id is.
+                if (isGroup) putExtra(Tap.OPEN_GROUP, "1")
+            }
+        }
+        val pending = PendingIntent.getActivity(
+            context, (chatId?.hashCode() ?: 0),
+            intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+        val channel = if (isGroup) CHANNEL_GROUPS else CHANNEL_MESSAGES
+        val id = if (isGroup) NOTIFY_ID_GROUP + (groupCounter++ % ROTATING_IDS) else NOTIFY_ID_MESSAGE + (messageCounter++ % ROTATING_IDS)
+
+        val builder = NotificationCompat.Builder(context, channel)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle(title)
+            .setContentText("New message")
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setAutoCancel(true)
+            .setContentIntent(pending)
+            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+
+        nm.notify(id, builder.build())
+    }
+
+    /**
+     * Show an incoming call notification with full-screen intent for ringing.
+     * On API 31+ uses CallStyle; otherwise a high-priority notification.
+     */
+    fun showCallNotification(context: Context, callerName: String, callId: String, isVideo: Boolean) {
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+
+        val fullScreenIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(Tap.INCOMING_CALL, callId)
+        }
+        val fullScreenPending = PendingIntent.getActivity(
+            context, callId.hashCode(),
+            fullScreenIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+        val answerIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(Tap.ANSWER_CALL, callId)
+        }
+        val answerPending = PendingIntent.getActivity(
+            context, callId.hashCode() + 1,
+            answerIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+        val declineIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(Tap.DECLINE_CALL, callId)
+        }
+        val declinePending = PendingIntent.getActivity(
+            context, callId.hashCode() + 2,
+            declineIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+        val kind = if (isVideo) "video" else "voice"
+
+        val builder = NotificationCompat.Builder(context, CHANNEL_CALLS)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle(callerName)
+            .setContentText("Incoming $kind call")
+            .setPriority(NotificationCompat.PRIORITY_MAX)
+            .setCategory(NotificationCompat.CATEGORY_CALL)
+            .setAutoCancel(true)
+            .setOngoing(true)
+            .setFullScreenIntent(fullScreenPending, true)
+            .addAction(0, "Decline", declinePending)
+            .addAction(0, "Answer", answerPending)
+
+        nm.notify(NOTIFY_ID_CALL, builder.build())
+    }
+
+    /** Cancel the call notification (call ended or answered). */
+    fun cancelCallNotification(context: Context) {
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        nm.cancel(NOTIFY_ID_CALL)
+    }
+
+    /**
+     * The launcher badge follows the notifications that are showing, so "nothing unread" has to mean "no message
+     * notifications left".
+     *
+     * 8.0 fix: message notifications are posted at NOTIFY_ID_MESSAGE + 0…49 (and groups at NOTIFY_ID_GROUP + 0…49),
+     * but this only ever cancelled the first id of the message range — so after reading the chats, up to 49 message
+     * notifications and every group notification stayed in the shade with a badge on the icon.
+     */
+    fun updateBadge(context: Context, count: Int) {
+        if (count > 0) return
+        clearMessageNotifications(context)
+    }
+
+    /** Takes down every message / group notification (the call notification has its own life). */
+    fun clearMessageNotifications(context: Context) {
+        runCatching {
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            for (i in 0 until ROTATING_IDS) {
+                nm.cancel(NOTIFY_ID_MESSAGE + i)
+                nm.cancel(NOTIFY_ID_GROUP + i)
+            }
+            messageCounter = 0
+            groupCounter = 0
+        }
+    }
+}

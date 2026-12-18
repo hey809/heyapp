@@ -1,0 +1,402 @@
+# Build Hey for iPhone on GitHub's Macs. No Mac of your own needed.
+#
+# Three jobs, in order of what they cost you:
+#
+#   1. "Compile + tests"  — runs on every push. NO Apple account needed. This is the one that matters:
+#                           it is the first time Hey is compiled by a real Xcode with the real iOS SDK.
+#   2. "Unsigned .ipa"    — runs on every push. NO Apple account needed. Produces an .ipa you can download,
+#                           but it is UNSIGNED: it will not install on an iPhone as-is (see README-CI.md).
+#   3. "TestFlight"       — manual only (Actions ▸ iOS ▸ Run workflow ▸ tick "testflight").
+#                           NEEDS the Apple Developer account and four repository secrets.
+#
+# macOS runners bill at 10x the Linux rate, so on a PRIVATE repo the free monthly allowance is roughly
+# 200 macOS minutes. A full run here is ~10-20 minutes. On a PUBLIC repo Actions is free — but that puts
+# Hey's whole source in the open, which is your call, not a default.
+
+name: iOS
+
+on:
+  push:
+    branches: [main]
+    paths: ['ios/**', 'codemagic.yaml', '.github/workflows/ios.yml']
+  pull_request:
+    paths: ['ios/**', '.github/workflows/ios.yml']
+  workflow_dispatch:
+    inputs:
+      testflight:
+        description: "Also build a signed .ipa and upload it to TestFlight (needs the Apple secrets)"
+        type: boolean
+        default: false
+
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Keep Swift packages in the workspace so they can be cached between runs. The WebRTC xcframework is a
+  # large download; without this every run fetches it again.
+  SPM_DIR: .spm
+
+jobs:
+  # ---------------------------------------------------------------------------------------------------
+  # 1. Compile + tests. No Apple account, no secrets, no signing.
+  # ---------------------------------------------------------------------------------------------------
+  compile-and-test:
+    name: Compile + tests
+    runs-on: macos-15
+    timeout-minutes: 60
+
+    defaults:
+      run:
+        working-directory: ios
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Which Xcode
+        run: |
+          xcodebuild -version
+          swift --version
+          echo "Hey needs Xcode 15 or newer (project.yml)."
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate the Xcode project
+        run: |
+          xcodegen
+          test -d Hey.xcodeproj || { echo "::error::xcodegen did not produce Hey.xcodeproj"; exit 1; }
+
+      - name: Cache Swift packages
+        uses: actions/cache@v4
+        with:
+          path: ios/${{ env.SPM_DIR }}
+          key: spm-${{ runner.os }}-${{ hashFiles('project.yml') }}
+          restore-keys: spm-${{ runner.os }}-
+
+      - name: Resolve Swift packages
+        run: |
+          # Done as its own step so a dependency that cannot be fetched is reported as a dependency problem
+          # and not buried in a compile log. swift-sodium and stasel/WebRTC are both public GitHub releases.
+          xcodebuild -resolvePackageDependencies \
+            -project Hey.xcodeproj -scheme Hey \
+            -clonedSourcePackagesDirPath "$SPM_DIR"
+
+      - name: Pick an available simulator
+        id: sim
+        run: |
+          # Runner images change the simulators they carry, so the device is chosen at run time rather than
+          # hard-coded — a pinned "iPhone 16" is what makes these workflows fail six months later with
+          # "Unable to find a device matching". Any available iPhone can run the unit tests.
+          NAME=$(xcrun simctl list devices available -j \
+            | jq -r 'first(.devices[][] | select(.isAvailable and (.name | test("^iPhone"))) | .name) // empty')
+          if [ -z "$NAME" ]; then
+            echo "::error::no iPhone simulator on this runner. Available devices:"
+            xcrun simctl list devices available
+            exit 1
+          fi
+          echo "Using simulator: $NAME"
+          echo "name=$NAME" >> "$GITHUB_OUTPUT"
+
+      - name: Compile for the Simulator
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project Hey.xcodeproj -scheme Hey -configuration Debug \
+            -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
+            -clonedSourcePackagesDirPath "$SPM_DIR" \
+            CODE_SIGNING_ALLOWED=NO \
+            build 2>&1 | tee build.log | grep -E "error:|BUILD (SUCCEEDED|FAILED)" || true
+          grep -q "BUILD SUCCEEDED" build.log
+
+      - name: Run the 38 unit tests
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project Hey.xcodeproj -scheme Hey -configuration Debug \
+            -sdk iphonesimulator \
+            -destination "platform=iOS Simulator,name=${{ steps.sim.outputs.name }}" \
+            -clonedSourcePackagesDirPath "$SPM_DIR" \
+            CODE_SIGNING_ALLOWED=NO \
+            test 2>&1 | tee test.log | grep -E "error:|Test Case .* (passed|failed)|Executed .* tests|TEST (SUCCEEDED|FAILED)" || true
+          grep -q "TEST SUCCEEDED" test.log
+
+      - name: Show the errors plainly
+        if: failure()
+        run: |
+          # So the failure can be read off the summary without opening the raw log.
+          echo "## Build errors" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          grep -hE "error:" build.log test.log 2>/dev/null | sort -u | head -50 >> "$GITHUB_STEP_SUMMARY" || echo "(no error: lines — check the full log artifact)" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Keep the logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: logs-compile-and-test
+          path: |
+            ios/build.log
+            ios/test.log
+          if-no-files-found: ignore
+          retention-days: 14
+
+  # ---------------------------------------------------------------------------------------------------
+  # 2. Unsigned .ipa. No Apple account. Cannot be installed on a phone without re-signing — see README-CI.md.
+  # ---------------------------------------------------------------------------------------------------
+  unsigned-ipa:
+    name: Unsigned .ipa
+    runs-on: macos-15
+    needs: compile-and-test
+    timeout-minutes: 60
+
+    defaults:
+      run:
+        working-directory: ios
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate the Xcode project
+        run: xcodegen
+
+      - name: Cache Swift packages
+        uses: actions/cache@v4
+        with:
+          path: ios/${{ env.SPM_DIR }}
+          key: spm-${{ runner.os }}-${{ hashFiles('project.yml') }}
+          restore-keys: spm-${{ runner.os }}-
+
+      - name: Archive for a device, without signing
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project Hey.xcodeproj -scheme Hey -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' \
+            -archivePath build/Hey.xcarchive \
+            -clonedSourcePackagesDirPath "$SPM_DIR" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            archive 2>&1 | tee archive.log | grep -E "error:|ARCHIVE (SUCCEEDED|FAILED)" || true
+          grep -q "ARCHIVE SUCCEEDED" archive.log
+
+      - name: Wrap the .app into an .ipa
+        run: |
+          set -e
+          # An .ipa is just a zip with the .app inside Payload/. `xcodebuild -exportArchive` refuses without a
+          # signing identity, so for the unsigned build the wrapper is made by hand.
+          APP="build/Hey.xcarchive/Products/Applications/Hey.app"
+          test -d "$APP" || { echo "::error::no Hey.app in the archive"; exit 1; }
+          mkdir -p build/Payload
+          cp -R "$APP" build/Payload/
+          (cd build && zip -qry Hey-unsigned-${{ github.run_number }}.ipa Payload)
+          ls -lh build/*.ipa
+          echo "### Unsigned .ipa built" >> "$GITHUB_STEP_SUMMARY"
+          echo "This file is NOT signed. It will not install on an iPhone as-is — see README-CI.md." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the .ipa
+        uses: actions/upload-artifact@v4
+        with:
+          name: Hey-unsigned-ipa
+          path: ios/build/*.ipa
+          retention-days: 14
+
+      - name: Keep the log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: logs-unsigned-ipa
+          path: ios/archive.log
+          if-no-files-found: ignore
+          retention-days: 14
+
+  # ---------------------------------------------------------------------------------------------------
+  # 3. Signed .ipa → TestFlight. Manual only. NEEDS the Apple Developer account and these four secrets:
+  #
+  #      APPLE_CERT_P12_BASE64   your Apple Distribution certificate as .p12, base64-encoded
+  #      APPLE_CERT_P12_PASSWORD the password you set when exporting that .p12
+  #      APPLE_PROFILE_BASE64    the App Store provisioning profile (.mobileprovision), base64-encoded
+  #      APPLE_TEAM_ID           your 10-character Team ID
+  #
+  #    and, to upload to TestFlight, an App Store Connect API key as three more:
+  #      ASC_KEY_ID, ASC_ISSUER_ID, ASC_KEY_P8_BASE64
+  #
+  #    README-CI.md has the step-by-step for producing each one.
+  #    Codemagic (codemagic.yaml, already in this repo) does this signing for you and is much less fiddly.
+  # ---------------------------------------------------------------------------------------------------
+  testflight:
+    name: Signed .ipa → TestFlight
+    runs-on: macos-15
+    needs: compile-and-test
+    if: github.event_name == 'workflow_dispatch' && inputs.testflight
+    timeout-minutes: 90
+
+    defaults:
+      run:
+        working-directory: ios
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check the secrets are there
+        env:
+          CERT: ${{ secrets.APPLE_CERT_P12_BASE64 }}
+          PROFILE: ${{ secrets.APPLE_PROFILE_BASE64 }}
+          TEAM: ${{ secrets.APPLE_TEAM_ID }}
+          SERVER: ${{ secrets.HEY_SERVER_URL }}
+        run: |
+          MISSING=""
+          [ -n "$CERT" ]    || MISSING="$MISSING APPLE_CERT_P12_BASE64"
+          [ -n "$PROFILE" ] || MISSING="$MISSING APPLE_PROFILE_BASE64"
+          [ -n "$TEAM" ]    || MISSING="$MISSING APPLE_TEAM_ID"
+          if [ -n "$MISSING" ]; then
+            echo "::error::Missing repository secrets:$MISSING — see README-CI.md"
+            exit 1
+          fi
+          # A TestFlight or App Store build with no built-in server address opens on the "Server address"
+          # step, which an App Review reviewer cannot fill in. That is a certain rejection, so it is checked
+          # here rather than discovered after the upload.
+          case "${SERVER:-}" in
+            https://*) echo "Building against $SERVER" ;;
+            *) echo "::error::Secret HEY_SERVER_URL is not an https:// address. Reviewers cannot type one in."
+               exit 1 ;;
+          esac
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Build number and server address
+        env:
+          SERVER: ${{ secrets.HEY_SERVER_URL }}
+        run: |
+          set -e
+          # 8.0 is build 19. App Store Connect refuses a build number that does not increase, so the offset
+          # must stay at or above the last build you uploaded. Raise it with every release.
+          sed -i '' "s|CURRENT_PROJECT_VERSION: \"[0-9]*\"|CURRENT_PROJECT_VERSION: \"$((GITHUB_RUN_NUMBER + 19))\"|" project.yml
+          sed -i '' "s|HEY_SERVER_URL: \"\"|HEY_SERVER_URL: \"$SERVER\"|" project.yml
+          sed -i '' "s|DEVELOPMENT_TEAM: \"\"|DEVELOPMENT_TEAM: \"${{ secrets.APPLE_TEAM_ID }}\"|g" project.yml
+          # Signing is done with the explicit profile below, not by Xcode's automatic signing.
+          sed -i '' "s|CODE_SIGN_STYLE: Automatic|CODE_SIGN_STYLE: Manual|g" project.yml
+          grep -E "CURRENT_PROJECT_VERSION|HEY_SERVER_URL|DEVELOPMENT_TEAM|CODE_SIGN_STYLE" project.yml
+
+      - name: Generate the Xcode project
+        run: |
+          xcodegen
+          # Hey/Info.plist carries the literal $(HEY_SERVER_URL); Xcode substitutes it at build time.
+          grep -q 'HEY_SERVER_URL = "https://' Hey.xcodeproj/project.pbxproj \
+            || { echo "::error::the server address did not reach the generated project"; exit 1; }
+
+      - name: Import the certificate and profile
+        env:
+          CERT_B64: ${{ secrets.APPLE_CERT_P12_BASE64 }}
+          CERT_PASSWORD: ${{ secrets.APPLE_CERT_P12_PASSWORD }}
+          PROFILE_B64: ${{ secrets.APPLE_PROFILE_BASE64 }}
+        run: |
+          set -e
+          # A throwaway keychain for this run only; it goes away with the runner.
+          KEYCHAIN="$RUNNER_TEMP/hey-signing.keychain-db"
+          KEYCHAIN_PASSWORD="$(uuidgen)"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+
+          echo "$CERT_B64" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security import "$RUNNER_TEMP/cert.p12" -P "$CERT_PASSWORD" \
+            -A -t cert -f pkcs12 -k "$KEYCHAIN"
+          security set-key-partition-list -S apple-tool:,apple: -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN" >/dev/null
+          security list-keychain -d user -s "$KEYCHAIN" login.keychain-db
+
+          mkdir -p "$HOME/Library/MobileDevice/Provisioning Profiles"
+          echo "$PROFILE_B64" | base64 --decode > "$RUNNER_TEMP/profile.mobileprovision"
+          # Installed under its own UUID, which is what Xcode looks the profile up by.
+          UUID=$(security cms -D -i "$RUNNER_TEMP/profile.mobileprovision" \
+                 | plutil -extract UUID raw -o - -)
+          NAME=$(security cms -D -i "$RUNNER_TEMP/profile.mobileprovision" \
+                 | plutil -extract Name raw -o - -)
+          cp "$RUNNER_TEMP/profile.mobileprovision" \
+             "$HOME/Library/MobileDevice/Provisioning Profiles/$UUID.mobileprovision"
+          echo "PROFILE_NAME=$NAME" >> "$GITHUB_ENV"
+          security find-identity -v -p codesigning "$KEYCHAIN"
+          rm -f "$RUNNER_TEMP/cert.p12"
+
+      - name: Cache Swift packages
+        uses: actions/cache@v4
+        with:
+          path: ios/${{ env.SPM_DIR }}
+          key: spm-${{ runner.os }}-${{ hashFiles('project.yml') }}
+          restore-keys: spm-${{ runner.os }}-
+
+      - name: Archive
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project Hey.xcodeproj -scheme Hey -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' \
+            -archivePath build/Hey.xcarchive \
+            -clonedSourcePackagesDirPath "$SPM_DIR" \
+            DEVELOPMENT_TEAM="${{ secrets.APPLE_TEAM_ID }}" \
+            PROVISIONING_PROFILE_SPECIFIER="$PROFILE_NAME" \
+            CODE_SIGN_STYLE=Manual \
+            archive 2>&1 | tee archive.log | grep -E "error:|ARCHIVE (SUCCEEDED|FAILED)" || true
+          grep -q "ARCHIVE SUCCEEDED" archive.log
+
+      - name: Export the signed .ipa
+        run: |
+          set -e
+          cat > build/ExportOptions.plist <<PLIST
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>method</key><string>app-store-connect</string>
+            <key>teamID</key><string>${{ secrets.APPLE_TEAM_ID }}</string>
+            <key>signingStyle</key><string>manual</string>
+            <key>uploadSymbols</key><true/>
+            <key>provisioningProfiles</key>
+            <dict>
+              <key>co.peacehaven.hey</key><string>$PROFILE_NAME</string>
+            </dict>
+          </dict>
+          </plist>
+          PLIST
+          xcodebuild -exportArchive \
+            -archivePath build/Hey.xcarchive \
+            -exportPath build/ipa \
+            -exportOptionsPlist build/ExportOptions.plist 2>&1 | tee export.log
+          ls -lh build/ipa/*.ipa
+
+      - name: Upload to TestFlight
+        if: ${{ secrets.ASC_KEY_ID != '' }}
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8_BASE64: ${{ secrets.ASC_KEY_P8_BASE64 }}
+        run: |
+          set -e
+          mkdir -p "$HOME/private_keys"
+          echo "$ASC_KEY_P8_BASE64" | base64 --decode > "$HOME/private_keys/AuthKey_${ASC_KEY_ID}.p8"
+          xcrun altool --upload-app -f build/ipa/*.ipa -t ios \
+            --apiKey "$ASC_KEY_ID" --apiIssuer "$ASC_ISSUER_ID"
+          rm -f "$HOME/private_keys/AuthKey_${ASC_KEY_ID}.p8"
+
+      - name: Upload the signed .ipa
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Hey-signed-ipa
+          path: ios/build/ipa/*.ipa
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Keep the logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: logs-testflight
+          path: |
+            ios/archive.log
+            ios/export.log
+          if-no-files-found: ignore
+          retention-days: 14

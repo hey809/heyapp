@@ -1,0 +1,63 @@
+{
+ "note": "LFW proxy, see the module text",
+ "frames_px": 720,
+ "pitch_range_per_person_in_press_photos": {
+  "people": 45,
+  "median": 0.12,
+  "max": 0.172,
+  "threshold_PITCH_NOD": 0.12
+ },
+ "genuine_proxy": {
+  "sessions": 158,
+  "people": 18,
+  "as_deployed": {
+   "passed": 146,
+   "failed": 12
+  },
+  "without_passive_model": {
+   "passed": 155,
+   "failed": 3
+  },
+  "reasons": {
+   "('passed', None, None)": 146,
+   "('failed', \"We couldn't confirm a live face\", 'passive anti-spoof')": 9,
+   "('failed', \"We couldn't confirm a live face\", 'different faces')": 3
+  }
+ },
+ "attack_D_wrong_order": {
+  "n": 158,
+  "outcomes": {
+   "retry": 158
+  },
+  "accepted": 0
+ },
+ "attack_E_two_people": {
+  "n": 158,
+  "outcomes": {
+   "failed": 124,
+   "retry": 34
+  },
+  "accepted": 0,
+  "passive_model": "off (pose + identity only)"
+ },
+ "attack_A_identical_still": {
+  "n": 200,
+  "outcomes": {
+   "failed": 200
+  },
+  "accepted": 0
+ },
+ "attack_B_rephotographed_still": {
+  "n": 200,
+  "outcomes": {
+   "retry": 200
+  },
+  "accepted": 0
+ },
+ "attack_C_tilted_flat_photo": {
+  "n": 100,
+  "accepted_as_deployed": 0,
+  "accepted_pose_check_alone": 0,
+  "note": "4 tilt strategies per photo, success if any passes"
+ }
+}

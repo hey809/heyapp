@@ -1,0 +1,186 @@
+{
+ "version": "7.1 (baseline)",
+ "note": "LAB set: layout fixtures + drawn face scores, not real cards. See the module text.",
+ "face_scores": "FALLBACK percentiles (run eval_documents.py with LFW for the real distribution)",
+ "draws_per_fixture": 8,
+ "today": "2026-12-03",
+ "genuine_layouts": [
+  "dl_eu_numbered",
+  "dl_in_inline_squashed",
+  "dl_in_labels_left",
+  "dl_in_old_style",
+  "dl_in_tn_both_validity",
+  "dl_in_tn_issue_only",
+  "dl_in_tn_straight",
+  "dl_us",
+  "id_empty_expiry_cell",
+  "id_month_first_ambiguous",
+  "id_month_names",
+  "pan_in"
+ ],
+ "sets": {
+  "bad/dob_mismatch": {
+   "n": 24,
+   "verified_pct": 0.0,
+   "review_pct": 0.0,
+   "failed_pct": 100.0,
+   "outcomes": {
+    "failed": 24
+   },
+   "why": {
+    "failed: failed": 24
+   },
+   "by_face_band": {
+    "strong -> failed": 24
+   }
+  },
+  "bad/duplicate_doc": {
+   "n": 24,
+   "verified_pct": 0.0,
+   "review_pct": 0.0,
+   "failed_pct": 100.0,
+   "outcomes": {
+    "failed": 24
+   },
+   "why": {
+    "failed: failed": 24
+   },
+   "by_face_band": {
+    "strong -> failed": 24
+   }
+  },
+  "bad/expired": {
+   "n": 8,
+   "verified_pct": 0.0,
+   "review_pct": 0.0,
+   "failed_pct": 100.0,
+   "outcomes": {
+    "failed": 8
+   },
+   "why": {
+    "failed: This ID has expired": 8
+   },
+   "by_face_band": {
+    "strong -> failed": 8
+   }
+  },
+  "bad/impostor_face": {
+   "n": 96,
+   "verified_pct": 0.0,
+   "review_pct": 0.0,
+   "failed_pct": 100.0,
+   "outcomes": {
+    "failed": 96
+   },
+   "why": {
+    "failed: Face doesn't match your ID": 96
+   },
+   "by_face_band": {
+    "below_review -> failed": 96
+   }
+  },
+  "bad/wrong_name": {
+   "n": 24,
+   "verified_pct": 0.0,
+   "review_pct": 0.0,
+   "failed_pct": 100.0,
+   "outcomes": {
+    "failed": 24
+   },
+   "why": {
+    "failed: Name doesn't match your profile": 24
+   },
+   "by_face_band": {
+    "strong -> failed": 24
+   }
+  },
+  "genuine/aadhaar_ocr": {
+   "n": 16,
+   "verified_pct": 0.0,
+   "review_pct": 100.0,
+   "failed_pct": 0.0,
+   "outcomes": {
+    "review": 16
+   },
+   "why": {
+    "review: 7.1 gate: Aadhaar without a signed QR": 16
+   },
+   "by_face_band": {
+    "strong -> review": 16
+   }
+  },
+  "genuine/contradiction": {
+   "n": 8,
+   "verified_pct": 0.0,
+   "review_pct": 100.0,
+   "failed_pct": 0.0,
+   "outcomes": {
+    "review": 8
+   },
+   "why": {
+    "review: 7.1 gate: dates contradict": 8
+   },
+   "by_face_band": {
+    "strong -> review": 8
+   }
+  },
+  "genuine/dob_unread": {
+   "n": 96,
+   "verified_pct": 8.3,
+   "review_pct": 91.7,
+   "failed_pct": 0.0,
+   "outcomes": {
+    "review": 88,
+    "verified": 8
+   },
+   "why": {
+    "review: 7.1 gate: birth date not readable": 88,
+    "verified: verified": 8
+   },
+   "by_face_band": {
+    "strong -> review": 88,
+    "strong -> verified": 8
+   }
+  },
+  "genuine/no_portrait": {
+   "n": 12,
+   "verified_pct": 0.0,
+   "review_pct": 100.0,
+   "failed_pct": 0.0,
+   "outcomes": {
+    "review": 12
+   },
+   "why": {
+    "review: 7.1 gate: no portrait": 12
+   },
+   "by_face_band": {
+    "no_face -> review": 12
+   }
+  },
+  "genuine/portrait": {
+   "n": 96,
+   "verified_pct": 100.0,
+   "review_pct": 0.0,
+   "failed_pct": 0.0,
+   "outcomes": {
+    "verified": 96
+   },
+   "why": {
+    "verified: verified": 96
+   },
+   "by_face_band": {
+    "strong -> verified": 96
+   }
+  }
+ },
+ "pooled_genuine": {
+  "n": 228,
+  "verified_pct": 45.6,
+  "review_pct": 54.4,
+  "failed_pct": 0.0,
+  "outcomes": {
+   "verified": 104,
+   "review": 124
+  }
+ }
+}

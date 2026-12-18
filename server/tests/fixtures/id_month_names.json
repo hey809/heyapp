@@ -1,0 +1,36 @@
+{
+ "_note": "National ID with dates written with month names, surname and given names in separate fields. Made-up layout fixture: invented person, invented numbers.",
+ "size": [
+  1280,
+  800
+ ],
+ "profile": "Chidi Okafor",
+ "expect": {
+  "name": "chidiemekaokafor",
+  "dob": "1995-02-14",
+  "issue": "2022-01-03",
+  "expiry": "2032-01-02",
+  "state": "valid",
+  "review": false,
+  "number": "A12345678",
+  "not_name": null
+ },
+ "lines": [
+  ["FEDERAL REPUBLIC OF NIGERIA", 300, 30, 980, 72],
+  ["National Identity Card", 420, 80, 860, 112],
+  ["Surname", 430, 150, 540, 174],
+  ["OKAFOR", 430, 178, 590, 210],
+  ["Given names", 430, 236, 590, 260],
+  ["CHIDI EMEKA", 430, 264, 690, 296],
+  ["Date of birth", 430, 322, 590, 346],
+  ["14 FEB 1995", 430, 350, 640, 382],
+  ["Date of issue", 760, 322, 930, 346],
+  ["03JAN2022", 760, 350, 950, 382],
+  ["Date of expiry", 760, 408, 940, 432],
+  ["02 January 2032", 760, 436, 1040, 468],
+  ["Sex", 430, 408, 480, 432],
+  ["M", 430, 436, 456, 468],
+  ["Card No.", 430, 500, 540, 524],
+  ["A12345678", 430, 528, 640, 560]
+ ]
+}

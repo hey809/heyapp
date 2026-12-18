@@ -1,0 +1,137 @@
+import asyncio
+import contextlib
+import logging
+import mimetypes
+from contextlib import asynccontextmanager
+
+from pathlib import Path
+
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from fastapi.middleware.cors import CORSMiddleware
+
+from .config import settings
+from .db import init_db
+from .lifecycle import SWEEP_SECONDS, run_sweeper
+from .fcm import fcm
+from .push import any_configured as push_configured, apns
+from .readiness import enforce_startup_safety, print_startup_banner
+from .verify import store as verify_store
+from .routers import admin, attachments, auth, calls, devices, geo, groups, keys, legal, links, messages, notifications, people, reports, sos, verify, ws
+
+# Windows sometimes maps .js to text/plain in the registry, which stops browsers from running the web app.
+mimetypes.init()
+for _ext, _type in ((".js", "text/javascript"), (".mjs", "text/javascript"), (".css", "text/css"), (".wasm", "application/wasm"),
+                    (".svg", "image/svg+xml"), (".onnx", "application/octet-stream"), (".ttf", "font/ttf"),
+                    (".webmanifest", "application/manifest+json"), (".png", "image/png")):
+    mimetypes.add_type(_type, _ext)
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+
+
+# v8.0: the server will not serve a configuration that gives accounts away (DEMO_OTP=true outside development).
+# At import, not in the lifespan: `uvicorn app.main:app` then prints one clear line and exits, instead of burying
+# the reason in an asyncio task-group traceback. `python -m app.tools.ready` (READY-CHECK.bat) is the full check.
+enforce_startup_safety()
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    # Demo codes are allowed on a developer's machine — but never quietly. Every start, on stderr.
+    print_startup_banner()
+    await init_db()
+    # v5.1: one background sweeper (scheduled delivery, disappearing messages, emergency wipe) every 30 s
+    sweeper = asyncio.create_task(run_sweeper(SWEEP_SECONDS), name="hey-sweeper")
+    try:
+        yield
+    finally:
+        sweeper.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await sweeper
+        await apns.drain()
+        await apns.close()
+        await fcm.close()  # v8.0: the Android (FCM) client
+
+
+# v5: end-to-end encrypted (PROTOCOL.md). The server stores envelopes it cannot open.
+# v5.1: disappearing messages, pins, scheduled messages, emergency wipe, link resolver (FEATURES-5.1.md).
+# v5.2: App Store launch — APNs push, account deletion, reports + suspension, review accounts, /legal pages.
+# v6.0.2: ID text read against the profile name line by line; relatives' lines excluded; expiry only from labelled dates.
+# v6.1: privacy visibility settings (profile photo, last seen, about), avatar cache-busting.
+# v6.0.1: server-led face guidance (POST /api/verify/face/pose), comfortable pose thresholds.
+# v6.0: real face + ID verification on this server (VERIFICATION.md); client-set badges are gone.
+# v7.0: Twilio Verify (replaces MSG91), phone validation, country detection, ID expiry fixes.
+# v7.1: date of birth on the profile, one ID = one account, the same face on two accounts goes to the operator.
+# v7.2: the ID decision is one score over independent signals (app/verify/decide.py) and the operator reviews what is
+# left over on a website instead of a command line (/admin, app/routers/admin.py).
+# v7.3: only IDs that carry a date of birth (an unreadable one is a retry, PAN is gone), the date of birth is part of
+# a complete profile, identity recovery for the same person on a new number (POST /api/verify/recover), a view-once
+# photo closed by a camera or a screenshot tells the sender, and /auth/start takes a login / signup intent.
+# v8.0: store readiness (VERIFY-CONTRACT.md §8.0) — the Terms/Privacy checkbox is recorded (`terms_version` on
+# /auth/verify, `terms_current` in /api/me, GET /api/legal/version), /legal/delete-account is the web page Google
+# Play requires, and /legal/privacy + /legal/terms describe the product as actually built.
+app = FastAPI(title="Hey API", version="8.0.0", lifespan=lifespan)
+app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origins, allow_credentials=False, allow_methods=["*"], allow_headers=["*"])
+
+app.include_router(auth.router)
+app.include_router(geo.router)
+app.include_router(people.router)
+app.include_router(calls.router)
+app.include_router(devices.router)
+app.include_router(keys.router)
+app.include_router(groups.router)
+app.include_router(messages.router)
+app.include_router(attachments.router)
+app.include_router(sos.router)
+app.include_router(links.router)
+app.include_router(ws.router)
+app.include_router(notifications.router)
+app.include_router(reports.router)
+app.include_router(verify.router)
+app.include_router(legal.router)  # before the web app's catch-all below
+app.include_router(legal.api_router)  # 8.0 A: GET /api/legal/version (public)
+app.include_router(admin.router)  # v7.2 operator review site; 404 unless ADMIN_PASSWORD is set
+
+
+@app.get("/api/health")
+async def health():
+    from .sms import last_failure, sms_provider  # noqa: PLC0415
+
+    out = {"ok": True, "app": "hey", "version": app.version, "e2ee": True, "sms": sms_provider(),
+           "push": push_configured(), "verify": verify_store.configured()}
+    # A failed SMS used to fall back to demo codes silently. Show the reason, without the raw Twilio text.
+    failed = last_failure()
+    if failed:
+        out["sms_error"] = {k: failed[k] for k in ("cause", "what", "fix")}
+    return out
+
+
+# ---- the web app (Hey for web) -------------------------------------------------------------
+# Built files live in <server>/web. Everything that isn't /api, /docs or /openapi.json gets the
+# single-page app, so refreshing any web route works.
+WEB_DIR = Path(__file__).resolve().parents[1] / "web"
+
+if (WEB_DIR / "assets").is_dir():
+    app.mount("/assets", StaticFiles(directory=WEB_DIR / "assets"), name="web-assets")
+
+
+# Installable app (PWA): the service worker and the manifest must never be served stale, or a phone keeps an old
+# build forever. The worker controls the whole site ("/"); it caches only the public app shell, never /api.
+_PWA_HEADERS = {
+    "sw.js": {"Cache-Control": "no-cache", "Service-Worker-Allowed": "/"},
+    "manifest.webmanifest": {"Cache-Control": "no-cache"},
+}
+
+
+@app.get("/{path:path}", include_in_schema=False)
+async def web_app(path: str):
+    if path.startswith(("api/", "docs", "openapi.json", "redoc", "legal/")):
+        raise HTTPException(404, "Not found.")
+    candidate = (WEB_DIR / path).resolve()
+    if path and candidate.is_file() and WEB_DIR.resolve() in candidate.parents:
+        return FileResponse(candidate, headers=_PWA_HEADERS.get(path, {}))
+    index = WEB_DIR / "index.html"
+    if index.is_file():
+        return FileResponse(index, headers={"Cache-Control": "no-cache"})
+    raise HTTPException(404, "The web app isn't installed on this server.")

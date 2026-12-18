@@ -1,0 +1,176 @@
+import SwiftUI
+
+/**
+ * Root: onboarding → set PIN → the tabs; the lock screen above everything when locked; a privacy cover in the app
+ * switcher and while the screen is recorded (iOS has no FLAG_SECURE: screenshots can't be blocked, the snapshot and
+ * recordings can be covered). scenePhase drives AppModel.onForeground / onBackground (lock timing, live connection).
+ */
+struct RootView: View {
+    @EnvironmentObject private var model: AppModel
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var captured = UIScreen.main.isCaptured
+    @State private var pendingLink: String?
+
+    var body: some View {
+        ZStack {
+            content
+            if model.stage == .app && !model.needsPinSetup {
+                CallOverlay().zIndex(5) // nothing when idle; full-screen call or the minimised pill
+            }
+            // 8.0 A: the Terms changed since this account accepted them — one screen, the same checkbox, before
+            // anything else. Above the call overlay (a call can still be ended from the system call screen) and
+            // below the lock screen, which must always come first.
+            if model.termsOutdated && model.stage == .app && !model.needsPinSetup {
+                TermsUpdatedView().transition(.opacity).zIndex(8)
+            }
+            if model.suspended {
+                SuspendedNotice { model.suspended = false }.transition(.opacity).zIndex(15)
+            }
+            if model.locked {
+                LockView().transition(.opacity).zIndex(10)
+            }
+            if scenePhase != .active {
+                PrivacyCover(message: nil).zIndex(20)
+            } else if captured && model.blockScreenshots && model.stage == .app && !model.locked {
+                PrivacyCover(message: "Hey is hidden while the screen is recorded or mirrored.").zIndex(20)
+            }
+        }
+        .animation(HeyMotion.small, value: model.locked)
+        .onAppear { model.onForeground() }
+        .onChange(of: scenePhase) { phase in
+            switch phase {
+            case .active: model.onForeground()
+            case .background: model.onBackground()
+            default: break
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIScreen.capturedDidChangeNotification)) { _ in
+            captured = UIScreen.main.isCaptured
+        }
+        .onOpenURL(perform: handle)
+        .confirmDialog(isPresented: Binding(get: { pendingLink != nil }, set: { if !$0 { pendingLink = nil } }),
+                       title: "Link this device?",
+                       message: "It will be able to read and send your messages from now on. You can remove it in Linked devices.",
+                       confirmLabel: "Link", danger: false) {
+            if let code = pendingLink { model.approveLink(code: code) }
+            pendingLink = nil
+        }
+    }
+
+    @ViewBuilder private var content: some View {
+        if model.stage != .app {
+            OnboardingView()
+        } else if model.needsPinSetup {
+            SetPinView()
+        } else {
+            MainView()
+        }
+    }
+
+    /// `hey://invite/…` → connection request; `hey://link/…` → confirm, then link; `hey://verify/<id>/<pk>` → seal the line.
+    private func handle(_ url: URL) {
+        guard model.stage == .app, !model.needsPinSetup else { return }
+        let text = url.absoluteString
+        if text.hasPrefix("hey://invite/") {
+            model.joinWithAlias(text)
+        } else if text.hasPrefix("hey://link/") {
+            pendingLink = text
+        } else if let v = HeyCrypto.parseHeyUrl(text), v.type == "verify", let userId = v.userId {
+            model.verifyScanned(userId: userId, text: text)
+        }
+    }
+}
+
+/// Ink cover with the logo: the app-switcher snapshot and screen recordings show this instead of chats.
+struct PrivacyCover: View {
+    let message: String?
+
+    var body: some View {
+        ZStack {
+            HeyColors.ink.ignoresSafeArea()
+            VStack(spacing: 16) {
+                HeyLogo(size: 64, light: true)
+                if let message {
+                    Text(message)
+                        .font(HeyFont.body(15))
+                        .foregroundColor(HeyColors.onDarkMuted)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 40)
+                }
+            }
+        }
+        .accessibilityElement()
+        .accessibilityLabel(message ?? "Hey")
+    }
+}
+
+/// The signed-in app: four tabs on an Ink tab bar, pushed screens over them, toasts and SOS banners on top.
+struct MainView: View {
+    @EnvironmentObject private var model: AppModel
+
+    var body: some View {
+        NavigationStack(path: $model.path) {
+            TabView(selection: $model.tab) {
+                ChatsTab()
+                    .tabItem { Label("Chats", systemImage: "bubble.left.and.bubble.right") }
+                    .tag(AppTab.chats)
+                    .badge(model.unreadTotal)
+                GroupsTab()
+                    .tabItem { Label("Groups", systemImage: "person.3") }
+                    .tag(AppTab.groups)
+                    .badge(model.groupUnreadTotal)
+                PeopleTab()
+                    .tabItem { Label("People", systemImage: "person.crop.circle.badge.plus") }
+                    .tag(AppTab.people)
+                    .badge(model.requests.incoming.count)
+                CallsTab()
+                    .tabItem { Label("Calls", systemImage: "phone") }
+                    .tag(AppTab.calls)
+                    .badge(model.missedCalls)
+            }
+            .toolbar(.hidden, for: .navigationBar)
+            .navigationDestination(for: Route.self) { route in
+                RouteView(route: route)
+                    .toolbar(.hidden, for: .navigationBar)
+            }
+        }
+        .toastHost(model.toast)
+        .overlay(alignment: .top) { SosBanners() }
+    }
+}
+
+/// "Your emergency wipe runs in 23 h — I'm here" (blocking until answered) and "Your emergency wipe ran on …".
+struct SosBanners: View {
+    @EnvironmentObject private var model: AppModel
+
+    var body: some View {
+        VStack(spacing: 8) {
+            if let warning = model.sosWarning {
+                banner(text: warningText(warning.wipeAt), button: "I'm here", danger: true) { model.sosCheckin() }
+            }
+            if let ran = model.sosNotice {
+                banner(text: model.sosNoticeText(ran), button: "OK", danger: false) { model.dismissSosNotice() }
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.top, 72)
+    }
+
+    private func warningText(_ at: Date?) -> String {
+        guard let at else { return "Your emergency wipe runs soon." }
+        let hours = max(0, Int(at.timeIntervalSinceNow / 3600))
+        return hours >= 1 ? "Your emergency wipe runs in \(hours) h." : "Your emergency wipe runs in less than an hour."
+    }
+
+    private func banner(text: String, button: String, danger: Bool, action: @escaping () -> Void) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: danger ? "exclamationmark.triangle.fill" : "info.circle.fill")
+                .foregroundColor(danger ? HeyColors.danger : HeyColors.cobalt)
+            Text(text).font(HeyFont.body(14, .medium)).foregroundColor(HeyColors.ink).frame(maxWidth: .infinity, alignment: .leading)
+            HeyButton(button, variant: danger ? .primary : .outline, small: true, action: action)
+        }
+        .padding(12)
+        .background(RoundedRectangle(cornerRadius: 14).fill(danger ? HeyColors.dangerBg : HeyColors.surface))
+        .shadow(color: .black.opacity(0.12), radius: 10, y: 4)
+    }
+}

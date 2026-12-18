@@ -1,0 +1,66 @@
+[versions]
+# Same versions as the Sprout project, so Gradle reuses what's already downloaded.
+agp = "8.9.1"   # 8.9+ is the minimum for compileSdk 36 (Android 16). Needs Gradle 8.11+; the wrapper is 8.14.3.
+kotlin = "2.0.21"
+coreKtx = "1.15.0"
+lifecycle = "2.8.7"
+activityCompose = "1.9.3"
+composeBom = "2024.12.01"
+camerax = "1.4.1"
+serialization = "1.7.3"
+okhttp = "4.12.0"
+biometric = "1.1.0"
+fragment = "1.8.5"
+zxing = "3.5.3"
+webrtc = "1.3.10"      # 8.0: 16 KB page alignment
+onnxruntime = "1.22.0"  # 8.0: 16 KB page alignment (verify in Play Console — see PLAYSTORE.md)
+exifinterface = "1.3.7"
+lazysodium-android = "5.2.0"  # 8.0: libsodium 1.0.20, 16 KB-aligned. Java 21 bytecode — see below
+lazysodium-java = "5.1.4"
+jna = "5.19.1"         # 8.0: 16 KB page alignment (JNA fixed it in 5.17.0)
+security-crypto = "1.1.0-alpha06"
+junit = "4.13.2"
+androidx-test-runner = "1.6.2"
+androidx-test-ext-junit = "1.2.1"
+
+[libraries]
+androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
+androidx-lifecycle-runtime-ktx = { group = "androidx.lifecycle", name = "lifecycle-runtime-ktx", version.ref = "lifecycle" }
+androidx-lifecycle-runtime-compose = { group = "androidx.lifecycle", name = "lifecycle-runtime-compose", version.ref = "lifecycle" }
+androidx-lifecycle-viewmodel-compose = { group = "androidx.lifecycle", name = "lifecycle-viewmodel-compose", version.ref = "lifecycle" }
+androidx-activity-compose = { group = "androidx.activity", name = "activity-compose", version.ref = "activityCompose" }
+androidx-compose-bom = { group = "androidx.compose", name = "compose-bom", version.ref = "composeBom" }
+androidx-compose-ui = { group = "androidx.compose.ui", name = "ui" }
+androidx-compose-ui-graphics = { group = "androidx.compose.ui", name = "ui-graphics" }
+androidx-compose-ui-tooling = { group = "androidx.compose.ui", name = "ui-tooling" }
+androidx-compose-ui-tooling-preview = { group = "androidx.compose.ui", name = "ui-tooling-preview" }
+androidx-compose-material3 = { group = "androidx.compose.material3", name = "material3" }
+androidx-compose-material-icons = { group = "androidx.compose.material", name = "material-icons-extended" }
+androidx-camera-core = { group = "androidx.camera", name = "camera-core", version.ref = "camerax" }
+androidx-camera-camera2 = { group = "androidx.camera", name = "camera-camera2", version.ref = "camerax" }
+androidx-camera-lifecycle = { group = "androidx.camera", name = "camera-lifecycle", version.ref = "camerax" }
+androidx-camera-view = { group = "androidx.camera", name = "camera-view", version.ref = "camerax" }
+kotlinx-serialization-json = { group = "org.jetbrains.kotlinx", name = "kotlinx-serialization-json", version.ref = "serialization" }
+okhttp = { group = "com.squareup.okhttp3", name = "okhttp", version.ref = "okhttp" }
+androidx-biometric = { group = "androidx.biometric", name = "biometric", version.ref = "biometric" }
+androidx-fragment = { group = "androidx.fragment", name = "fragment-ktx", version.ref = "fragment" }
+androidx-exifinterface = { group = "androidx.exifinterface", name = "exifinterface", version.ref = "exifinterface" }
+zxing-core = { group = "com.google.zxing", name = "core", version.ref = "zxing" }
+stream-webrtc = { group = "io.getstream", name = "stream-webrtc-android", version.ref = "webrtc" }
+onnxruntime-android = { group = "com.microsoft.onnxruntime", name = "onnxruntime-android", version.ref = "onnxruntime" }
+# End-to-end encryption (PROTOCOL.md): libsodium through lazysodium. The app uses the Android build (aar + JNA aar);
+# the JVM unit test (HeyProtocolTest) uses the desktop build, which ships libsodium for Windows / macOS / Linux.
+lazysodium-android = { group = "com.goterl", name = "lazysodium-android", version.ref = "lazysodium-android" }
+lazysodium-java = { group = "com.goterl", name = "lazysodium-java", version.ref = "lazysodium-java" }
+jna = { group = "net.java.dev.jna", name = "jna", version.ref = "jna" }
+androidx-security-crypto = { group = "androidx.security", name = "security-crypto", version.ref = "security-crypto" }
+junit = { group = "junit", name = "junit", version.ref = "junit" }
+# Instrumented tests (app/src/androidTest): HeyProtocolAndroidTest checks the shipped libsodium.so.
+androidx-test-runner = { group = "androidx.test", name = "runner", version.ref = "androidx-test-runner" }
+androidx-test-ext-junit = { group = "androidx.test.ext", name = "junit", version.ref = "androidx-test-ext-junit" }
+
+[plugins]
+android-application = { id = "com.android.application", version.ref = "agp" }
+kotlin-android = { id = "org.jetbrains.kotlin.android", version.ref = "kotlin" }
+kotlin-compose = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }
+kotlin-serialization = { id = "org.jetbrains.kotlin.plugin.serialization", version.ref = "kotlin" }

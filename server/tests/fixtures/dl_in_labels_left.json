@@ -1,0 +1,40 @@
+{
+ "_note": "Indian smart-card licence, labels on the left and values on the right in separate boxes. Made-up layout fixture: invented person, invented numbers.",
+ "size": [
+  1280,
+  800
+ ],
+ "profile": "Meera Rajan",
+ "expect": {
+  "name": "meerarajan",
+  "dob": "1988-11-02",
+  "issue": "2019-02-14",
+  "expiry": "2030-01-01",
+  "state": "valid",
+  "review": false,
+  "number": "KA0520190004321",
+  "not_name": "varma"
+ },
+ "lines": [
+  ["DRIVING LICENCE", 420, 40, 860, 84],
+  ["KARNATAKA STATE", 470, 92, 800, 124],
+  ["DL No", 380, 170, 470, 198],
+  [": KA0520190004321", 560, 170, 900, 198],
+  ["Name", 380, 220, 460, 248],
+  [":", 560, 220, 572, 248],
+  ["MEERA RAJAN", 590, 220, 800, 248],
+  ["S/W/D of", 380, 270, 500, 298],
+  [": RAJAN VARMA", 560, 270, 790, 298],
+  ["DOB", 380, 320, 440, 348],
+  [": 02-11-1988", 560, 320, 760, 348],
+  ["BG", 880, 320, 920, 348],
+  [": B+", 940, 320, 1000, 348],
+  ["Date of Issue", 380, 370, 540, 398],
+  [": 14-02-2019", 560, 370, 760, 398],
+  ["Valid Till", 380, 420, 500, 448],
+  [": 01-01-2030", 560, 420, 760, 448],
+  ["Address", 380, 470, 480, 498],
+  [": 12 SAMPLE LAYOUT TESTNAGAR", 560, 470, 980, 498],
+  ["Sign. of Holder", 980, 700, 1180, 728]
+ ]
+}

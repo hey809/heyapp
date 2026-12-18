@@ -1,0 +1,817 @@
+import SwiftUI
+
+// MARK: - settings
+
+/// Settings: me, account, privacy, security, server, about, delete account, sign out.
+struct SettingsView: View {
+    @EnvironmentObject var model: AppModel
+    @State private var confirm: ConfirmSpec? = nil
+    @State private var editingServer = false
+    @State private var newServer = ""
+    @State private var about = false
+    @State private var deleting = false
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ScreenTopBar("Settings", onBack: { model.back() })
+            ScrollView {
+                VStack(spacing: 0) {
+                    if let me = model.me {
+                        let sub = me.headline.isEmpty ? (me.username.map { "@\($0)" } ?? "") : me.headline
+                        ListRow {
+                            AvatarImage(id: me.id, name: me.name, hasPhoto: me.hasAvatar, size: 56)
+                        } content: {
+                            RowTitle(me.name.isEmpty ? "You" : me.name, verified: me.verified)
+                            if !sub.isEmpty { RowSubtitle(sub) }
+                        } trailing: {
+                            Image(systemName: "chevron.forward").font(.system(size: 13, weight: .semibold)).foregroundColor(HeyColors.slateLight)
+                        }
+                        .onTap { model.open(.me) }
+                    }
+                    SectionHeader("Account")
+                    SettingsRow(icon: "checkmark.seal", title: "Verification", subtitle: verificationSummary) { model.open(.verification) }
+                    SettingsRow(icon: "qrcode", title: "Invite code & QR") { model.open(.myCode) }
+                    SettingsRow(icon: "laptopcomputer.and.iphone", title: "Linked devices") { model.open(.linkedDevices) }
+                    SectionHeader("Privacy")
+                    SettingsRow(icon: "lock.shield", title: "Privacy & encryption",
+                                subtitle: "Private account, notifications, emergency wipe, blocked people") { model.open(.privacy) }
+                    SettingsRow(icon: "clock", title: "Scheduled messages") { model.open(.scheduled) }
+                    SectionHeader("Security")
+                    SettingsRow(icon: "lock", title: "App lock", subtitle: lockSummary) { model.open(.lockSettings) }
+                    SectionHeader("Server")
+                    SettingsRow(icon: "server.rack", title: model.serverAddress,
+                                subtitle: model.isLive ? "Connected" : "Not connected · retrying…",
+                                action: { newServer = model.serverAddress; editingServer = true }) {
+                        Circle().fill(model.isLive ? HeyColors.online : HeyColors.lineStrong).frame(width: 8, height: 8)
+                            .accessibilityHidden(true)
+                    }
+                    .accessibilityHint("Change the server address")
+                    SectionHeader("About")
+                    SettingsRow(icon: "info.circle", title: "About Hey", subtitle: "Version \(appVersionText)") { about = true }
+                    // 8.0: the pages the store listing links to, one tap from Settings — not two sheets deep.
+                    LegalLinkRow(icon: "hand.raised", title: "Privacy policy", page: .privacy, server: model.serverAddress)
+                    LegalLinkRow(icon: "doc.text", title: "Terms", page: .terms, server: model.serverAddress)
+                    LegalLinkRow(icon: "questionmark.circle", title: "Support", page: .support, server: model.serverAddress)
+                    HeyDivider().padding(.top, 16)
+                    SettingsRow(icon: "rectangle.portrait.and.arrow.right", title: "Sign out", danger: true) {
+                        confirm = ConfirmSpec(title: "Sign out?",
+                                              message: "You'll need a code sent to your phone to sign back in on this device.",
+                                              confirmLabel: "Sign out") {
+                                                  Task { await model.unregisterPush(); model.signOut() }
+                                              }
+                    }
+                    SettingsRow(icon: "person.crop.circle.badge.xmark", title: "Delete account", danger: true) { deleting = true }
+                    Text("Hey \(appVersionText)")
+                        .font(HeyFont.body(HeyType.caption))
+                        .foregroundColor(HeyColors.slate)
+                        .padding(.top, 20)
+                }
+                .padding(.bottom, 40)
+            }
+        }
+        .background(HeyColors.surface)
+        .confirmAlert($confirm)
+        .alert("Server address", isPresented: $editingServer) {
+            TextField("https://….trycloudflare.com", text: $newServer)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .keyboardType(.URL)
+            Button("Save") { model.changeServer(newServer) }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Your session stays. Use the address shown on the laptop.")
+        }
+        .heySheet(isPresented: $about) { AboutSheet().environmentObject(model) }
+        .sheet(isPresented: $deleting) {
+            DeleteAccountSheet()
+                .environmentObject(model)
+                .presentationDetents([.large])
+                .presentationDragIndicator(.visible)
+        }
+    }
+
+    private var verificationSummary: String {
+        guard let me = model.me else { return "Face and ID check" }
+        if me.faceVerified && me.idVerified { return "Face and ID verified" }
+        if model.verifyStatus?.idInReview == true { return "ID under review" }
+        if me.faceVerified { return "Face verified · ID not yet" }
+        return "Not verified · optional"
+    }
+
+    private var lockSummary: String {
+        let s = model.appLock.lockAfterSeconds
+        let after = lockOptions.first { $0.0 == s }?.1 ?? "After \(s / 60) minutes"
+        return model.appLock.biometrics && AppLock.biometricsAvailable ? "\(after) · \(AppLock.biometryName)" : after
+    }
+}
+
+/// App lock timing choices: seconds → label.
+let lockOptions: [(Int, String)] = [(0, "Immediately"), (60, "After 1 minute"), (300, "After 5 minutes"), (1800, "After 30 minutes")]
+
+// MARK: - about
+
+/// Version, legal links (from the server), how the encryption works.
+struct AboutSheet: View {
+    @EnvironmentObject var model: AppModel
+    @State private var encryption = false
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 0) {
+                HeyLogo(size: 56).padding(.top, 8)
+                Text("Hey \(appVersionText)").font(HeyFont.body(HeyType.headline, .semibold)).foregroundColor(HeyColors.ink).padding(.top, 10)
+                Text("End-to-end encrypted messaging").font(HeyFont.body(HeyType.secondary)).foregroundColor(HeyColors.slate)
+                    .padding(.bottom, 12)
+                LegalLinkRow(icon: "hand.raised", title: "Privacy policy", page: .privacy, server: model.serverAddress)
+                LegalLinkRow(icon: "doc.text", title: "Terms", page: .terms, server: model.serverAddress)
+                LegalLinkRow(icon: "questionmark.circle", title: "Support", page: .support, server: model.serverAddress)
+                SettingsRow(icon: "lock.shield", title: "How Hey protects your messages") { encryption = true }
+                SettingsRow(icon: "doc.plaintext", title: "Protocol", subtitle: "PROTOCOL.md, in the Hey server folder", action: nil)
+            }
+        }
+        .sheet(isPresented: $encryption) {
+            EncryptionInfoSheet().presentationDetents([.large]).presentationDragIndicator(.visible)
+        }
+    }
+
+}
+
+/// Plain sentences: what is encrypted, what the server keeps, sealed lines, no backups, limits (PROTOCOL §6).
+struct EncryptionInfoSheet: View {
+    private let blocks: [(String, String)] = [
+        ("Encrypted on this phone", "Messages, photos, videos, files and voice notes are locked on your phone before they leave it. Only the phones and linked browsers of the people in the chat can open them."),
+        ("What the server keeps", "Who sent something to whom, when, how big it is and which device sent it. Profiles stay visible so people can find you. The server can't read what you send."),
+        ("Sealed lines", "Every chat has a pair alias that both phones work out on their own. Compare codes in person and the line is sealed. A seal is kept on this phone only."),
+        ("If a line is re-issued", "When someone reinstalls Hey or changes phones, their key changes. You'll see that their line was re-issued, and the seal comes off until you compare codes again."),
+        ("No backups", "Your keys never leave this phone. If you delete Hey or lose the phone, old messages can't be opened again."),
+        ("Limits", "Each message uses a fresh key, and the keys that receive messages change every week. Someone who stole this phone's current keys could open up to the last two weeks of messages sent to it."),
+        ("Location lock and links", "A chat locked to a place is hidden on this phone elsewhere; the place never leaves the phone. Links are checked on this phone; only “Reveal real destination” asks your own server."),
+        ("The details", "The full method is written down in PROTOCOL.md, in the Hey server folder."),
+    ]
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                SheetHeading("How Hey protects your messages")
+                ForEach(blocks.indices, id: \.self) { i in
+                    let b = blocks[i]
+                    SectionHeader(b.0)
+                    Text(b.1)
+                        .font(HeyFont.body(15))
+                        .foregroundColor(HeyColors.ink)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, HeySpace.gutter)
+                }
+            }
+            .padding(.top, 16)
+            .padding(.bottom, 32)
+        }
+        .background(HeyColors.surface)
+    }
+}
+
+// MARK: - delete account (App Store 5.1.1(v))
+
+/// What is deleted, type DELETE + the app PIN, then `model.deleteAccount()`.
+struct DeleteAccountSheet: View {
+    @EnvironmentObject var model: AppModel
+    @Environment(\.dismiss) var dismiss
+    @State private var word = ""
+    @State private var pin = ""
+    @State private var error: String? = nil
+    @State private var busy = false
+
+    private var ready: Bool { word.trimmingCharacters(in: .whitespaces) == "DELETE" && pin.count >= 4 && !busy }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    SheetHeading("Delete account").padding(.horizontal, -HeySpace.gutter)
+                    IconBtn("xmark", label: "Close", tint: HeyColors.slate) { dismiss() }
+                }
+                Text("This can't be undone.").font(HeyFont.body(HeyType.body, .semibold)).foregroundColor(HeyColors.danger)
+                bullet("Your profile, username, invite code and connections")
+                bullet("Your messages and files on the server, and your group memberships")
+                bullet("Every linked device is signed out")
+                bullet("Hey's keys and chats on this phone")
+                Text("People you messaged keep what is already on their phones.")
+                    .font(HeyFont.body(HeyType.secondary)).foregroundColor(HeyColors.slate)
+                    .fixedSize(horizontal: false, vertical: true)
+                GroundField(placeholder: "Type DELETE", text: $word, mono: true, capitalization: .characters,
+                            keyboard: .asciiCapable, limit: 10)
+                    .padding(.top, 8)
+                SecureField("", text: $pin, prompt: Text("App lock PIN").foregroundColor(HeyColors.slateLight))
+                    .keyboardType(.numberPad)
+                    .textContentType(.oneTimeCode)
+                    .font(HeyFont.mono(16))
+                    .padding(.horizontal, 16)
+                    .frame(minHeight: 52)
+                    .background(RoundedRectangle(cornerRadius: 14).fill(HeyColors.ground))
+                    .accessibilityLabel("App lock PIN")
+                    .onChange(of: pin) { v in
+                        let digits = String(v.filter(\.isNumber).prefix(6))
+                        if digits != v { pin = digits }
+                    }
+                FieldError(text: error)
+                HeyButton(busy ? "Deleting…" : "Delete account", variant: .danger, enabled: ready, fullWidth: true, action: delete)
+                    .padding(.top, 4)
+            }
+            .padding(.horizontal, HeySpace.gutter)
+            .padding(.vertical, 16)
+        }
+        .background(HeyColors.surface)
+        .interactiveDismissDisabled(busy)
+    }
+
+    private func bullet(_ text: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text("•").foregroundColor(HeyColors.danger)
+            Text(text).font(HeyFont.body(15)).foregroundColor(HeyColors.ink).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func delete() {
+        guard ready else { return }
+        guard model.appLock.checkPin(pin) else {
+            Haptics.error()
+            error = "That isn't your PIN."
+            pin = ""
+            return
+        }
+        busy = true
+        error = nil
+        Task {
+            do {
+                try await model.deleteAccount()
+                // signed out: the whole app returns to sign-in, this sheet goes with it
+            } catch let e as ApiError {
+                busy = false
+                error = e.message
+            } catch {
+                busy = false
+                self.error = "Couldn't delete the account. Try again."
+            }
+        }
+    }
+}
+
+// MARK: - privacy & encryption
+
+/// Private account, read receipts, notification previews, voice mask, emergency wipe, flip to hide, recordings,
+/// room check, scheduled messages, blocked people, how the encryption works.
+struct PrivacyView: View {
+    @EnvironmentObject var model: AppModel
+    @State private var notifySheet = false
+    @State private var maskSheet = false
+    @State private var encryption = false
+
+    var body: some View {
+        let me = model.me
+        VStack(spacing: 0) {
+            ScreenTopBar("Privacy & encryption", onBack: { model.back() })
+            ScrollView {
+                VStack(spacing: 0) {
+                    SectionHeader("Who sees you")
+                    SwitchRow(icon: "eye.slash", title: "Private account", subtitle: "Hide me from People search",
+                              isOn: Binding(get: { !(me?.discoverable ?? true) }, set: { model.setDiscoverable(!$0) }))
+                    SwitchRow(icon: "checkmark.circle", title: "Read receipts", subtitle: "Let people see when you've read their messages",
+                              isOn: Binding(get: { me?.readReceipts ?? true }, set: { model.setReadReceipts($0) }))
+                    SectionHeader("Privacy")
+                    VisibilityPicker(icon: "person.crop.circle", title: "Profile photo to",
+                                     value: me?.profilePhotoVisibility ?? "everyone") { model.setVisibility(.profilePhoto, $0) }
+                    VisibilityPicker(icon: "clock", title: "Last seen & online to",
+                                     value: me?.lastSeenVisibility ?? "everyone") { model.setVisibility(.lastSeen, $0) }
+                    VisibilityPicker(icon: "text.alignleft", title: "About to",
+                                     value: me?.aboutVisibility ?? "everyone") { model.setVisibility(.about, $0) }
+                    SettingsRow(icon: "bell.badge", title: "Notification previews",
+                                subtitle: model.notifyMode == .sender ? "Sender only" : "Hidden") { notifySheet = true }
+                    SettingsRow(icon: "theatermasks", title: "Voice mask", subtitle: model.voiceStyle.label) { maskSheet = true }
+                    SectionHeader("Protection")
+                    SettingsRow(icon: "trash.slash", title: "Emergency wipe", subtitle: sosSummary) { model.open(.sos) }
+                    SettingsRow(icon: "iphone.and.arrow.forward", title: "Flip to hide",
+                                subtitle: model.flipEnabled ? "On · \(model.decoyURL ?? "just lock")" : "Off") { model.open(.flipHide) }
+                    SwitchRow(icon: "rectangle.dashed.badge.record", title: "Hide in screen recordings",
+                              subtitle: "Hey goes blank while the screen is recorded or mirrored",
+                              isOn: Binding(get: { model.blockScreenshots }, set: { model.setBlockScreenshots($0) }))
+                    // 7.3 A: there is no switch here any more. The room check protects the person who SENT the
+                    // photo, so the person looking at it cannot turn it off; this row only explains it.
+                    SettingsRow(icon: "camera.metering.center.weighted", title: "Room check for view-once",
+                                subtitle: "Always on: good light, your face in view, no other camera on the screen",
+                                action: nil)
+                    SectionHeader("Messages and people")
+                    SettingsRow(icon: "clock", title: "Scheduled messages") { model.open(.scheduled) }
+                    SettingsRow(icon: "hand.raised", title: "Blocked people",
+                                subtitle: model.blocked.isEmpty ? "Nobody" : peopleText(model.blocked.count)) { model.open(.blocked) }
+                    SectionHeader("Encryption")
+                    SettingsRow(icon: "lock.shield", title: "How Hey protects your messages") { encryption = true }
+                }
+                .padding(.bottom, 40)
+            }
+        }
+        .background(HeyColors.surface)
+        .onAppear {
+            model.refreshBlocked()
+            model.refreshSos()
+        }
+        .heySheet(isPresented: $notifySheet) { NotifyModeSheet().environmentObject(model) }
+        .heySheet(isPresented: $maskSheet) { VoiceMaskSheet().environmentObject(model) }
+        .sheet(isPresented: $encryption) {
+            EncryptionInfoSheet().presentationDetents([.large]).presentationDragIndicator(.visible)
+        }
+    }
+
+    private var sosSummary: String {
+        guard let sos = model.sos else { return "Delete your chats everywhere if you stop using Hey" }
+        if sos.afterSeconds <= 0 { return "Off" }
+        return "On · after \(sosLabel(sos.afterSeconds)) without sending a message"
+    }
+}
+
+/// "3 days" for 259 200.
+func sosLabel(_ seconds: Int) -> String {
+    sosOptions.first { $0.seconds == seconds }?.label ?? "\(seconds / 86_400) days"
+}
+
+// MARK: - emergency wipe (5.1 §5)
+
+/// Period picker (confirm the consequence before turning it on), I'm here, what a wipe deletes, wipe now.
+struct SosView: View {
+    @EnvironmentObject var model: AppModel
+    @State private var confirm: ConfirmSpec? = nil
+    @State private var wipeNow = false
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ScreenTopBar("Emergency wipe", onBack: { model.back() })
+            if let sos = model.sos {
+                content(sos)
+            } else {
+                LoadingState(text: "Checking with your Hey server…")
+            }
+        }
+        .background(HeyColors.surface)
+        .confirmAlert($confirm)
+        .sheet(isPresented: $wipeNow) {
+            WipeNowSheet().environmentObject(model).presentationDetents([.medium, .large]).presentationDragIndicator(.visible)
+        }
+    }
+
+    private func content(_ sos: Sos) -> some View {
+        let on = sos.afterSeconds > 0
+        return ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(on ? "On · after \(sosLabel(sos.afterSeconds)) without sending a message" : "Off")
+                        .font(HeyFont.body(HeyType.body, .semibold))
+                        .foregroundColor(on ? HeyColors.danger : HeyColors.ink)
+                    if on {
+                        if let at = sos.wipeAt {
+                            Text("Next wipe: \(HeyTime.longDate(at)), \(HeyTime.scheduleLabel(at))")
+                                .font(HeyFont.body(HeyType.secondary)).foregroundColor(HeyColors.slate)
+                        }
+                        HeyButton("I'm here", variant: .outline, small: true) { model.sosCheckin() }
+                            .accessibilityHint("Resets the clock without sending a message")
+                    }
+                }
+                .padding(.horizontal, HeySpace.gutter)
+                .padding(.top, 16)
+                SectionHeader("Wipe after")
+                ForEach(sosOptions.map { $0.seconds }, id: \.self) { secs in
+                    ChoiceRow(label: secs == 0 ? "Off" : "\(sosLabel(secs)) without sending a message", selected: sos.afterSeconds == secs) {
+                        guard secs != sos.afterSeconds else { return }
+                        if secs == 0 {
+                            model.setSosPeriod(seconds: 0)
+                        } else {
+                            confirm = ConfirmSpec(title: "Turn on emergency wipe?",
+                                                  message: "If you don't send a message for \(sosLabel(secs)), Hey deletes your chats everywhere and signs you out. It can't be undone. You'll get a warning a day before.",
+                                                  confirmLabel: "Turn on") { model.setSosPeriod(seconds: secs) }
+                        }
+                    }
+                }
+                SectionHeader("What a wipe deletes")
+                Text("Every one-to-one message you sent or received, every group message you sent, their photos, files and voice notes, your scheduled messages and pins — on the server, on this phone and in your linked browsers. Your account, profile and connections stay.")
+                    .font(HeyFont.body(HeyType.secondary))
+                    .foregroundColor(HeyColors.slate)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, HeySpace.gutter)
+                HeyDivider().padding(.top, 20)
+                SettingsRow(icon: "trash", title: "Wipe everything now", danger: true) { wipeNow = true }
+            }
+            .padding(.bottom, 40)
+        }
+        .refreshable { model.refreshSos() }
+    }
+}
+
+/// "Wipe everything now": type WIPE and the app PIN.
+private struct WipeNowSheet: View {
+    @EnvironmentObject var model: AppModel
+    @Environment(\.dismiss) var dismiss
+    @State private var word = ""
+    @State private var pin = ""
+    @State private var error: String? = nil
+
+    var body: some View {
+        let ready = word.trimmingCharacters(in: .whitespaces) == "WIPE" && pin.count >= 4
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                SheetHeading("Wipe everything now?").padding(.horizontal, -HeySpace.gutter)
+                Text("Your chats are deleted everywhere and every device is signed out. This can't be undone.")
+                    .font(HeyFont.body(HeyType.secondary)).foregroundColor(HeyColors.slate)
+                    .fixedSize(horizontal: false, vertical: true)
+                GroundField(placeholder: "Type WIPE", text: $word, mono: true, capitalization: .characters, keyboard: .asciiCapable, limit: 8)
+                SecureField("", text: $pin, prompt: Text("App lock PIN").foregroundColor(HeyColors.slateLight))
+                    .keyboardType(.numberPad)
+                    .font(HeyFont.mono(16))
+                    .padding(.horizontal, 16)
+                    .frame(minHeight: 52)
+                    .background(RoundedRectangle(cornerRadius: 14).fill(HeyColors.ground))
+                    .accessibilityLabel("App lock PIN")
+                    .onChange(of: pin) { v in
+                        let digits = String(v.filter(\.isNumber).prefix(6))
+                        if digits != v { pin = digits }
+                    }
+                FieldError(text: error)
+                HeyButton("Wipe everything", variant: .danger, enabled: ready, fullWidth: true) {
+                    if model.sosWipeNow(pin: pin) { dismiss() } else {
+                        Haptics.error()
+                        error = "That isn't your PIN."
+                        pin = ""
+                    }
+                }
+            }
+            .padding(.horizontal, HeySpace.gutter)
+            .padding(.vertical, 16)
+        }
+    }
+}
+
+// MARK: - flip to hide (5.1 §6)
+
+/// Face down → lock Hey and open the decoy site. iPhone can't open another app, so the decoy is a website.
+struct FlipHideView: View {
+    @EnvironmentObject var model: AppModel
+    @State private var site = ""
+
+    private let presets = ["https://www.google.com", "https://news.ycombinator.com", "https://en.wikipedia.org"]
+
+    var body: some View {
+        let available = model.flipAvailable
+        VStack(spacing: 0) {
+            ScreenTopBar("Flip to hide", onBack: { model.back() })
+            ScrollView {
+                VStack(spacing: 0) {
+                    SwitchRow(icon: "iphone.and.arrow.forward", title: "Flip to hide",
+                              subtitle: available ? "Turn the phone face down to lock Hey and open your decoy site" : "This phone has no motion sensor",
+                              isOn: Binding(get: { model.flipEnabled && available }, set: { model.setFlipHide($0) }),
+                              enabled: available)
+                    SheetNote("Coming back to Hey needs your PIN. /hide in any chat does the same.")
+                    SectionHeader("Decoy site")
+                    ChoiceRow(label: "Just lock", detail: "Don't open anything", selected: model.decoyURL == nil) { model.setDecoy(url: nil) }
+                    ForEach(presets, id: \.self) { p in
+                        ChoiceRow(label: p.replacingOccurrences(of: "https://", with: ""), selected: model.decoyURL == p) { model.setDecoy(url: p) }
+                    }
+                    if let d = model.decoyURL, !presets.contains(d) {
+                        ChoiceRow(label: d, selected: true) {}
+                    }
+                    HStack(spacing: 8) {
+                        GroundField(placeholder: "Another site, https://…", text: $site, capitalization: .never, keyboard: .URL, limit: 200)
+                        HeyButton("Use", enabled: !site.trimmingCharacters(in: .whitespaces).isEmpty) {
+                            var s = site.trimmingCharacters(in: .whitespacesAndNewlines)
+                            if !s.lowercased().hasPrefix("http") { s = "https://" + s }
+                            model.setDecoy(url: s)
+                            site = ""
+                            model.showToast("Decoy site saved")
+                        }
+                    }
+                    .padding(.horizontal, HeySpace.gutter)
+                    .padding(.top, 8)
+                }
+                .padding(.bottom, 40)
+            }
+            .scrollDismissesKeyboard(.interactively)
+        }
+        .background(HeyColors.surface)
+    }
+}
+
+// MARK: - scheduled messages (5.1 §7)
+
+/// My pending messages in every chat: send now, open the chat, cancel.
+struct ScheduledView: View {
+    @EnvironmentObject var model: AppModel
+    @State private var actionsFor: ScheduledItem? = nil
+    @State private var confirm: ConfirmSpec? = nil
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ScreenTopBar("Scheduled messages", onBack: { model.back() })
+            if !model.scheduledLoaded && model.scheduledItems.isEmpty {
+                LoadingState()
+            } else if model.scheduledItems.isEmpty {
+                ScrollView {
+                    EmptyState(icon: "clock", title: "Nothing scheduled",
+                               message: "Touch and hold send in a chat, or type /schedule, to send a message later.")
+                }
+                .refreshable { model.refreshScheduled() }
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 0) {
+                        ForEach(model.scheduledItems) { s in
+                            ListRow {
+                                Image(systemName: s.ref.isGroup ? "person.3" : "clock")
+                                    .font(.system(size: 18))
+                                    .foregroundColor(HeyColors.slate)
+                                    .frame(width: HeySpace.listAvatar, height: HeySpace.listAvatar)
+                                    .background(Circle().fill(HeyColors.ground))
+                            } content: {
+                                RowTitle(s.chatName)
+                                RowSubtitle(s.preview)
+                            } trailing: {
+                                Text(HeyTime.scheduleLabel(s.deliverAt)).font(HeyFont.body(HeyType.caption)).foregroundColor(HeyColors.slate)
+                            }
+                            .onTap { actionsFor = s }
+                            .overlay(alignment: .bottom) { InsetDivider() }
+                        }
+                    }
+                }
+                .refreshable { model.refreshScheduled() }
+            }
+        }
+        .background(HeyColors.surface)
+        .confirmAlert($confirm)
+        .confirmationDialog(actionsFor.map { "\($0.chatName) · \(HeyTime.scheduleLabel($0.deliverAt))" } ?? "",
+                            isPresented: Binding(get: { actionsFor != nil }, set: { if !$0 { actionsFor = nil } }),
+                            titleVisibility: .visible, presenting: actionsFor) { s in
+            Button("Send now") { model.sendScheduledNow(s.ref, messageId: s.id) }
+            Button("Open chat") {
+                if let gid = s.ref.groupId { model.open(.groupChat(groupId: gid)) }
+                else if let uid = s.ref.userId { model.open(.chat(userId: uid)) }
+            }
+            Button("Cancel message", role: .destructive) {
+                // let the action sheet go before the alert comes up
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                    confirm = ConfirmSpec(title: "Cancel this message?", message: "It won't be sent and is deleted from the server.",
+                                          confirmLabel: "Cancel message") { model.cancelScheduled(s.ref, messageId: s.id) }
+                }
+            }
+            Button("Close", role: .cancel) {}
+        }
+    }
+}
+
+// MARK: - blocked people
+
+/// People I blocked, with Unblock.
+struct BlockedView: View {
+    @EnvironmentObject var model: AppModel
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ScreenTopBar("Blocked people", onBack: { model.back() })
+            ScrollView {
+                if model.blocked.isEmpty {
+                    EmptyState(icon: "hand.raised", title: "Nobody is blocked", message: "People you block can't message, call or find you.")
+                } else {
+                    LazyVStack(spacing: 0) {
+                        ForEach(model.blocked) { p in
+                            ListRow {
+                                AvatarImage(id: p.id, name: p.name, hasPhoto: p.hasAvatar, size: HeySpace.listAvatar)
+                            } content: {
+                                RowTitle(p.name, verified: p.verified)
+                                if !p.roleLine.isEmpty { RowSubtitle(p.roleLine) }
+                            } trailing: {
+                                HeyButton("Unblock", variant: .outline, small: true) { model.unblock(p.id, name: p.name) }
+                            }
+                        }
+                    }
+                }
+            }
+            .refreshable { model.refreshBlocked() }
+        }
+        .background(HeyColors.surface)
+    }
+}
+
+// MARK: - linked devices (§4.2)
+
+/// Link a browser by scanning its QR, my devices with fingerprints and state, confirm after a reinstall, sign out.
+struct LinkedDevicesView: View {
+    @EnvironmentObject var model: AppModel
+    @State private var confirm: ConfirmSpec? = nil
+
+    var body: some View {
+        let devices = model.devices.sorted { ($0.kind == "phone" ? 0 : 1) < ($1.kind == "phone" ? 0 : 1) }
+        VStack(spacing: 0) {
+            ScreenTopBar("Linked devices", onBack: { model.back() })
+            List {
+                VStack(spacing: 12) {
+                    Image(systemName: "laptopcomputer.and.iphone").font(.system(size: 34)).foregroundColor(HeyColors.slate)
+                    Text("Use Hey in a browser: open Hey for web and scan its QR code.")
+                        .font(HeyFont.body(HeyType.secondary)).foregroundColor(HeyColors.slate).multilineTextAlignment(.center)
+                    HeyButton("Link a device", icon: "qrcode.viewfinder") { model.open(.scan(mode: .link, target: nil)) }
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 20)
+                .listRowSeparator(.hidden)
+                SectionHeader("Signed in")
+                    .listRowInsets(EdgeInsets())
+                    .listRowSeparator(.hidden)
+                ForEach(devices) { d in
+                    deviceRow(d)
+                        .listRowInsets(EdgeInsets())
+                        .listRowSeparator(.hidden)
+                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                            if !d.current {
+                                Button(role: .destructive) { confirmRemove(d) } label: { Label("Sign out", systemImage: "rectangle.portrait.and.arrow.right") }
+                            }
+                        }
+                }
+                if devices.allSatisfy({ $0.kind == "phone" }) {
+                    Text("No browsers are linked.")
+                        .font(HeyFont.body(HeyType.secondary)).foregroundColor(HeyColors.slate)
+                        .listRowSeparator(.hidden)
+                }
+            }
+            .listStyle(.plain)
+            .scrollContentBackground(.hidden)
+            .refreshable { model.refreshDevices() }
+        }
+        .background(HeyColors.surface)
+        .confirmAlert($confirm)
+    }
+
+    private func needsConfirming(_ d: Device) -> Bool { !d.current && d.kind != "phone" && !d.active && d.signPk != nil }
+
+    private func deviceRow(_ d: Device) -> some View {
+        let phone = d.kind == "phone"
+        let state: String = {
+            if d.current || phone { return "This phone" }
+            if d.active { return "Active" }
+            if needsConfirming(d) { return "Needs confirming" }
+            return "Can't read messages"
+        }()
+        let seen = (!phone && d.lastSeen != nil) ? " · seen \(HeyTime.shortTime(d.lastSeen))" : ""
+        let fp = model.fingerprintShort(d.signPk) ?? d.fingerprint
+        return ListRow {
+            Image(systemName: phone ? "iphone" : "laptopcomputer")
+                .font(.system(size: 20))
+                .foregroundColor(HeyColors.slate)
+                .frame(width: HeySpace.listAvatar, height: HeySpace.listAvatar)
+                .background(Circle().fill(HeyColors.ground))
+        } content: {
+            RowTitle(d.name)
+            RowSubtitle(state + seen, color: needsConfirming(d) ? HeyColors.warn : HeyColors.slate)
+            if let fp {
+                Text(fp).font(HeyFont.mono(HeyType.caption, relativeTo: .caption)).foregroundColor(HeyColors.slate).lineLimit(1)
+                    .accessibilityLabel("Fingerprint \(fp)")
+            }
+        } trailing: {
+            if needsConfirming(d) {
+                HeyButton("Confirm", small: true) {
+                    confirm = ConfirmSpec(title: "Confirm \(d.name)?",
+                                          message: "This phone's keys changed, so \(d.name) can't read new messages until you confirm it. Its code is \(fp ?? "unknown"): it should match the code shown in that browser.",
+                                          confirmLabel: "Confirm", danger: false) { model.confirmDevice(d) }
+                }
+            }
+        }
+        .onLongPress { if !d.current { Haptics.press(); confirmRemove(d) } }
+    }
+
+    private func confirmRemove(_ d: Device) {
+        confirm = ConfirmSpec(title: "Sign out \(d.name)?", message: "It's signed out right away. You can link it again by scanning its QR code.",
+                              confirmLabel: "Sign out") { model.revokeDevice(d) }
+    }
+}
+
+// MARK: - app lock
+
+/// Face ID, lock timing, change PIN.
+struct LockSettingsView: View {
+    @EnvironmentObject var model: AppModel
+    @State private var changing = false
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ScreenTopBar("App lock", onBack: { model.back() })
+            ScrollView {
+                VStack(spacing: 0) {
+                    SwitchRow(icon: "faceid", title: AppLock.biometryName, subtitle: "Unlock Hey without the PIN",
+                              isOn: Binding(get: { model.appLock.biometrics }, set: { model.setBiometricsEnabled($0) }),
+                              enabled: AppLock.biometricsAvailable)
+                    SectionHeader("Lock Hey")
+                    ForEach(lockOptions.indices, id: \.self) { i in
+                        let o = lockOptions[i]
+                        ChoiceRow(label: o.1, selected: model.appLock.lockAfterSeconds == o.0) { model.setLockAfter(seconds: o.0) }
+                    }
+                    HeyDivider().padding(.top, 16)
+                    SettingsRow(icon: "key", title: "Change PIN") { changing = true }
+                }
+                .padding(.bottom, 40)
+            }
+        }
+        .background(HeyColors.surface)
+        .fullScreenCover(isPresented: $changing) { ChangePinView().environmentObject(model) }
+    }
+}
+
+/// Current PIN → new PIN → again.
+private struct ChangePinView: View {
+    @EnvironmentObject var model: AppModel
+    @Environment(\.dismiss) var dismiss
+    @State private var step = 0
+    @State private var pin = ""
+    @State private var first = ""
+    @State private var error: String? = nil
+
+    var body: some View {
+        PinShell(
+            title: step == 0 ? "Enter your PIN" : (step == 1 ? "Choose a new PIN" : "Enter it again"),
+            subtitle: step == 1 ? "4 to 6 digits." : nil,
+            pin: pin,
+            error: error,
+            onDigit: { d in if pin.count < 6 { pin.append(d); error = nil } },
+            onDelete: { if !pin.isEmpty { pin.removeLast() } },
+            primary: step == 2 ? "Save PIN" : "Continue",
+            primaryEnabled: pin.count >= 4,
+            onPrimary: next,
+            onBiometric: nil
+        )
+        .overlay(alignment: .topLeading) {
+            IconBtn("xmark", label: "Cancel", tint: .white) { dismiss() }.padding(8)
+        }
+    }
+
+    private func next() {
+        switch step {
+        case 0:
+            if model.appLock.checkPin(pin) { step = 1; pin = "" } else { Haptics.error(); error = "Wrong PIN."; pin = "" }
+        case 1:
+            first = pin; pin = ""; step = 2
+        default:
+            if pin == first {
+                model.changePin(pin)
+                Haptics.success()
+                dismiss()
+            } else {
+                Haptics.error()
+                error = "The PINs don't match. Start again."
+                pin = ""; first = ""; step = 1
+            }
+        }
+    }
+}
+
+// MARK: - 6.1 visibility
+
+/// Which visibility field to change.
+enum VisibilityField { case profilePhoto, lastSeen, about }
+
+/// The three visibility levels.
+private let visibilityOptions: [(value: String, label: String)] = [
+    ("everyone", "Everyone"),
+    ("connections", "My connections"),
+    ("nobody", "Nobody"),
+]
+
+/// A settings row that shows a Picker for "Everyone / My connections / Nobody".
+struct VisibilityPicker: View {
+    let icon: String
+    let title: String
+    let value: String
+    let onChange: (String) -> Void
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: icon).font(.system(size: 19)).foregroundColor(HeyColors.slate).frame(width: 24)
+            Text(title).font(HeyFont.body(HeyType.body)).foregroundColor(HeyColors.ink)
+            Spacer(minLength: 8)
+            Menu {
+                ForEach(visibilityOptions, id: \.value) { option in
+                    Button {
+                        if option.value != value { onChange(option.value) }
+                    } label: {
+                        HStack {
+                            Text(option.label)
+                            if option.value == value { Image(systemName: "checkmark") }
+                        }
+                    }
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Text(visibilityOptions.first { $0.value == value }?.label ?? value)
+                        .font(HeyFont.body(HeyType.secondary))
+                        .foregroundColor(HeyColors.cobalt)
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundColor(HeyColors.cobalt)
+                }
+            }
+        }
+        .padding(.horizontal, HeySpace.gutter)
+        .frame(minHeight: 56)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+    }
+}

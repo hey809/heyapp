@@ -1,0 +1,447 @@
+package co.peacehaven.hey.ui
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.ContentTransform
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.ChatBubble
+import androidx.compose.material.icons.filled.Groups
+import androidx.compose.material.icons.filled.People
+import androidx.compose.material.icons.outlined.Call
+import androidx.compose.material.icons.outlined.ChatBubbleOutline
+import androidx.compose.material.icons.outlined.Groups
+import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.People
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import co.peacehaven.hey.HeyViewModel
+import co.peacehaven.hey.Screen
+import co.peacehaven.hey.Stage
+import co.peacehaven.hey.Tab
+import co.peacehaven.hey.ui.screens.BlockedScreen
+import co.peacehaven.hey.ui.screens.CallScreen
+import co.peacehaven.hey.ui.screens.CallsScreen
+import co.peacehaven.hey.ui.screens.ChatScreen
+import co.peacehaven.hey.ui.screens.ChatsScreen
+import co.peacehaven.hey.ui.screens.CreateGroupScreen
+import co.peacehaven.hey.ui.screens.EditProfileScreen
+import co.peacehaven.hey.ui.screens.FaceGateScreen
+import co.peacehaven.hey.ui.screens.FaceVerifyFlow
+import co.peacehaven.hey.ui.screens.FlipHideScreen
+import co.peacehaven.hey.ui.screens.GroupChatScreen
+import co.peacehaven.hey.ui.screens.GroupInfoScreen
+import co.peacehaven.hey.ui.screens.GroupsScreen
+import co.peacehaven.hey.ui.screens.IdVerifyFlow
+import co.peacehaven.hey.ui.screens.LineScreen
+import co.peacehaven.hey.ui.screens.LinkedDevicesScreen
+import co.peacehaven.hey.ui.screens.LockScreen
+import co.peacehaven.hey.ui.screens.LockSettingsScreen
+import co.peacehaven.hey.ui.screens.MeScreen
+import co.peacehaven.hey.ui.screens.MyCodeScreen
+import co.peacehaven.hey.ui.screens.PeopleScreen
+import co.peacehaven.hey.ui.screens.PermissionsScreen
+import co.peacehaven.hey.ui.screens.PhoneScreen
+import co.peacehaven.hey.ui.screens.PrivacyScreen
+import co.peacehaven.hey.ui.screens.ProfileScreen
+import co.peacehaven.hey.ui.screens.ScanScreen
+import co.peacehaven.hey.ui.screens.ScheduledScreen
+import co.peacehaven.hey.ui.screens.SetPinScreen
+import co.peacehaven.hey.ui.screens.SettingsScreen
+import co.peacehaven.hey.ui.screens.SosNoticeDialog
+import co.peacehaven.hey.ui.screens.SosScreen
+import co.peacehaven.hey.ui.screens.SosWarningDialog
+import co.peacehaven.hey.ui.screens.TermsUpdatedScreen
+import co.peacehaven.hey.ui.screens.UsernameScreen
+import co.peacehaven.hey.ui.screens.VerificationScreen
+import co.peacehaven.hey.ui.screens.VerifyScreen
+import co.peacehaven.hey.ui.screens.ViewOnceScreen
+import co.peacehaven.hey.ui.screens.WelcomeScreen
+import co.peacehaven.hey.ui.theme.Body
+import co.peacehaven.hey.ui.theme.HeyColors
+import kotlin.math.roundToInt
+
+// Notification permission (Android 13+)
+import android.Manifest
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.LaunchedEffect
+
+// ---- motion: tabs and screens glide, they never jump --------------------------------------------------
+
+/** One duration for every navigation move. */
+private const val NAV_MS = 280
+
+/** Settles like water: fast start, long soft landing. */
+private val Water = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
+
+/** Position of a tab in the bottom bar (Chats · Groups · People · Calls), so slides follow the bar, not the enum. */
+private fun navIndex(tab: Tab): Int = when (tab) {
+    Tab.CHATS -> 0
+    Tab.GROUPS -> 1
+    Tab.PEOPLE -> 2
+    Tab.CALLS -> 3
+}
+
+/** Tab switch: cross-fade plus a small slide towards the tab you moved to ([offsetPx] ≈ 40 dp). */
+private fun tabTransform(forward: Boolean, offsetPx: Int): ContentTransform {
+    val from = if (forward) offsetPx else -offsetPx
+    val enter = fadeIn(tween(NAV_MS, easing = FastOutSlowInEasing)) +
+        slideInHorizontally(tween(NAV_MS, easing = Water)) { from }
+    val exit = fadeOut(tween(NAV_MS, easing = FastOutSlowInEasing)) +
+        slideOutHorizontally(tween(NAV_MS, easing = Water)) { -from }
+    return enter togetherWith exit
+}
+
+/** Screen pushed: it glides in from the right (30 % of the width) over the old one, which eases back and dims. */
+private fun pushTransform(): ContentTransform {
+    val enter = fadeIn(tween(NAV_MS, easing = FastOutSlowInEasing)) +
+        slideInHorizontally(tween(NAV_MS, easing = Water)) { (it * 0.3f).roundToInt() }
+    val exit = fadeOut(tween(NAV_MS, easing = FastOutSlowInEasing)) +
+        slideOutHorizontally(tween(NAV_MS, easing = Water)) { -(it * 0.08f).roundToInt() }
+    val transform = enter togetherWith exit
+    transform.targetContentZIndex = 1f // the new screen draws on top
+    return transform
+}
+
+/** Screen popped: it slides out to the right and fades while the one underneath comes back. */
+private fun popTransform(): ContentTransform {
+    val enter = fadeIn(tween(NAV_MS, easing = FastOutSlowInEasing), initialAlpha = 0.4f) +
+        slideInHorizontally(tween(NAV_MS, easing = Water)) { -(it * 0.08f).roundToInt() }
+    val exit = fadeOut(tween(NAV_MS, easing = FastOutSlowInEasing)) +
+        slideOutHorizontally(tween(NAV_MS, easing = Water)) { (it * 0.3f).roundToInt() }
+    return enter togetherWith exit
+}
+
+/** Remembers whether the last stack change went deeper (push / replace) or back (pop). */
+private class NavDirection(var depth: Int) {
+    var forward = true
+}
+
+@Composable
+fun HeyApp(vm: HeyViewModel) {
+    // Screenshots are blocked on the view-once viewer, while locked, and in chats when the setting is on.
+    val top = vm.top
+    SecureWindow(vm.locked || top is Screen.ViewOnce || (top is Screen.Chat && vm.blockScreenshots))
+
+    Box(Modifier.fillMaxSize().background(HeyColors.Surface)) {
+        when {
+            vm.needsPinSetup -> SetPinScreen(vm)
+            vm.locked -> LockScreen(vm)
+            // 8.0 §A: the Terms changed since this account accepted them. One screen, the same checkbox, and no way
+            // past it but agreeing or signing out — what both stores ask for on a material change.
+            vm.needsTermsReconsent -> TermsUpdatedScreen(vm)
+            else -> when (vm.stage) {
+                // 7.3 §F: the server address, then Log in or Create account, then the number.
+                Stage.WELCOME -> WelcomeScreen(vm)
+                Stage.PHONE -> {
+                    BackHandler { vm.backToWelcome() }
+                    PhoneScreen(vm)
+                }
+                Stage.VERIFY -> {
+                    BackHandler { vm.error = null; vm.stage = Stage.PHONE }
+                    VerifyScreen(vm)
+                }
+                Stage.USERNAME -> UsernameScreen(vm)
+                // 6.0: face, then ID. Both can be left for later (Settings → Verification); the flows handle Back themselves.
+                Stage.FACE -> FaceVerifyFlow(
+                    vm,
+                    onBack = { vm.faceBack() },
+                    onPassed = { vm.faceStepDone() },
+                    onLater = { vm.verificationFinished() },
+                )
+                Stage.ID -> IdVerifyFlow(
+                    vm,
+                    onBack = { vm.idBack() },
+                    onDone = { vm.verificationFinished() },
+                    onLater = { vm.verificationFinished() },
+                    onEditName = { vm.editNameForId() },
+                    onNeedFace = { vm.idBack() },
+                )
+                Stage.APP -> AppContent(vm)
+            }
+        }
+        // POST_NOTIFICATIONS permission prompt (Android 13+): shown once after sign-in, before the chat list.
+        if (vm.showNotificationPrompt && Build.VERSION.SDK_INT >= 33) {
+            val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+                vm.dismissNotificationPrompt()
+            }
+            ConfirmDialog(
+                title = "Notifications",
+                body = "Allow Hey to notify you about messages and calls?",
+                confirmLabel = "Allow",
+                onConfirm = {
+                    vm.dismissNotificationPrompt()
+                    launcher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                },
+                onDismiss = { vm.dismissNotificationPrompt() },
+                danger = false,
+            )
+        }
+
+        // A call sits on top of everything else (but not on top of the lock screen).
+        val call = vm.activeCall
+        if (call != null && !vm.locked && !vm.needsPinSetup) {
+            CallScreen(vm, call)
+        }
+        // Emergency wipe (5.1 §5): the blocking warning a day before, and the notice after a wipe ran.
+        if (!vm.locked && !vm.needsPinSetup && vm.stage == Stage.APP) {
+            val warn = vm.sosWarningAt
+            val ran = vm.sosNotice
+            if (ran != null) SosNoticeDialog(vm, ran)
+            else if (warn != null && vm.top != Screen.Sos) SosWarningDialog(vm, warn)
+        }
+    }
+}
+
+@Composable
+private fun AppContent(vm: HeyViewModel) {
+    val top = vm.top
+    val depth = vm.stack.size
+    // Push or pop is decided by whether the stack grew or shrank (a replace counts as forward).
+    val nav = remember { NavDirection(depth) }
+    if (depth != nav.depth) {
+        nav.forward = depth > nav.depth
+        nav.depth = depth
+    }
+    BackHandler(enabled = vm.stack.isNotEmpty() || vm.tab != Tab.CHATS) {
+        if (!vm.back()) vm.tab = Tab.CHATS
+    }
+    AnimatedContent(
+        targetState = top,
+        modifier = Modifier.fillMaxSize(),
+        transitionSpec = {
+            // A view-once photo never lingers in a fade: it appears and disappears at once.
+            if (initialState is Screen.ViewOnce || targetState is Screen.ViewOnce) {
+                EnterTransition.None togetherWith ExitTransition.None
+            } else if (nav.forward) {
+                pushTransform()
+            } else {
+                popTransform()
+            }
+        },
+        contentKey = { it ?: "tabs" },
+        label = "screen",
+    ) { screen ->
+        when (screen) {
+            is Screen.Chat -> ChatScreen(vm, screen.userId)
+            is Screen.FaceGate -> FaceGateScreen(vm, screen.userId)
+            is Screen.Profile -> ProfileScreen(vm, screen.userId)
+            is Screen.Permissions -> PermissionsScreen(vm, screen.userId)
+            is Screen.ViewOnce -> ViewOnceScreen(vm, screen.userId, screen.messageId)
+            is Screen.GroupChat -> GroupChatScreen(vm, screen.groupId)
+            is Screen.GroupInfo -> GroupInfoScreen(vm, screen.groupId)
+            is Screen.CreateGroup -> CreateGroupScreen(vm, screen.parentId, screen.community)
+            is Screen.Scan -> ScanScreen(vm, screen.mode, screen.target)
+            is Screen.Line -> LineScreen(vm, screen.userId)
+            Screen.Privacy -> PrivacyScreen(vm)
+            Screen.Me -> MeScreen(vm)
+            Screen.Settings -> SettingsScreen(vm)
+            Screen.EditProfile -> EditProfileScreen(vm)
+            Screen.MyCode -> MyCodeScreen(vm)
+            Screen.Blocked -> BlockedScreen(vm)
+            Screen.LinkedDevices -> LinkedDevicesScreen(vm)
+            Screen.LockSettings -> LockSettingsScreen(vm)
+            Screen.Sos -> SosScreen(vm)
+            Screen.FlipHide -> FlipHideScreen(vm)
+            Screen.Scheduled -> ScheduledScreen(vm)
+            Screen.Verification -> VerificationScreen(vm)
+            Screen.VerifyFace -> FaceVerifyFlow(
+                vm,
+                onBack = { vm.back() },
+                // passed: on to the ID when it is still missing, otherwise back to Settings → Verification
+                onPassed = { vm.back(); if (vm.me?.idVerified != true) vm.open(Screen.VerifyId) },
+                onLater = { vm.back() },
+                passedLabel = if (vm.me?.idVerified != true) "Continue to ID" else "Done",
+                laterLabel = "Not now",
+                redo = true,
+            )
+            Screen.VerifyId -> IdVerifyFlow(
+                vm,
+                onBack = { vm.back() },
+                onDone = { vm.refreshVerifyStatus(); vm.back() },
+                onLater = { vm.back() },
+                onEditName = { vm.editNameForId() },
+                onNeedFace = { vm.back(); vm.open(Screen.VerifyFace) },
+                doneLabel = "Done",
+                laterLabel = "Not now",
+            )
+            null -> Tabs(vm)
+        }
+    }
+}
+
+/** The four tabs: content on top (each tab draws its own TabTopBar under the status bar), navigation bar below. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun Tabs(vm: HeyViewModel) {
+    StatusBarIcons(darkIcons = false) // Ink top bar and Ink navigation bar: light icons at both ends
+    val slidePx = with(LocalDensity.current) { 40.dp.roundToPx() }
+    Column(Modifier.fillMaxSize().background(HeyColors.Surface)) {
+        // The navigation bar below already sits above the system bar, so the tab content (FAB included)
+        // must not add the system navigation inset a second time.
+        Box(
+            Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .consumeWindowInsets(WindowInsets.navigationBars),
+        ) {
+            AnimatedContent(
+                targetState = vm.tab,
+                modifier = Modifier.fillMaxSize(),
+                transitionSpec = { tabTransform(forward = navIndex(targetState) > navIndex(initialState), offsetPx = slidePx) },
+                label = "tab",
+            ) { tab ->
+                when (tab) {
+                    Tab.CHATS -> ChatsScreen(vm)
+                    Tab.GROUPS -> GroupsScreen(vm)
+                    Tab.PEOPLE -> PeopleScreen(vm)
+                    Tab.CALLS -> CallsScreen(vm)
+                }
+            }
+            // Above the nav bar and clear of the FAB.
+            Toast(vm.toast, Modifier.align(Alignment.BottomCenter).padding(bottom = 88.dp))
+        }
+        HeyNavigationBar(vm)
+    }
+}
+
+/**
+ * Ink navigation bar (it extends under the system bar) with the cipher strip drifting behind the items.
+ * The bar itself is painted by the Box so the canvas shows through a transparent Material container.
+ */
+@Composable
+private fun HeyNavigationBar(vm: HeyViewModel) {
+    Box(Modifier.fillMaxWidth().background(HeyColors.Ink)) {
+        // Every item is a touch target that covers the bar, so the field here is scenery only.
+        CipherField(Modifier.matchParentSize(), preset = CipherPreset.Strip, interactive = false)
+        NavigationBar(containerColor = Color.Transparent, contentColor = Color.White, tonalElevation = 0.dp) {
+            NavItem("Chats", Icons.Outlined.ChatBubbleOutline, Icons.Filled.ChatBubble, vm.tab == Tab.CHATS, vm.unreadTotal) { vm.tab = Tab.CHATS }
+            NavItem("Groups", Icons.Outlined.Groups, Icons.Filled.Groups, vm.tab == Tab.GROUPS, vm.groupUnreadTotal) { vm.tab = Tab.GROUPS }
+            NavItem("People", Icons.Outlined.People, Icons.Filled.People, vm.tab == Tab.PEOPLE, vm.requests.incoming.size) { vm.tab = Tab.PEOPLE }
+            NavItem("Calls", Icons.Outlined.Call, Icons.Filled.Call, vm.tab == Tab.CALLS, vm.missedCalls) { vm.tab = Tab.CALLS }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun RowScope.NavItem(
+    label: String,
+    icon: ImageVector,
+    selectedIcon: ImageVector,
+    selected: Boolean,
+    badge: Int,
+    onClick: () -> Unit,
+) {
+    NavigationBarItem(
+        selected = selected,
+        onClick = onClick,
+        icon = {
+            BadgedBox(
+                badge = {
+                    if (badge > 0) {
+                        Badge(
+                            containerColor = HeyColors.Cobalt,
+                            contentColor = Color.White,
+                            // Without this a screen reader reads the tab as "Chats, 3" — now "Chats, 3 new".
+                            modifier = Modifier.semantics { contentDescription = "$badge new" },
+                        ) {
+                            Text(if (badge > 99) "99+" else "$badge", fontFamily = Body, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                        }
+                    }
+                },
+            ) {
+                Icon(if (selected) selectedIcon else icon, contentDescription = null)
+            }
+        },
+        label = {
+            Text(
+                label,
+                fontFamily = Body,
+                fontSize = 12.sp,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                maxLines = 1,
+            )
+        },
+        alwaysShowLabel = true,
+        colors = NavigationBarItemDefaults.colors(
+            selectedIconColor = Color.White,
+            selectedTextColor = Color.White,
+            indicatorColor = Color(0x2E7C9BF0), // Blue400 at 18 % on Ink
+            unselectedIconColor = HeyColors.OnDarkMuted,
+            unselectedTextColor = HeyColors.OnDarkMuted,
+        ),
+    )
+}
+
+/**
+ * The ⋮ main menu, placed by every tab at the right end of its TabTopBar.
+ * Account things only; creation lives in each tab's FAB and sign out lives in Settings.
+ */
+@Composable
+fun MainMenuButton(vm: HeyViewModel) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        IconBtn(Icons.Outlined.MoreVert, "More options", { open = true }, tint = HeyColors.Surface) // on the Ink bar
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            MainMenuItem("My profile") { open = false; vm.open(Screen.Me) }
+            MainMenuItem("Invite code & QR") { open = false; vm.refreshAlias(); vm.open(Screen.MyCode) }
+            MainMenuItem("Linked devices") { open = false; vm.refreshDevices(); vm.open(Screen.LinkedDevices) }
+            MainMenuItem("Settings") { open = false; vm.open(Screen.Settings) }
+        }
+    }
+}
+
+@Composable
+private fun MainMenuItem(label: String, onClick: () -> Unit) {
+    DropdownMenuItem(
+        text = { T(label, size = 15.sp, color = HeyColors.Ink) },
+        onClick = onClick,
+    )
+}

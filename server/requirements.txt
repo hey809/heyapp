@@ -1,0 +1,30 @@
+fastapi==0.162.0
+uvicorn==0.54.0
+websockets==15.0.1
+pydantic==2.13.5
+SQLAlchemy[asyncio]==2.1.6
+asyncpg==0.32.0
+aiosqlite==0.22.1
+PyJWT[crypto]==2.15.0
+python-multipart==0.0.32
+PyNaCl==1.5.0
+httpx[http2]==0.28.1
+# v5.2 APNs: ES256 provider tokens (PyJWT[crypto]) and HTTP/2 to Apple (httpx[http2]); wheels on Windows 3.11-3.13
+cryptography==50.0.2
+h2==4.4.1
+# v6.0 face + ID verification, all run on this server (VERIFICATION.md, models/LICENSES.md). Wheels on Windows 3.11-3.13.
+# opencv-python (not -headless): rapidocr-onnxruntime depends on it, and installing both OpenCV builds breaks cv2.
+opencv-python==5.1.0.95
+numpy==2.5.5; python_version >= "3.12"
+numpy==2.4.6; python_version < "3.12"
+onnxruntime==1.32.0
+rapidocr-onnxruntime==1.2.3
+zxing-cpp==3.2.0.post1
+Pillow==13.0.0
+anyascii==0.3.3
+# v7.0 SMS through Twilio Verify (app/sms.py)
+twilio==9.13.1
+# v8.0 Android push (FCM HTTP v1, app/fcm.py) adds NOTHING to install: the service-account JWT grant is signed with
+# PyJWT[crypto] (RS256) and sent with httpx, both already above. google-auth is deliberately not a dependency.
+# Every package here has a Windows wheel for Python 3.11, 3.12 and 3.13 (checked with
+# `pip download --only-binary=:all: --platform win_amd64 --python-version 3.11|3.12|3.13`).

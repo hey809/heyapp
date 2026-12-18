@@ -1,0 +1,929 @@
+package co.peacehaven.hey.ui.screens
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.TextSelectionColors
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.TextUnit
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import co.peacehaven.hey.HeyViewModel
+import co.peacehaven.hey.Stage
+import co.peacehaven.hey.net.AuthIntent
+import co.peacehaven.hey.net.CountryInfo
+import co.peacehaven.hey.net.Dob
+import co.peacehaven.hey.net.Terms
+import co.peacehaven.hey.ui.CipherField
+import co.peacehaven.hey.ui.CipherPreset
+import co.peacehaven.hey.ui.HeyButton
+import co.peacehaven.hey.ui.IconBtn
+import co.peacehaven.hey.ui.Logo
+import co.peacehaven.hey.ui.StatusBarIcons
+import co.peacehaven.hey.ui.T
+import co.peacehaven.hey.ui.Toast
+import co.peacehaven.hey.ui.Variant
+import co.peacehaven.hey.ui.theme.Body
+import co.peacehaven.hey.ui.theme.Display
+import co.peacehaven.hey.ui.theme.HeyColors
+import co.peacehaven.hey.ui.theme.HeyType
+import co.peacehaven.hey.ui.theme.Mono
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import java.time.LocalDate
+import kotlinx.coroutines.delay
+
+/*
+ * Onboarding: welcome + phone, code, profile basics. The face and ID checks that follow are in Verification.kt.
+ * One decision per screen; the primary button sits at the bottom, above the keyboard. See DESIGN.md.
+ */
+
+// ---- shared field styling (used by many screens) ---------------------------------------------
+
+/** Colours for every OutlinedTextField in the app: ink border when focused, quiet line otherwise, cobalt cursor. */
+@Composable
+fun heyFieldColors() = OutlinedTextFieldDefaults.colors(
+    focusedTextColor = HeyColors.Ink,
+    unfocusedTextColor = HeyColors.Ink,
+    disabledTextColor = HeyColors.Slate,
+    focusedContainerColor = HeyColors.Surface,
+    unfocusedContainerColor = HeyColors.Surface,
+    disabledContainerColor = HeyColors.Ground,
+    cursorColor = HeyColors.Cobalt,
+    errorCursorColor = HeyColors.Danger,
+    selectionColors = TextSelectionColors(handleColor = HeyColors.Cobalt, backgroundColor = HeyColors.Cobalt.copy(alpha = 0.22f)),
+    focusedBorderColor = HeyColors.Ink,
+    unfocusedBorderColor = HeyColors.LineStrong,
+    disabledBorderColor = HeyColors.Line,
+    errorBorderColor = HeyColors.Danger,
+    focusedLabelColor = HeyColors.Ink,
+    unfocusedLabelColor = HeyColors.Slate,
+    focusedPlaceholderColor = HeyColors.SlateLight,
+    unfocusedPlaceholderColor = HeyColors.SlateLight,
+    focusedSupportingTextColor = HeyColors.Slate,
+    unfocusedSupportingTextColor = HeyColors.Slate,
+    focusedPrefixColor = HeyColors.Slate,
+    unfocusedPrefixColor = HeyColors.Slate,
+)
+
+/** Text style for fields: 16 sp Figtree, ink. */
+val fieldText = TextStyle(fontFamily = Body, fontSize = 16.sp, color = HeyColors.Ink)
+
+// ---- small private building blocks ----------------------------------------------------------
+
+/** Onboarding headline: Display, Hero size. */
+@Composable
+internal fun OnbHero(text: String, modifier: Modifier = Modifier, color: Color = HeyColors.Ink, align: TextAlign? = null) {
+    T(
+        text, modifier.semantics { heading() },
+        size = HeyType.Hero, weight = FontWeight.Bold, family = Display, color = color, align = align,
+        lineHeight = 32.sp, letterSpacing = (-0.3).sp,
+    )
+}
+
+/** 12 sp slate note under a primary button. */
+@Composable
+internal fun Footnote(text: String, modifier: Modifier = Modifier, color: Color = HeyColors.Slate) {
+    T(text, modifier.fillMaxWidth(), size = HeyType.Caption, color = color, align = TextAlign.Center, lineHeight = 16.sp)
+}
+
+/** Inline error, announced by screen readers. */
+@Composable
+internal fun FieldError(text: String?) {
+    if (text == null) return
+    T(
+        text, Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+        size = HeyType.Secondary, weight = FontWeight.Medium, color = HeyColors.Danger, lineHeight = 19.sp,
+    )
+}
+
+/** A cobalt text action with a 48 dp touch target. */
+@Composable
+internal fun TextLink(label: String, onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true, size: TextUnit = 15.sp) {
+    Box(
+        modifier
+            .heightIn(min = 48.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .padding(horizontal = 6.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        T(label, size = size, weight = FontWeight.SemiBold, color = if (enabled) HeyColors.Cobalt else HeyColors.SlateLight, maxLines = 1)
+    }
+}
+
+/** The back arrow row at the top of a light onboarding screen (ScreenTopBar without a title). */
+@Composable
+internal fun BackRow(onBack: () -> Unit, label: String = "Back") {
+    Row(
+        Modifier.fillMaxWidth().statusBarsPadding().height(64.dp).padding(horizontal = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        IconBtn(Icons.AutoMirrored.Outlined.ArrowBack, label, onBack, tint = HeyColors.Ink)
+    }
+}
+
+// ---- flag emoji from ISO 3166-1 alpha-2 country code ------------------------------------------
+
+/** Converts a two-letter country code (e.g. "IN") to its flag emoji. */
+private fun flagEmoji(countryCode: String): String {
+    if (countryCode.length != 2) return ""
+    val first = 0x1F1E6 - 'A'.code + countryCode[0].uppercaseChar().code
+    val second = 0x1F1E6 - 'A'.code + countryCode[1].uppercaseChar().code
+    return String(intArrayOf(first, second), 0, 2)
+}
+
+// ---- 1. welcome: the server address, then Log in or Create account (7.3 §F) ---------------------
+
+/**
+ * 7.3 §F: the first screen. The server address (collapsed once it is known), then one decision: **Log in** or
+ * **Create account**. Whichever is chosen goes with every `/api/auth/start` as `intent`, so the server can say
+ * "no account on this number" or "this number already has one" instead of quietly doing the other thing.
+ */
+@Composable
+fun WelcomeScreen(vm: HeyViewModel) {
+    StatusBarIcons(darkIcons = false)
+    val busy = vm.busy
+    val server = vm.server
+    var showServerField by remember { mutableStateOf(server.isBlank()) }
+
+    LaunchedEffect(Unit) {
+        vm.error = null
+        if (server.isNotBlank()) vm.loadCountries()
+    }
+
+    fun choose(intent: AuthIntent) {
+        if (busy) return
+        // 8.0: an https-only build says so about an http:// address here, before anything is tried.
+        vm.serverAddressProblem()?.let { vm.error = it; return }
+        if (!vm.serverValidated) vm.validateServer()
+        vm.chooseIntent(intent)
+    }
+
+    Column(Modifier.fillMaxSize().background(HeyColors.Surface).imePadding()) {
+        Box(Modifier.fillMaxWidth().weight(0.5f).background(HeyColors.Ink)) {
+            CipherField(Modifier.matchParentSize(), preset = CipherPreset.Full)
+            Column(Modifier.fillMaxSize().statusBarsPadding().padding(start = 24.dp, end = 24.dp, top = 20.dp, bottom = 24.dp)) {
+                Logo(56.dp, light = true)
+                Spacer(Modifier.weight(1f))
+                OnbHero("Private by design.", color = HeyColors.White)
+                Spacer(Modifier.height(10.dp))
+                T(
+                    "Verified people. Private chats. Nothing you didn't accept.",
+                    size = 15.sp, color = HeyColors.OnDarkMuted, lineHeight = 21.sp,
+                )
+            }
+        }
+
+        Box(Modifier.fillMaxWidth().weight(0.5f).background(HeyColors.Ink)) {
+            Column(
+                Modifier
+                    .fillMaxSize()
+                    .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                    .background(HeyColors.Surface)
+                    .navigationBarsPadding(),
+            ) {
+                Column(
+                    Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .padding(start = 24.dp, end = 24.dp, top = 24.dp, bottom = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    if (showServerField || server.isBlank()) {
+                        OutlinedTextField(
+                            value = server,
+                            onValueChange = { vm.server = it.trim(); vm.error = null; vm.invalidateServer() },
+                            label = { T("Server address", size = 14.sp, color = HeyColors.Slate) },
+                            placeholder = { T("https://….trycloudflare.com", size = 14.sp, family = Mono, color = HeyColors.SlateLight) },
+                            singleLine = true,
+                            textStyle = fieldText.copy(fontFamily = Mono, fontSize = 14.sp),
+                            shape = RoundedCornerShape(14.dp),
+                            colors = heyFieldColors(),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Done),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    } else {
+                        ServerRow(server, onChange = { showServerField = true; vm.invalidateServer() })
+                    }
+                    FieldError(vm.error)
+                }
+
+                Column(
+                    Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, top = 4.dp, bottom = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Toast(vm.toast)
+                    HeyButton(
+                        AuthIntent.LOGIN.title,
+                        onClick = { choose(AuthIntent.LOGIN) },
+                        enabled = !busy && server.isNotBlank(),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    HeyButton(
+                        AuthIntent.SIGNUP.title,
+                        onClick = { choose(AuthIntent.SIGNUP) },
+                        variant = Variant.OUTLINE,
+                        enabled = !busy && server.isNotBlank(),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Footnote("Creating an account takes a few minutes: your name, a photo of your face and a photo of your ID.")
+                }
+            }
+        }
+    }
+}
+
+// ---- 2. phone number ---------------------------------------------------------------------------
+
+@Composable
+fun PhoneScreen(vm: HeyViewModel) {
+    StatusBarIcons(darkIcons = false)
+    val keyboard = LocalSoftwareKeyboardController.current
+    val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+    val busy = vm.busy
+    val server = vm.server
+    var showServerField by remember { mutableStateOf(server.isBlank()) }
+    // 7.3 §F: which way the person came in. Null only if an older session left the stage behind.
+    val intent = vm.authIntent
+    val offer = vm.signInOffer
+
+    // Load countries on first compose (server may already be set from a previous session), and the version of the
+    // legal pages, which is what the ticked box is recorded as (8.0 §A).
+    LaunchedEffect(server) {
+        if (server.isNotBlank()) {
+            vm.loadCountries()
+            vm.loadLegalVersion()
+        }
+    }
+
+    /** Is everything but the consent box ready? The number is the only field Continue needs. */
+    val ready = server.isNotBlank() && vm.phone.filter { it.isDigit() }.length >= 6
+
+    /** One Continue button handles everything: validates server if needed, then sends the OTP. */
+    fun submit() {
+        if (vm.busy) return
+        if (!vm.termsAccepted) { vm.error = Terms.blockedReason(accepted = false, ready = true); return }
+        keyboard?.hide()
+        // If server isn't saved yet, validate it first (the callback in VM sends the OTP next)
+        if (!vm.serverValidated) {
+            vm.validateServerThenSignIn()
+        } else {
+            vm.startSignIn()
+        }
+    }
+
+    val title = intent?.title ?: "Sign in"
+    Column(Modifier.fillMaxSize().background(HeyColors.Surface).imePadding()) {
+        // Ink band with the step's name and the way back to Log in / Create account. Collapses while typing.
+        if (imeVisible) {
+            Column(
+                Modifier.fillMaxWidth().background(HeyColors.Ink).statusBarsPadding().padding(start = 24.dp, end = 24.dp, top = 16.dp, bottom = 20.dp),
+            ) {
+                OnbHero(title, color = HeyColors.White)
+            }
+        } else {
+            Box(Modifier.fillMaxWidth().weight(0.42f).background(HeyColors.Ink)) {
+                CipherField(Modifier.matchParentSize(), preset = CipherPreset.Full)
+                Column(Modifier.fillMaxSize().statusBarsPadding()) {
+                    Row(Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        IconBtn(Icons.AutoMirrored.Outlined.ArrowBack, "Back to Log in or Create account", { vm.backToWelcome() }, tint = HeyColors.White)
+                    }
+                    Column(Modifier.fillMaxSize().padding(start = 24.dp, end = 24.dp, bottom = 24.dp)) {
+                        Spacer(Modifier.weight(1f))
+                        OnbHero(title, color = HeyColors.White)
+                        Spacer(Modifier.height(10.dp))
+                        T(
+                            if (intent == AuthIntent.SIGNUP) "A new Hey account on this number."
+                            else "Back into your Hey account.",
+                            size = 15.sp, color = HeyColors.OnDarkMuted, lineHeight = 21.sp,
+                        )
+                    }
+                }
+            }
+        }
+
+        // The sheet: ink behind it so its rounded corners sit on the welcome band.
+        Box(Modifier.fillMaxWidth().weight(if (imeVisible) 1f else 0.58f).background(HeyColors.Ink)) {
+            Column(
+                Modifier
+                    .fillMaxSize()
+                    .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                    .background(HeyColors.Surface)
+                    .navigationBarsPadding(),
+            ) {
+                Column(
+                    Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .padding(start = 24.dp, end = 24.dp, top = 28.dp, bottom = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                ) {
+                    T(
+                        "Your phone number", Modifier.semantics { heading() },
+                        size = HeyType.Headline, weight = FontWeight.SemiBold, color = HeyColors.Ink,
+                    )
+
+                    // Server address: collapsed when already set, expandable via "Change"
+                    if (showServerField || server.isBlank()) {
+                        OutlinedTextField(
+                            value = server,
+                            onValueChange = { vm.server = it.trim(); vm.error = null; vm.invalidateServer() },
+                            label = { T("Server address", size = 14.sp, color = HeyColors.Slate) },
+                            placeholder = { T("https://….trycloudflare.com", size = 14.sp, family = Mono, color = HeyColors.SlateLight) },
+                            singleLine = true,
+                            textStyle = fieldText.copy(fontFamily = Mono, fontSize = 14.sp),
+                            shape = RoundedCornerShape(14.dp),
+                            colors = heyFieldColors(),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next),
+                            keyboardActions = KeyboardActions(onNext = { /* focus moves to phone field */ }),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    } else {
+                        ServerRow(server, onChange = { showServerField = true; vm.invalidateServer() })
+                    }
+
+                    // Phone entry: ALWAYS visible (not hidden behind server validation)
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.Bottom,
+                    ) {
+                        CountryPicker(
+                            dialCode = vm.countryCode,
+                            countries = vm.countries,
+                            loading = vm.countriesLoading,
+                            onRetry = { vm.loadCountries() },
+                            onPick = { dialCode -> vm.countryCode = dialCode; vm.error = null },
+                        )
+                        OutlinedTextField(
+                            value = vm.phone,
+                            onValueChange = { v -> vm.phone = v.filter { it.isDigit() }.take(15); vm.error = null },
+                            label = { T("Phone number", size = 14.sp, color = HeyColors.Slate) },
+                            placeholder = { T("98765 43210", size = 16.sp, color = HeyColors.SlateLight) },
+                            singleLine = true,
+                            textStyle = fieldText,
+                            shape = RoundedCornerShape(14.dp),
+                            colors = heyFieldColors(),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone, imeAction = ImeAction.Done),
+                            keyboardActions = KeyboardActions(onDone = { submit() }),
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+
+                    FieldError(vm.error)
+
+                    // 7.3 §F: the number doesn't suit the way in that was chosen — the server's own words, and
+                    // one button that carries the number over to the other way.
+                    if (offer != null) {
+                        Column(
+                            Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(HeyColors.Ground).padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            T(
+                                offer.message,
+                                Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                                size = HeyType.Secondary, weight = FontWeight.Medium, color = HeyColors.Ink, lineHeight = 20.sp,
+                            )
+                            HeyButton(offer.label, onClick = { vm.switchIntent() }, enabled = !busy, small = true, modifier = Modifier.fillMaxWidth())
+                        }
+                    }
+                }
+
+                Column(
+                    Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, top = 4.dp, bottom = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    // 8.0 §A: the real checkbox. Unticked, never remembered, and Continue does not work without it.
+                    TermsConsent(vm)
+                    val blocked = Terms.blockedReason(accepted = vm.termsAccepted, ready = ready)
+                    if (blocked != null) {
+                        T(
+                            blocked,
+                            Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite },
+                            size = HeyType.Caption, color = HeyColors.Slate, align = TextAlign.Center, lineHeight = 16.sp,
+                        )
+                    }
+                    Toast(vm.toast)
+                    HeyButton(
+                        if (busy) "Sending code…" else "Continue",
+                        onClick = { submit() },
+                        enabled = Terms.canContinue(accepted = vm.termsAccepted, busy = busy, ready = ready),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Footnote("Your number is never shown to anyone.")
+                }
+            }
+        }
+    }
+}
+
+/** The server address, collapsed: "Server · host" and a Change action. */
+@Composable
+private fun ServerRow(server: String, onChange: () -> Unit) {
+    val host = server.removePrefix("https://").removePrefix("http://").trimEnd('/')
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(HeyColors.Ground)
+            .clickable(onClickLabel = "Change server", role = Role.Button, onClick = onChange)
+            .padding(start = 14.dp, end = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        T("Server · $host", Modifier.weight(1f), size = 13.sp, family = Mono, color = HeyColors.Slate, maxLines = 1)
+        T("Change", size = 14.sp, weight = FontWeight.SemiBold, color = HeyColors.Cobalt)
+    }
+}
+
+/** Country code button (56 dp, same height as the field) that opens a searchable bottom sheet. */
+@Composable
+private fun CountryPicker(
+    dialCode: String,
+    countries: List<CountryInfo>,
+    loading: Boolean,
+    onRetry: () -> Unit,
+    onPick: (String) -> Unit,
+) {
+    var open by remember { mutableStateOf(false) }
+    // Find the country for the current dial code to show its flag
+    val current = countries.firstOrNull { it.dialCode == dialCode }
+    val flag = current?.let { flagEmoji(it.code) } ?: ""
+
+    Box {
+        Row(
+            Modifier
+                .height(56.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .border(if (open) 2.dp else 1.dp, if (open) HeyColors.Ink else HeyColors.LineStrong, RoundedCornerShape(14.dp))
+                .clickable(onClickLabel = "Change country", role = Role.Button) { open = true; if (countries.isEmpty()) onRetry() }
+                .padding(start = 14.dp, end = 8.dp)
+                .semantics { contentDescription = "Country code $dialCode" },
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            if (flag.isNotEmpty()) T(flag, size = 20.sp)
+            T(dialCode, size = 16.sp, family = Mono, color = HeyColors.Ink)
+            Icon(Icons.Outlined.KeyboardArrowDown, contentDescription = null, tint = HeyColors.Slate, modifier = Modifier.size(20.dp))
+        }
+    }
+
+    if (open) {
+        CountryPickerSheet(
+            countries = countries,
+            selectedDialCode = dialCode,
+            loading = loading,
+            onRetry = onRetry,
+            onPick = { code -> onPick(code); open = false },
+            onDismiss = { open = false },
+        )
+    }
+}
+
+/** Full-screen searchable country picker dialog. */
+@Composable
+private fun CountryPickerSheet(
+    countries: List<CountryInfo>,
+    selectedDialCode: String,
+    loading: Boolean,
+    onRetry: () -> Unit,
+    onPick: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var query by remember { mutableStateOf("") }
+    val filtered = remember(query, countries) {
+        if (query.isBlank()) countries
+        else {
+            val q = query.trim().lowercase()
+            countries.filter { c ->
+                c.name.lowercase().contains(q) || c.dialCode.contains(q)
+            }
+        }
+    }
+
+    androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .heightIn(max = 480.dp)
+                .clip(RoundedCornerShape(20.dp))
+                .background(HeyColors.Surface)
+                .padding(top = 20.dp, bottom = 8.dp),
+        ) {
+            T(
+                "Choose your country",
+                Modifier.padding(horizontal = 20.dp).semantics { heading() },
+                size = HeyType.Headline, weight = FontWeight.SemiBold, color = HeyColors.Ink,
+            )
+            Spacer(Modifier.height(12.dp))
+
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                placeholder = { T("Search by name or dial code", size = 14.sp, color = HeyColors.SlateLight) },
+                singleLine = true,
+                textStyle = fieldText.copy(fontSize = 14.sp),
+                shape = RoundedCornerShape(12.dp),
+                colors = heyFieldColors(),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
+            )
+            Spacer(Modifier.height(8.dp))
+
+            // 8.0: the list used to be silently empty when the fetch had failed, with no way to ask again —
+            // and the picker is the only way to change the dial code, so the person was stuck on the default.
+            if (filtered.isEmpty()) {
+                Column(
+                    Modifier.weight(1f).fillMaxWidth().padding(horizontal = 24.dp, vertical = 20.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterVertically),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    T(
+                        when {
+                            loading -> "Loading countries…"
+                            countries.isEmpty() -> "Couldn't load the country list from your Hey server."
+                            else -> "No country matches “${query.trim()}”."
+                        },
+                        size = HeyType.Secondary, color = HeyColors.Slate, align = TextAlign.Center, lineHeight = 20.sp,
+                    )
+                    if (countries.isEmpty() && !loading) {
+                        HeyButton("Try again", onClick = onRetry, small = true)
+                    }
+                }
+            } else {
+                val scrollState = rememberLazyListState()
+                LazyColumn(
+                    state = scrollState,
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                ) {
+                    items(filtered, key = { it.code }) { c ->
+                        val selected = c.dialCode == selectedDialCode
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .clickable(onClickLabel = "Choose ${c.name}", role = Role.Button) { onPick(c.dialCode) }
+                                .padding(horizontal = 20.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            T(flagEmoji(c.code), size = 22.sp)
+                            T(c.name, Modifier.weight(1f), size = 15.sp, color = HeyColors.Ink, maxLines = 1)
+                            T(c.dialCode, size = 14.sp, family = Mono, color = HeyColors.Slate)
+                            if (selected) {
+                                Icon(Icons.Outlined.Check, contentDescription = "Selected", tint = HeyColors.Cobalt, modifier = Modifier.size(20.dp))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ---- 2. verify code (can be skipped for now) ------------------------------------------------------
+
+private const val CODE_LENGTH = 6
+
+@Composable
+fun VerifyScreen(vm: HeyViewModel) {
+    StatusBarIcons(darkIcons = true)
+    var code by remember { mutableStateOf("") }
+    var seconds by remember { mutableIntStateOf(30) }
+    val focus = remember { FocusRequester() }
+    val keyboard = LocalSoftwareKeyboardController.current
+    val haptics = LocalHapticFeedback.current
+    val busy = vm.busy
+    val demo = vm.demoCode
+    val error = vm.error
+
+    LaunchedEffect(Unit) {
+        vm.error = null
+        runCatching { focus.requestFocus() }
+        keyboard?.show()
+    }
+    LaunchedEffect(seconds) {
+        if (seconds > 0) { delay(1000); seconds -= 1 }
+    }
+    LaunchedEffect(error) { if (error != null) code = "" }
+
+    fun verify(value: String) {
+        if (vm.busy || value.length < CODE_LENGTH) return
+        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+        vm.verify(value)
+    }
+
+    fun backToPhone() {
+        vm.error = null
+        vm.stage = Stage.PHONE
+    }
+
+    val shownPhone = run {
+        val p = vm.phone.filter { it.isDigit() }
+        "${vm.countryCode} " + if (p.length > 5) p.substring(0, 5) + " " + p.substring(5) else p
+    }
+
+    Column(Modifier.fillMaxSize().background(HeyColors.Surface).navigationBarsPadding().imePadding()) {
+        BackRow(onBack = { backToPhone() }, label = "Back to phone number")
+
+        Column(
+            Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp),
+        ) {
+            Spacer(Modifier.height(8.dp))
+            OnbHero("Enter the code")
+            Spacer(Modifier.height(4.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                T("Sent to $shownPhone", Modifier.weight(1f, fill = false), size = 15.sp, color = HeyColors.Slate, maxLines = 1)
+                TextLink("Edit", onClick = { backToPhone() })
+            }
+            Spacer(Modifier.height(20.dp))
+
+            BasicTextField(
+                value = code,
+                onValueChange = { v ->
+                    val d = v.filter { it.isDigit() }.take(CODE_LENGTH)
+                    code = d
+                    vm.error = null
+                    if (d.length == CODE_LENGTH) verify(d)
+                },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword, imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { verify(code) }),
+                singleLine = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .focusRequester(focus)
+                    .semantics { contentDescription = "Six-digit code" },
+                decorationBox = { _ -> CodeBoxes(code, active = !busy, error = error != null) },
+            )
+
+            Spacer(Modifier.height(12.dp))
+            FieldError(error)
+
+            if (seconds > 0) {
+                T(
+                    "Resend code in 0:${seconds.toString().padStart(2, '0')}",
+                    Modifier.heightIn(min = 48.dp).padding(top = 14.dp),
+                    size = 15.sp, color = HeyColors.Slate,
+                )
+            } else {
+                TextLink(
+                    "Resend code",
+                    onClick = { seconds = 30; code = ""; vm.startSignIn() },
+                    modifier = Modifier.offset(x = (-6).dp),
+                    enabled = !busy,
+                )
+            }
+
+            if (demo != null) {
+                Spacer(Modifier.height(12.dp))
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 52.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(HeyColors.Ground)
+                        .padding(start = 14.dp, end = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    T("Test code", size = 13.sp, color = HeyColors.Slate)
+                    Spacer(Modifier.width(10.dp))
+                    T(demo, Modifier.weight(1f), size = 15.sp, family = Mono, color = HeyColors.Ink, letterSpacing = 2.sp, maxLines = 1)
+                    TextLink("Fill in", onClick = { code = demo; verify(demo) }, enabled = !busy)
+                }
+            }
+            Spacer(Modifier.height(16.dp))
+        }
+
+        Column(
+            Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, top = 8.dp, bottom = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Toast(vm.toast)
+            HeyButton(
+                if (busy) "Verifying…" else "Verify",
+                onClick = { verify(code) },
+                enabled = code.length == CODE_LENGTH && !busy,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            if (demo != null) {
+                HeyButton(
+                    "Skip for now",
+                    onClick = { code = demo; verify(demo) },
+                    variant = Variant.GHOST,
+                    enabled = !busy,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        }
+    }
+}
+
+/** Six 52 dp boxes on Ground; the next box to fill gets a 2 dp ink border. */
+@Composable
+private fun CodeBoxes(code: String, active: Boolean, error: Boolean) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        repeat(CODE_LENGTH) { i ->
+            val current = active && (i == code.length || (code.length == CODE_LENGTH && i == CODE_LENGTH - 1))
+            val shape = RoundedCornerShape(14.dp)
+            Box(
+                Modifier
+                    .weight(1f, fill = false)
+                    .size(52.dp)
+                    .clip(shape)
+                    .background(HeyColors.Ground)
+                    .then(
+                        if (current) Modifier.border(2.dp, if (error) HeyColors.Danger else HeyColors.Ink, shape)
+                        else Modifier
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                T(code.getOrNull(i)?.toString() ?: "", size = 22.sp, family = Mono, weight = FontWeight.Medium, color = HeyColors.Ink)
+            }
+        }
+    }
+}
+
+// ---- 3. name + username + date of birth (4. face and 5. ID live in Verification.kt) -----------------------------
+
+@Composable
+fun UsernameScreen(vm: HeyViewModel) {
+    StatusBarIcons(darkIcons = true)
+    val me = vm.me
+    var name by remember { mutableStateOf(me?.name ?: "") }
+    var username by remember { mutableStateOf(me?.username ?: "") }
+    var headline by remember { mutableStateOf(me?.headline ?: "") }
+    var dob by remember { mutableStateOf(Dob.parse(me?.dob)) }
+    var check by remember { mutableStateOf<Pair<Boolean, String?>?>(null) }
+    val keyboard = LocalSoftwareKeyboardController.current
+    val busy = vm.busy
+
+    LaunchedEffect(username) {
+        check = null
+        val u = username.trim().lowercase()
+        if (u.length < 3) return@LaunchedEffect
+        delay(400)
+        check = vm.checkUsername(u)
+    }
+    LaunchedEffect(Unit) { vm.error = null }
+
+    val result = check
+    // 7.1: the date of birth is required (13 or older); the ID check compares it with the ID.
+    val dobProblem = if (dob == null) null else Dob.problem(dob, LocalDate.now())
+    val canContinue = !busy && name.isNotBlank() && username.length >= 3 && result?.first != false && dob != null && dobProblem == null
+
+    fun submit() {
+        if (!canContinue) return
+        keyboard?.hide()
+        vm.submitProfileBasics(name, username, headline, dob)
+    }
+
+    Column(Modifier.fillMaxSize().background(HeyColors.Surface).statusBarsPadding().navigationBarsPadding().imePadding()) {
+        Column(
+            Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(start = 24.dp, end = 24.dp, top = 40.dp, bottom = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            OnbHero("Set up your profile", Modifier.padding(bottom = 8.dp))
+
+            OutlinedTextField(
+                value = name,
+                onValueChange = { name = it.take(80); vm.error = null },
+                label = { T("Full name", size = 14.sp, color = HeyColors.Slate) },
+                singleLine = true,
+                textStyle = fieldText,
+                shape = RoundedCornerShape(14.dp),
+                colors = heyFieldColors(),
+                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words, imeAction = ImeAction.Next),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = username,
+                onValueChange = { v -> username = v.lowercase().filter { c -> c.isLetterOrDigit() || c == '_' || c == '.' }.take(32); vm.error = null },
+                label = { T("Username", size = 14.sp, color = HeyColors.Slate) },
+                prefix = { T("@", size = 16.sp, family = Mono, color = HeyColors.Slate) },
+                singleLine = true,
+                textStyle = fieldText.copy(fontFamily = Mono),
+                supportingText = {
+                    when {
+                        username.length in 1..2 -> T("At least 3 characters", size = HeyType.Caption, color = HeyColors.Slate)
+                        result == null -> T("Letters, numbers, dots and underscores", size = HeyType.Caption, color = HeyColors.Slate)
+                        result.first -> T("@$username is available", size = HeyType.Caption, weight = FontWeight.Medium, color = HeyColors.Success)
+                        else -> T(result.second ?: "Not available", size = HeyType.Caption, weight = FontWeight.Medium, color = HeyColors.Danger)
+                    }
+                },
+                isError = result?.first == false,
+                shape = RoundedCornerShape(14.dp),
+                colors = heyFieldColors(),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii, imeAction = ImeAction.Next),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            DobField(
+                value = dob,
+                onChange = { dob = it; vm.error = null; keyboard?.hide() },
+                error = dobProblem,
+                enabled = !busy,
+            )
+            OutlinedTextField(
+                value = headline,
+                onValueChange = { headline = it.take(120) },
+                label = { T("Headline (optional)", size = 14.sp, color = HeyColors.Slate) },
+                placeholder = { T("e.g. CEO at Peacehaven", size = 16.sp, color = HeyColors.SlateLight) },
+                singleLine = true,
+                textStyle = fieldText,
+                shape = RoundedCornerShape(14.dp),
+                colors = heyFieldColors(),
+                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences, imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { submit() }),
+                modifier = Modifier.fillMaxWidth(),
+            )
+
+            FieldError(vm.error)
+        }
+
+        Column(
+            Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, top = 8.dp, bottom = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Toast(vm.toast)
+            HeyButton(
+                if (busy) "Saving…" else "Continue",
+                onClick = { submit() },
+                enabled = canContinue,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Footnote("You can add a photo, bio and work details later.")
+        }
+    }
+}

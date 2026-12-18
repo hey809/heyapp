@@ -1,0 +1,140 @@
+{
+ "dataset": "LFW, standard pairs.txt (10 folds x 300 same + 300 different)",
+ "images": 7701,
+ "faces_found": 7701,
+ "pairs_same": 3000,
+ "pairs_different": 3000,
+ "ms_per_image_detect_align_embed": 15.4,
+ "thresholds": {
+  "0.3": {
+   "TAR": 0.9923,
+   "FAR": 0.00667,
+   "false_accepts": 20,
+   "accuracy": 0.9928
+  },
+  "0.363": {
+   "TAR": 0.9867,
+   "FAR": 0.00033,
+   "false_accepts": 1,
+   "accuracy": 0.9932
+  },
+  "0.4": {
+   "TAR": 0.979,
+   "FAR": 0.0,
+   "false_accepts": 0,
+   "accuracy": 0.9895
+  },
+  "0.42": {
+   "TAR": 0.9703,
+   "FAR": 0.0,
+   "false_accepts": 0,
+   "accuracy": 0.9852
+  },
+  "0.45": {
+   "TAR": 0.9577,
+   "FAR": 0.0,
+   "false_accepts": 0,
+   "accuracy": 0.9788
+  },
+  "0.5": {
+   "TAR": 0.917,
+   "FAR": 0.0,
+   "false_accepts": 0,
+   "accuracy": 0.9585
+  }
+ },
+ "score_same_pct_1_5_50": [
+  0.3454,
+  0.4615,
+  0.6687
+ ],
+ "score_diff_pct_50_95_99_max": [
+  0.0814,
+  0.225,
+  0.2849,
+  0.3784
+ ],
+ "yaw_abs_pct_50_90_99": [
+  0.0895,
+  0.2477,
+  0.4796
+ ],
+ "pitch_pct_1_50_99": [
+  0.4601,
+  0.5652,
+  0.6591
+ ],
+ "sharpness_pct_1_5_50": [
+  35.0619,
+  54.6085,
+  139.2092
+ ],
+ "brightness_pct_1_50_99": [
+  73.8111,
+  126.5616,
+  176.8857
+ ],
+ "face_px_pct_1_50": [
+  77.0,
+  93.0
+ ],
+ "sharpness_after_blur": {
+  "1.0": {
+   "n": 963,
+   "pct_50_95": [
+    50.4698,
+    114.2175
+   ]
+  },
+  "2.0": {
+   "n": 963,
+   "pct_50_95": [
+    16.7871,
+    35.4475
+   ]
+  },
+  "3.0": {
+   "n": 963,
+   "pct_50_95": [
+    8.3908,
+    17.3479
+   ]
+  }
+ },
+ "tilted_photo": {
+  "n": 2889,
+  "yaw_shift_pct_50_95_99_max": [
+   0.0362,
+   0.1194,
+   0.1826,
+   0.3127
+  ],
+  "pitch_shift_pct_50_95_99_max": [
+   0.0302,
+   0.092,
+   0.1181,
+   0.1794
+  ],
+  "same_person_score_pct_1_50": [
+   0.7758,
+   0.9133
+  ]
+ },
+ "minifasnet_real_prob_on_lfw": {
+  "n": 1926,
+  "pct_5_25_50": [
+   0.2128,
+   0.8454,
+   0.9816
+  ],
+  "share_below_0.5": 0.0924
+ },
+ "TAR@FAR=0.01": {
+  "threshold": 0.2853,
+  "TAR": 0.993
+ },
+ "TAR@FAR=0.001": {
+  "threshold": 0.3554,
+  "TAR": 0.9877
+ }
+}

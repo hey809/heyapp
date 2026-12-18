@@ -1,0 +1,203 @@
+import SwiftUI
+
+/// Button styles (DESIGN.md: PRIMARY is Ink).
+enum HeyButtonVariant {
+    /// Ink fill, white text.
+    case primary
+    /// White fill, Ink text, strong outline.
+    case outline
+    /// No fill, Cobalt text.
+    case ghost
+    /// White fill, red text (destructive, after a confirm).
+    case danger
+    /// White fill, Ink text (on Ink surfaces).
+    case white
+    /// No fill, white text, faint outline (on Ink surfaces).
+    case ghostLight
+}
+
+/// The one button: 50 pt (36 pt small), rounded 14 (10), says exactly what happens ("Send request", "Accept").
+struct HeyButton: View {
+    let label: String
+    var variant: HeyButtonVariant = .primary
+    var small: Bool = false
+    var icon: String? = nil
+    var enabled: Bool = true
+    var fullWidth: Bool = false
+    var loading: Bool = false
+    let action: () -> Void
+
+    /// A button labelled `label` (SF Symbol `icon` optional). `loading` shows a spinner instead of the icon.
+    init(_ label: String, variant: HeyButtonVariant = .primary, small: Bool = false, icon: String? = nil,
+         enabled: Bool = true, fullWidth: Bool = false, loading: Bool = false, action: @escaping () -> Void) {
+        self.label = label; self.variant = variant; self.small = small; self.icon = icon
+        self.enabled = enabled; self.fullWidth = fullWidth; self.loading = loading; self.action = action
+    }
+
+    private var colors: (bg: Color, fg: Color, outline: Color) {
+        switch variant {
+        case .primary: return (HeyColors.ink, .white, HeyColors.ink)
+        case .outline: return (.white, HeyColors.ink, HeyColors.lineStrong)
+        case .ghost: return (.clear, HeyColors.cobalt, .clear)
+        case .danger: return (.white, HeyColors.danger, HeyColors.line)
+        case .white: return (.white, HeyColors.ink, .white)
+        case .ghostLight: return (.clear, .white, Color.white.opacity(0.3))
+        }
+    }
+
+    var body: some View {
+        let c = colors
+        let radius: CGFloat = small ? 10 : 14
+        Button(action: action) {
+            HStack(spacing: 8) {
+                if loading {
+                    ProgressView().tint(c.fg)
+                } else if let icon {
+                    Image(systemName: icon).font(.system(size: 16, weight: .semibold))
+                }
+                Text(label)
+                    // Dynamic Type: a fixed height with lineLimit(1) clipped long labels ("Agree and continue",
+                    // "Use a different ID") at the larger accessibility sizes. The button now grows instead.
+                    .font(HeyFont.body(small ? 14 : 16, .semibold, relativeTo: .headline))
+                    .lineLimit(2)
+                    .minimumScaleFactor(0.85)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .foregroundColor(c.fg)
+            .padding(.horizontal, small ? 14 : 20)
+            .padding(.vertical, small ? 6 : 8)
+            .frame(minHeight: small ? 36 : 50)
+            .frame(maxWidth: fullWidth ? .infinity : nil)
+            .background(RoundedRectangle(cornerRadius: radius).fill(c.bg))
+            .overlay(RoundedRectangle(cornerRadius: radius).stroke(c.outline, lineWidth: 1))
+            .contentShape(RoundedRectangle(cornerRadius: radius))
+        }
+        .buttonStyle(PressFadeStyle())
+        .disabled(!enabled)
+        .opacity(enabled ? 1 : 0.45)
+    }
+}
+
+/// Pressed = slightly faded (instant feedback, < 150 ms).
+struct PressFadeStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .opacity(configuration.isPressed ? 0.7 : 1)
+            .animation(HeyMotion.small, value: configuration.isPressed)
+    }
+}
+
+/// A round icon button with an accessibility label. At least 44 × 44 pt.
+struct IconBtn: View {
+    let systemName: String
+    let label: String
+    var tint: Color = HeyColors.slate
+    var size: CGFloat = HeySpace.touch
+    var background: Color = .clear
+    let action: () -> Void
+
+    /// `systemName` is an SF Symbol; `label` is read by VoiceOver.
+    init(_ systemName: String, label: String, tint: Color = HeyColors.slate, size: CGFloat = HeySpace.touch,
+         background: Color = .clear, action: @escaping () -> Void) {
+        self.systemName = systemName; self.label = label; self.tint = tint
+        self.size = max(size, HeySpace.touch); self.background = background; self.action = action
+    }
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: systemName)
+                .font(.system(size: 20, weight: .regular))
+                .foregroundColor(tint)
+                .frame(width: size, height: size)
+                .background(Circle().fill(background))
+                .contentShape(Circle())
+        }
+        .buttonStyle(PressFadeStyle())
+        .accessibilityLabel(label)
+    }
+}
+
+/// Rounded search field (46 pt) on Ground. Placeholder says what can be searched.
+struct SearchField: View {
+    @Binding var text: String
+    let placeholder: String
+    var autoFocus: Bool = false
+    var onSubmit: (() -> Void)? = nil
+    @FocusState private var focused: Bool
+
+    /// A search field bound to `text`.
+    init(text: Binding<String>, placeholder: String, autoFocus: Bool = false, onSubmit: (() -> Void)? = nil) {
+        _text = text
+        self.placeholder = placeholder
+        self.autoFocus = autoFocus
+        self.onSubmit = onSubmit
+    }
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "magnifyingglass").foregroundColor(HeyColors.slate).font(.system(size: 17))
+            TextField("", text: $text, prompt: Text(placeholder).foregroundColor(HeyColors.slateLight))
+                .font(HeyFont.body(HeyType.body))
+                .foregroundColor(HeyColors.ink)
+                .focused($focused)
+                .submitLabel(.search)
+                .autocorrectionDisabled()
+                .textInputAutocapitalization(.never)
+                .onSubmit { onSubmit?() }
+                .accessibilityLabel(placeholder)
+            if !text.isEmpty {
+                IconBtn("xmark.circle.fill", label: "Clear search", tint: HeyColors.slateLight, size: 40) { text = "" }
+            }
+        }
+        .padding(.leading, 14)
+        .padding(.trailing, 4)
+        .padding(.vertical, 4)
+        .frame(minHeight: 46) // grows with Dynamic Type instead of clipping the text
+        .background(Capsule().fill(HeyColors.ground))
+        .onAppear { if autoFocus { DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { focused = true } } }
+    }
+}
+
+/// Floating action button: 56 pt Ink rounded square, bottom-right, one per tab.
+struct Fab: View {
+    let systemName: String
+    let label: String
+    let action: () -> Void
+
+    /// A FAB with an SF Symbol and a VoiceOver label.
+    init(_ systemName: String, label: String, action: @escaping () -> Void) {
+        self.systemName = systemName; self.label = label; self.action = action
+    }
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: systemName)
+                .font(.system(size: 22, weight: .medium))
+                .foregroundColor(.white)
+                .frame(width: 56, height: 56)
+                .background(RoundedRectangle(cornerRadius: 18).fill(HeyColors.ink))
+                .shadow(color: .black.opacity(0.18), radius: 8, y: 3)
+        }
+        .buttonStyle(PressFadeStyle())
+        .accessibilityLabel(label)
+        .padding(16)
+    }
+}
+
+/// Small rounded label (rarely used).
+struct Chip: View {
+    let label: String
+    var bg: Color = HeyColors.ground
+    var fg: Color = HeyColors.slate
+
+    var body: some View {
+        Text(label)
+            .font(HeyFont.body(12, .semibold, relativeTo: .caption))
+            .foregroundColor(fg)
+            .lineLimit(1)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .background(RoundedRectangle(cornerRadius: 6).fill(bg))
+    }
+}

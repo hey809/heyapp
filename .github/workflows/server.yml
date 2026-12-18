@@ -1,0 +1,92 @@
+# Run the Hey server's test suite. Linux, billed at 1x, a couple of minutes — run it on every push.
+#
+# Two jobs on purpose. The suite picks SQLite unless TEST_DATABASE_URL is set, and SQLite silently
+# ignores things PostgreSQL enforces — column length limits, index size limits, stricter types. A real
+# bug shipped that way once: `devices.push_token` was VARCHAR(200) with an index on it, every test passed
+# on SQLite, and it would have failed on the production database as soon as an Android push token arrived.
+# So PostgreSQL runs too, and it is the one that must stay green before a release.
+
+name: Server
+
+on:
+  push:
+    branches: [main]
+    paths: ['server/**', '.github/workflows/server.yml']
+  pull_request:
+    paths: ['server/**', '.github/workflows/server.yml']
+  workflow_dispatch:
+
+concurrency:
+  group: server-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: server
+
+jobs:
+  sqlite:
+    name: Tests (SQLite)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: server/requirements.txt
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install pytest pytest-asyncio aiosqlite
+      - name: Tests
+        run: python -m pytest -q tests -p no:cacheprovider
+
+  postgres:
+    name: Tests (PostgreSQL)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: hey_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: server/requirements.txt
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install pytest pytest-asyncio
+      - name: Tests
+        env:
+          TEST_DATABASE_URL: postgresql+asyncpg://postgres:postgres@localhost:5432/hey_test
+        run: python -m pytest -q tests -p no:cacheprovider
+
+  vectors-match:
+    name: Protocol vectors identical on all three platforms
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: .
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compare the copies
+        run: ./tools/check-vectors.sh

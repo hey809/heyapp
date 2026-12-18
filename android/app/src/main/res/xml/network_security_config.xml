@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  RELEASE: https only.
+
+  Hey talks to one server — the one whose address the person types in. A store build accepts only https, so the
+  Play listing's "Data is encrypted in transit" is true of the transport and not only of the message layer. Nothing
+  about the normal setup changes: a Cloudflare tunnel address (https://….trycloudflare.com) is already https.
+
+  What this stops, on purpose: a plain http:// address, which in practice means a Hey server on a laptop on the
+  same Wi-Fi (http://192.168.x.x:8000). Hey says so in words before it tries — HeyAddress.cleartextProblem() asks
+  the platform (NetworkSecurityPolicy) whether cleartext is allowed and refuses the address up front, rather than
+  letting it fail as an unexplained "can't reach the server".
+
+  LAN testing still works in a DEBUG build: app/src/debug/res/xml/network_security_config.xml overrides this file
+  with cleartextTrafficPermitted="true". If you need a RELEASE build to reach a plain-http server (a demo on a
+  laptop with no tunnel), flip the one attribute below to "true", rebuild, and flip it back before you upload —
+  and change the Data safety answer while it is true. PLAYSTORE.md says this too.
+
+  Only the system trust store is trusted, on every Android version: a certificate authority installed on the phone
+  cannot be used to intercept an https Hey server.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

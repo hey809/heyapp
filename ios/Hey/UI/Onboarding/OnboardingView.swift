@@ -1,0 +1,836 @@
+import SwiftUI
+
+/// Sign-in flow by `model.stage`: server address → Log in / Create account (7.3 F) → phone → code → profile → face →
+/// ID → result. (App lock comes next, in RootView.) Face and ID are optional ("Verify later").
+struct OnboardingView: View {
+    @EnvironmentObject private var model: AppModel
+
+    var body: some View {
+        ZStack {
+            switch model.stage {
+            case .server: ServerAddressView()
+            case .welcome: WelcomeChoiceView()
+            case .phone: PhoneView()
+            case .verify: VerifyCodeView()
+            case .profile: ProfileBasicsView()
+            case .face, .idPhoto, .verifyResult: VerificationFlowView()
+            case .app: EmptyView()
+            }
+        }
+        .animation(HeyMotion.medium, value: model.stage)
+    }
+}
+
+// MARK: - shared pieces
+
+/// Ink welcome band + white sheet with the form and a primary button pinned to the bottom (DESIGN.md "Onboarding").
+private struct WelcomeShell<Form: View, Footer: View>: View {
+    let compact: Bool
+    let form: Form
+    let footer: Footer
+
+    init(compact: Bool, @ViewBuilder form: () -> Form, @ViewBuilder footer: () -> Footer) {
+        self.compact = compact
+        self.form = form()
+        self.footer = footer()
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 10) {
+                if !compact {
+                    HeyLogo(size: 56, light: true)
+                    Spacer(minLength: 12)
+                }
+                Text("Private by design.")
+                    .font(HeyFont.display(HeyType.hero, relativeTo: .largeTitle))
+                    .tracking(-0.3)
+                    .foregroundColor(.white)
+                if !compact {
+                    Text("Verified people. Private chats. Nothing you didn't accept.")
+                        .font(HeyFont.body(15))
+                        .foregroundColor(HeyColors.onDarkMuted)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 24)
+            .padding(.top, 20)
+            .padding(.bottom, 24)
+            .frame(maxHeight: compact ? nil : 300, alignment: .bottomLeading)
+
+            VStack(spacing: 0) {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 16) { form }
+                        .padding(.horizontal, 24)
+                        .padding(.top, 28)
+                        .padding(.bottom, 12)
+                }
+                VStack(spacing: 12) { footer }
+                    .padding(.horizontal, 24)
+                    .padding(.top, 4)
+                    .padding(.bottom, 16)
+            }
+            .background(
+                UnevenTopRoundedRectangle(radius: 28).fill(HeyColors.surface).ignoresSafeArea(edges: .bottom)
+            )
+        }
+        .background(HeyColors.ink.ignoresSafeArea())
+    }
+}
+
+/// A rectangle with only its top corners rounded (iOS 16 has no UnevenRoundedRectangle).
+struct UnevenTopRoundedRectangle: Shape {
+    var radius: CGFloat
+    func path(in rect: CGRect) -> Path {
+        Path(UIBezierPath(roundedRect: rect, byRoundingCorners: [.topLeft, .topRight],
+                          cornerRadii: CGSize(width: radius, height: radius)).cgPath)
+    }
+}
+
+/// Outlined input like Android's OutlinedTextField: label above, 14 pt rounded border.
+struct HeyTextField: View {
+    let label: String
+    @Binding var text: String
+    var placeholder: String = ""
+    var mono: Bool = false
+    var keyboard: UIKeyboardType = .default
+    var contentType: UITextContentType? = nil
+    var capitalization: TextInputAutocapitalization = .sentences
+    var prefix: String? = nil
+    var isError: Bool = false
+    var onSubmit: (() -> Void)? = nil
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(label).font(HeyFont.body(14)).foregroundColor(HeyColors.slate)
+            HStack(spacing: 4) {
+                if let prefix { Text(prefix).font(HeyFont.mono(16)).foregroundColor(HeyColors.slate) }
+                TextField("", text: $text, prompt: Text(placeholder).foregroundColor(HeyColors.slateLight))
+                    .font(mono ? HeyFont.mono(15) : HeyFont.body(HeyType.body))
+                    .foregroundColor(HeyColors.ink)
+                    .keyboardType(keyboard)
+                    .textContentType(contentType)
+                    .textInputAutocapitalization(capitalization)
+                    .autocorrectionDisabled(mono || keyboard != .default)
+                    .focused($focused)
+                    .onSubmit { onSubmit?() }
+                    .accessibilityLabel(label)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .frame(minHeight: 54) // Dynamic Type: the field grows rather than clipping what was typed
+            .background(RoundedRectangle(cornerRadius: 14).fill(HeyColors.surface))
+            .overlay(
+                RoundedRectangle(cornerRadius: 14)
+                    .stroke(isError ? HeyColors.danger : (focused ? HeyColors.ink : HeyColors.lineStrong), lineWidth: focused ? 2 : 1)
+            )
+        }
+    }
+}
+
+/**
+ * 7.1 "Date of birth" (profile step, profile edit, the ID check's sheet): empty until tapped — the field is required,
+ * so a date is never assumed — then a wheel date picker, 1 January 1900 … today, opening 18 years ago. The value is
+ * sent as `Dob.format` (Gregorian "yyyy-MM-dd"), whatever calendar the picker shows on this phone.
+ */
+struct DobField: View {
+    @Binding var date: Date?
+    var hint: String = "Must match your ID"
+
+    private var problem: Dob.Problem? { date.flatMap { Dob.problem($0) } }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Date of birth").font(HeyFont.body(14)).foregroundColor(HeyColors.slate)
+            Group {
+                if date == nil {
+                    Button { date = Dob.defaultDate() } label: {
+                        HStack {
+                            Text("Select your date of birth").font(HeyFont.body(HeyType.body)).foregroundColor(HeyColors.slateLight)
+                            Spacer()
+                            Image(systemName: "calendar").foregroundColor(HeyColors.slate)
+                        }
+                        .padding(.horizontal, 14)
+                        .frame(height: 54)
+                        .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("Date of birth, required")
+                } else {
+                    DatePicker("Date of birth",
+                               selection: Binding(get: { date ?? Dob.defaultDate() }, set: { date = $0 }),
+                               in: Dob.pickerRange(), displayedComponents: .date)
+                        .datePickerStyle(.wheel)
+                        .labelsHidden()
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 150)
+                        .clipped()
+                }
+            }
+            .background(RoundedRectangle(cornerRadius: 14).fill(HeyColors.surface))
+            .overlay(RoundedRectangle(cornerRadius: 14).stroke(problem != nil ? HeyColors.danger : HeyColors.lineStrong, lineWidth: 1))
+            if let problem {
+                FieldError(text: problem.message)
+            } else {
+                Text(hint).font(HeyFont.body(HeyType.caption, .medium)).foregroundColor(HeyColors.slate)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+}
+
+/// Error line under a field (red, announced).
+struct FieldError: View {
+    let text: String?
+    var body: some View {
+        if let text, !text.isEmpty {
+            Text(text)
+                .font(HeyFont.body(HeyType.secondary, .medium))
+                .foregroundColor(HeyColors.danger)
+                .accessibilityAddTraits(.updatesFrequently)
+        }
+    }
+}
+
+/// Small grey sentence under a button.
+private struct Footnote: View {
+    let text: String
+    var body: some View {
+        Text(text).font(HeyFont.body(13)).foregroundColor(HeyColors.slate).multilineTextAlignment(.center)
+    }
+}
+
+// MARK: - 1. server address
+
+/**
+ * The server address is entered (or pasted) once and kept for good; every later start uses it. A pasted
+ * "https://…trycloudflare.com/docs" is cleaned to the bare address. Settings → Server can change it later.
+ */
+struct ServerAddressView: View {
+    @EnvironmentObject private var model: AppModel
+
+    var body: some View {
+        WelcomeShell(compact: false) {
+            Text("Server address")
+                .font(HeyFont.body(HeyType.headline, .semibold))
+                .foregroundColor(HeyColors.ink)
+                .accessibilityAddTraits(.isHeader)
+            HeyTextField(label: "Server address", text: $model.server, placeholder: "https://….trycloudflare.com",
+                         mono: true, keyboard: .URL, contentType: .URL, capitalization: .never,
+                         isError: model.error != nil, onSubmit: { model.submitServer() })
+            HStack(spacing: 12) {
+                PasteButton(payloadType: String.self) { strings in
+                    guard let s = strings.first else { return }
+                    Task { @MainActor in
+                        model.server = Api.cleanAddress(s)
+                        model.error = nil
+                    }
+                }
+                .labelStyle(.titleAndIcon)
+                .tint(HeyColors.ink)
+                Spacer()
+            }
+            FieldError(text: model.error)
+        } footer: {
+            HeyButton(model.busy ? "Connecting…" : "Continue", enabled: !model.busy, fullWidth: true, loading: model.busy) { model.submitServer() }
+            Footnote(text: "It's shown on the laptop running the Hey server and starts with https://")
+        }
+        .toastHost(model.toast)
+    }
+}
+
+// MARK: - 1b. Log in / Create account (7.3 F)
+
+/**
+ * The first screen after the server address: two big buttons. The choice travels with the number
+ * (`POST /api/auth/start` `intent`), so the server can say "no account on this number — create one instead" or "this
+ * number already has one — log in instead" for the button that was actually pressed, and only for that one (SEC-011).
+ */
+struct WelcomeChoiceView: View {
+    @EnvironmentObject private var model: AppModel
+
+    var body: some View {
+        WelcomeShell(compact: false) {
+            Text("Welcome to Hey")
+                .font(HeyFont.body(HeyType.headline, .semibold))
+                .foregroundColor(HeyColors.ink)
+                .accessibilityAddTraits(.isHeader)
+            ServerRow(server: model.server) { model.editServer() }
+            Text("Hey only works with people who have verified who they are. Nothing is shared that you didn't accept.")
+                .font(HeyFont.body(15))
+                .foregroundColor(HeyColors.slate)
+                .fixedSize(horizontal: false, vertical: true)
+        } footer: {
+            HeyButton(AuthIntent.login.title, icon: AuthIntent.login.icon, fullWidth: true) { model.chooseIntent(.login) }
+            HeyButton(AuthIntent.signup.title, variant: .outline, icon: AuthIntent.signup.icon, fullWidth: true) {
+                model.chooseIntent(.signup)
+            }
+            Footnote(text: "Creating an account takes a phone number, your name and date of birth, then the face and ID checks.")
+        }
+        .toastHost(model.toast)
+        .onAppear { model.loadCountriesAndGeo() }
+    }
+}
+
+/// "Server · host" with an action on the right (the collapsed server address), shared by the welcome and phone steps.
+struct ServerRow: View {
+    let server: String
+    var action: String = "Change"
+    var hint: String = "Change server"
+    let onTap: () -> Void
+
+    var body: some View {
+        let host = server.replacingOccurrences(of: "https://", with: "").replacingOccurrences(of: "http://", with: "")
+        Button(action: onTap) {
+            HStack(spacing: 8) {
+                Image(systemName: "server.rack").font(.system(size: 14)).foregroundColor(HeyColors.slate)
+                Text("Server · \(host)").font(HeyFont.mono(13)).foregroundColor(HeyColors.slate).lineLimit(1)
+                Spacer()
+                Text(action).font(HeyFont.body(14, .semibold)).foregroundColor(HeyColors.cobalt)
+            }
+            .padding(.horizontal, 12)
+            .frame(height: 44)
+            .background(RoundedRectangle(cornerRadius: 12).fill(HeyColors.ground))
+        }
+        .buttonStyle(PressFadeStyle())
+        .accessibilityLabel("Server \(host). \(hint)")
+    }
+}
+
+// MARK: - 2. phone number
+
+/// Phone number step. 7.3 F: the title says which of the two buttons brought us here, and one of the server's two
+/// new refusals offers the other one.
+struct PhoneView: View {
+    @EnvironmentObject private var model: AppModel
+    @State private var showCountryPicker = false
+
+    var body: some View {
+        WelcomeShell(compact: false) {
+            Text(title)
+                .font(HeyFont.body(HeyType.headline, .semibold))
+                .foregroundColor(HeyColors.ink)
+                .accessibilityAddTraits(.isHeader)
+            serverRow
+            HStack(alignment: .bottom, spacing: 10) {
+                Button { showCountryPicker = true } label: {
+                    HStack(spacing: 4) {
+                        if let entry = selectedCountry { Text(entry.flag).font(.system(size: 18)) }
+                        Text(model.countryCode).font(HeyFont.mono(16)).foregroundColor(HeyColors.ink)
+                        Image(systemName: "chevron.down").font(.system(size: 13)).foregroundColor(HeyColors.slate)
+                    }
+                    .padding(.leading, 14)
+                    .padding(.trailing, 8)
+                    .frame(height: 54)
+                    .overlay(RoundedRectangle(cornerRadius: 14).stroke(HeyColors.lineStrong, lineWidth: 1))
+                }
+                .accessibilityLabel("Country code \(model.countryCode)")
+                HeyTextField(label: "Phone number", text: Binding(
+                    get: { model.phone },
+                    set: { v in model.phone = String(v.filter { $0.isNumber }.prefix(15)); model.error = nil }
+                ), placeholder: "98765 43210", keyboard: .phonePad, contentType: .telephoneNumber,
+                             isError: fieldError != nil, onSubmit: { model.startSignIn() })
+            }
+            FieldError(text: fieldError)
+            // 7.3 F: the server refused this number for the button that was pressed — offer the other one.
+            if let offer = model.authOffer {
+                HeyButton(offer.title, variant: .outline, icon: offer.icon, fullWidth: true) { model.switchIntent(offer) }
+            }
+        } footer: {
+            // 8.0 A: the checkbox comes BEFORE Continue, and Continue stays disabled until it is ticked.
+            TermsCheckbox(server: model.server, accepted: model.terms.accepted) { model.toggleTerms() }
+            // The "tick the box" message belongs under the box, not under the phone field, which is not at fault.
+            if model.error == AppModel.termsNotTicked { FieldError(text: model.error) }
+            HeyButton(model.busy ? "Connecting…" : "Continue",
+                      enabled: !model.busy && !model.terms.blocksContinue,
+                      fullWidth: true, loading: model.busy) { model.startSignIn() }
+            Footnote(text: "Your number is never shown to anyone.")
+        }
+        .toastHost(model.toast)
+        .onAppear {
+            model.loadCountriesAndGeo()
+            model.loadLegalVersions()
+        }
+        .sheet(isPresented: $showCountryPicker) {
+            CountryPickerSheet(countries: model.countries, selected: model.countryCode) { entry in
+                model.countryCode = entry.dialCode
+                model.error = nil
+                showCountryPicker = false
+            }
+        }
+    }
+
+    private var selectedCountry: CountryEntry? {
+        model.countries.first { $0.dialCode == model.countryCode }
+    }
+
+    /// Everything except 8.0 A's "tick the box" message, which has its own line under the checkbox.
+    private var fieldError: String? { model.error == AppModel.termsNotTicked ? nil : model.error }
+
+    /// 7.3 F: whether this is a log in or a new account.
+    private var title: String {
+        switch model.authIntent {
+        case .login: return "Log in to Hey"
+        case .signup: return "Create your Hey account"
+        case nil: return "Your phone number"
+        }
+    }
+
+    /// The server address — and, once one of the two buttons has been pressed, the way back to them.
+    private var serverRow: some View {
+        if model.authIntent == nil {
+            return ServerRow(server: model.server) { model.editServer() }
+        }
+        return ServerRow(server: model.server, action: "Back", hint: "Back to Log in or Create account") {
+            model.backToWelcome()
+        }
+    }
+}
+
+/// Searchable country picker presented as a sheet. Matches the existing onboarding style.
+private struct CountryPickerSheet: View {
+    let countries: [CountryEntry]
+    let selected: String
+    let onSelect: (CountryEntry) -> Void
+    @State private var search = ""
+    @Environment(\.dismiss) private var dismiss
+
+    private var filtered: [CountryEntry] {
+        guard !search.isEmpty else { return countries }
+        let q = search.lowercased()
+        return countries.filter {
+            $0.name.lowercased().contains(q)
+            || $0.code.lowercased().contains(q)
+            || $0.dialCode.contains(q)
+        }
+    }
+
+    var body: some View {
+        NavigationView {
+            List(filtered) { entry in
+                Button { onSelect(entry) } label: {
+                    HStack(spacing: 12) {
+                        Text(entry.flag).font(.system(size: 22))
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(entry.name).font(HeyFont.body(15)).foregroundColor(HeyColors.ink)
+                            Text(entry.dialCode).font(HeyFont.mono(14)).foregroundColor(HeyColors.slate)
+                        }
+                        Spacer()
+                        if entry.dialCode == selected {
+                            Image(systemName: "checkmark").foregroundColor(HeyColors.cobalt)
+                        }
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+            .listStyle(.plain)
+            .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search by name or code")
+            .navigationTitle("Country")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+            }
+        }
+    }
+}
+
+// MARK: - 3. code
+
+/// The 6-digit code. Demo servers return the code: shown as "Test code" with "Fill in".
+struct VerifyCodeView: View {
+    @EnvironmentObject private var model: AppModel
+    @State private var code = ""
+    @State private var seconds = 30
+    @FocusState private var focused: Bool
+    private let length = 6
+    private let ticker = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Button { model.backToPhone() } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "chevron.backward")
+                        Text("Back").font(HeyFont.body(15, .medium))
+                    }
+                    .foregroundColor(HeyColors.ink)
+                    .frame(minHeight: 44)
+                }
+                .accessibilityLabel("Back to phone number")
+                Spacer()
+            }
+            .padding(.horizontal, 16)
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    Text("Enter the code")
+                        .font(HeyFont.display(HeyType.hero, relativeTo: .largeTitle))
+                        .foregroundColor(HeyColors.ink)
+                        .padding(.top, 8)
+                    HStack(spacing: 6) {
+                        Text("Sent to \(shownPhone)").font(HeyFont.body(15)).foregroundColor(HeyColors.slate).lineLimit(1)
+                        Button("Edit") { model.backToPhone() }
+                            .font(HeyFont.body(15, .semibold))
+                            .foregroundColor(HeyColors.cobalt)
+                            .frame(minHeight: 44)
+                    }
+                    codeBoxes.padding(.top, 20)
+                    FieldError(text: model.error).padding(.top, 12)
+                    if seconds > 0 {
+                        Text("Resend code in 0:\(String(format: "%02d", seconds))")
+                            .font(HeyFont.body(15)).foregroundColor(HeyColors.slate)
+                            .frame(minHeight: 48)
+                            .padding(.top, 8)
+                    } else {
+                        Button("Resend code") { seconds = 30; code = ""; model.startSignIn() }
+                            .font(HeyFont.body(15, .semibold))
+                            .foregroundColor(HeyColors.cobalt)
+                            .frame(minHeight: 48)
+                            .padding(.top, 8)
+                            .disabled(model.busy)
+                    }
+                    if let demo = model.demoCode {
+                        HStack(spacing: 10) {
+                            Text("Test code").font(HeyFont.body(13)).foregroundColor(HeyColors.slate)
+                            Text(demo).font(HeyFont.mono(15)).tracking(2).foregroundColor(HeyColors.ink)
+                            Spacer()
+                            Button("Fill in") { code = demo; submit(demo) }
+                                .font(HeyFont.body(15, .semibold))
+                                .foregroundColor(HeyColors.cobalt)
+                                .frame(minHeight: 44)
+                                .disabled(model.busy)
+                        }
+                        .padding(.leading, 14)
+                        .padding(.trailing, 6)
+                        .frame(minHeight: 52)
+                        .background(RoundedRectangle(cornerRadius: 12).fill(HeyColors.ground))
+                        .padding(.top, 12)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 24)
+            }
+
+            VStack(spacing: 8) {
+                HeyButton(model.busy ? "Verifying…" : "Verify", enabled: code.count == length && !model.busy, fullWidth: true, loading: model.busy) { submit(code) }
+                if let demo = model.demoCode {
+                    HeyButton("Skip for now", variant: .ghost, enabled: !model.busy, fullWidth: true) { code = demo; submit(demo) }
+                }
+            }
+            .padding(.horizontal, 24)
+            .padding(.bottom, 16)
+        }
+        .background(HeyColors.surface.ignoresSafeArea())
+        .inkStatusBar()
+        .toastHost(model.toast)
+        .onAppear {
+            model.error = nil
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { focused = true }
+        }
+        .onReceive(ticker) { _ in if seconds > 0 { seconds -= 1 } }
+        .onChange(of: model.error) { e in if e != nil { code = "" } }
+    }
+
+    private var shownPhone: String {
+        let p = model.phone.filter(\.isNumber)
+        let grouped = p.count > 5 ? String(p.prefix(5)) + " " + String(p.dropFirst(5)) : p
+        return "\(model.countryCode) \(grouped)"
+    }
+
+    private func submit(_ value: String) {
+        guard !model.busy, value.count >= length else { return }
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        model.verify(code: value)
+    }
+
+    /// Six 52 pt boxes on Ground over a hidden one-time-code field; the next box to fill gets a 2 pt Ink border.
+    private var codeBoxes: some View {
+        ZStack {
+            TextField("", text: Binding(
+                get: { code },
+                set: { v in
+                    let d = String(v.filter(\.isNumber).prefix(length))
+                    code = d
+                    model.error = nil
+                    if d.count == length { submit(d) }
+                }
+            ))
+            .keyboardType(.numberPad)
+            .textContentType(.oneTimeCode)
+            .focused($focused)
+            .foregroundColor(.clear)
+            .tint(.clear)
+            .accessibilityLabel("Six-digit code")
+            .frame(height: 52)
+
+            HStack(spacing: 8) {
+                ForEach(0..<length, id: \.self) { i in
+                    let chars = Array(code)
+                    let ch = i < chars.count ? String(chars[i]) : ""
+                    let active = i == chars.count && !model.busy
+                    Text(ch)
+                        .font(HeyFont.mono(22))
+                        .foregroundColor(HeyColors.ink)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 52)
+                        .background(RoundedRectangle(cornerRadius: 12).fill(HeyColors.ground))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12)
+                                .stroke(model.error != nil ? HeyColors.danger : (active ? HeyColors.ink : Color.clear), lineWidth: 2)
+                        )
+                }
+            }
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
+        .contentShape(Rectangle())
+        .onTapGesture { focused = true }
+    }
+}
+
+// MARK: - 5/6/7. face check, ID check, result (6.0)
+
+/**
+ * The verification steps after the profile (prod/VERIFY-CONTRACT.md): the face check (consent sheet first, then the
+ * server's live challenge), the ID check (type, card-framed capture, server check), and the result. Both checks run
+ * on the server; the app never marks anything verified itself. Both steps are optional ("Verify later", App Store
+ * 5.1.1): unverified accounts simply have no badge, and Settings → Verification offers the checks again.
+ */
+struct VerificationFlowView: View {
+    @EnvironmentObject private var model: AppModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                if model.stage != .verifyResult {
+                    IconBtn("chevron.backward", label: "Back", tint: .white) { model.verificationBack() }
+                }
+                Spacer()
+                Text(stepLabel).font(HeyFont.mono(13)).foregroundColor(HeyColors.onDarkMuted)
+            }
+            .padding(.horizontal, 4)
+            .padding(.trailing, 16)
+            .frame(height: HeySpace.barHeight)
+
+            switch model.stage {
+            case .face: faceStep
+            case .idPhoto: idStep
+            default: resultStep
+            }
+        }
+        .background(HeyColors.ink.ignoresSafeArea())
+        .toastHost(model.toast)
+        .onAppear { model.refreshVerifyStatus() }
+    }
+
+    private var stepLabel: String {
+        switch model.stage {
+        case .face: return "STEP 1 OF 2 · OPTIONAL"
+        case .idPhoto: return "STEP 2 OF 2 · OPTIONAL"
+        default: return ""
+        }
+    }
+
+    private var faceStep: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Face check")
+                .font(HeyFont.display(HeyType.hero, relativeTo: .largeTitle))
+                .foregroundColor(.white)
+            Text("Shows people you're a real person. A few photos go to your Hey server for the check and are deleted right after.")
+                .font(HeyFont.body(15))
+                .foregroundColor(HeyColors.onDarkMuted)
+                .fixedSize(horizontal: false, vertical: true)
+            FaceCheckView(mode: .enroll, onDark: true, consented: model.verifyStatus?.consented ?? false,
+                          onPassed: { model.faceStepPassed() }, onLater: { model.skipFace() })
+        }
+        .padding(.horizontal, 24)
+        .padding(.bottom, 16)
+    }
+
+    private var idStep: some View {
+        IdCheckView(onResult: { model.idChecked($0) }, onLater: { model.skipId() })
+            .padding(.horizontal, 24)
+            .padding(.bottom, 16)
+    }
+
+    private var resultStep: some View {
+        VStack(spacing: 16) {
+            Spacer()
+            if let r = model.lastIdResult {
+                IdResultView(result: r, onDark: true)
+            } else {
+                IdResultView(result: IdResult(status: model.me?.idVerified == true ? "verified" : "review"), onDark: true)
+            }
+            Spacer()
+            HeyButton("Continue", variant: .white, fullWidth: true) { model.finishVerification() }
+        }
+        .padding(.horizontal, 24)
+        .padding(.bottom, 16)
+    }
+}
+
+// MARK: - 4. profile basics
+
+/// Name + username (availability checked as you type) + date of birth (7.1, required) + optional headline.
+struct ProfileBasicsView: View {
+    @EnvironmentObject private var model: AppModel
+    @State private var name = ""
+    @State private var username = ""
+    @State private var headline = ""
+    @State private var dob: Date?
+    @State private var check: (available: Bool, reason: String?)?
+    @State private var seeded = false
+
+    private var canContinue: Bool {
+        !model.busy && !name.trimmingCharacters(in: .whitespaces).isEmpty && username.count >= 3 && check?.available != false
+            && Dob.isValid(dob)
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    Text("Set up your profile")
+                        .font(HeyFont.display(HeyType.hero, relativeTo: .largeTitle))
+                        .foregroundColor(HeyColors.ink)
+                        .padding(.bottom, 8)
+                    VStack(alignment: .leading, spacing: 6) {
+                        HeyTextField(label: "Full name", text: Binding(get: { name }, set: { name = String($0.prefix(80)); model.error = nil }),
+                                     contentType: .name, capitalization: .words)
+                        hint("As it's written on your ID — the optional ID check compares them", HeyColors.slate)
+                    }
+                    VStack(alignment: .leading, spacing: 6) {
+                        HeyTextField(label: "Username", text: Binding(
+                            get: { username },
+                            set: { v in
+                                username = String(v.lowercased().filter { $0.isLetter || $0.isNumber || $0 == "_" || $0 == "." }.prefix(32))
+                                model.error = nil
+                            }
+                        ), mono: true, keyboard: .asciiCapable, contentType: .username, capitalization: .never,
+                                     prefix: "@", isError: check?.available == false)
+                        usernameHint
+                    }
+                    DobField(date: Binding(get: { dob }, set: { dob = $0; model.error = nil }))
+                    HeyTextField(label: "Headline (optional)", text: Binding(get: { headline }, set: { headline = String($0.prefix(120)) }),
+                                 placeholder: "e.g. CEO at Peacehaven", onSubmit: submit)
+                    FieldError(text: model.error)
+                }
+                .padding(.horizontal, 24)
+                .padding(.top, 40)
+                .padding(.bottom, 16)
+            }
+            VStack(spacing: 12) {
+                HeyButton(model.busy ? "Saving…" : "Continue", enabled: canContinue, fullWidth: true, action: submit)
+                Text("You can add a photo, bio and work details later.")
+                    .font(HeyFont.body(13)).foregroundColor(HeyColors.slate)
+            }
+            .padding(.horizontal, 24)
+            .padding(.bottom, 16)
+        }
+        .background(HeyColors.surface.ignoresSafeArea())
+        .inkStatusBar()
+        .toastHost(model.toast)
+        .onAppear {
+            guard !seeded else { return }
+            seeded = true
+            name = model.me?.name ?? ""
+            username = model.me?.username ?? ""
+            headline = model.me?.headline ?? ""
+            dob = Dob.parse(model.me?.dob)
+            model.error = nil
+        }
+        .task(id: username) {
+            check = nil
+            let u = username.trimmingCharacters(in: .whitespaces).lowercased()
+            guard u.count >= 3 else { return }
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            if Task.isCancelled { return }
+            let r = await model.checkUsername(u)
+            if !Task.isCancelled { check = r }
+        }
+    }
+
+    @ViewBuilder private var usernameHint: some View {
+        if (1...2).contains(username.count) {
+            hint("At least 3 characters", HeyColors.slate)
+        } else if let c = check {
+            if c.available { hint("@\(username) is available", HeyColors.success) }
+            else { hint(c.reason ?? "Not available", HeyColors.danger) }
+        } else {
+            hint("Letters, numbers, dots and underscores", HeyColors.slate)
+        }
+    }
+
+    private func hint(_ text: String, _ color: Color) -> some View {
+        Text(text).font(HeyFont.body(HeyType.caption, .medium)).foregroundColor(color)
+    }
+
+    private func submit() {
+        guard canContinue, let dob else { return }
+        model.submitProfileBasics(name: name, username: username, headline: headline, dob: dob)
+    }
+}
+
+// MARK: - 8.0 A. "We've updated our Terms" (re-consent)
+
+/**
+ * 8.0 A: the server says the Terms this account accepted are no longer the current ones (`/api/me` →
+ * `terms_current: false`). Both stores require a material change to be accepted again, so this one screen sits over
+ * everything (RootView) until the SAME checkbox is ticked and the new version is recorded.
+ *
+ * Nobody is trapped here: "Sign out" is always offered, and the two pages open from the checkbox's own links.
+ */
+struct TermsUpdatedView: View {
+    @EnvironmentObject private var model: AppModel
+    @State private var confirmSignOut: ConfirmSpec? = nil
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    Image(systemName: "doc.text")
+                        .font(.system(size: 34))
+                        .foregroundColor(HeyColors.cobalt)
+                        .accessibilityHidden(true)
+                    Text("We've updated our Terms")
+                        .font(HeyFont.display(HeyType.hero, relativeTo: .largeTitle))
+                        .foregroundColor(HeyColors.ink)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityAddTraits(.isHeader)
+                    Text("Nothing has changed about your chats — they stay end-to-end encrypted. Please read the updated Terms and Privacy Policy and agree to them to carry on using Hey.")
+                        .font(HeyFont.body(HeyType.body, relativeTo: .body))
+                        .foregroundColor(HeyColors.slate)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 24)
+                .padding(.top, 40)
+                .padding(.bottom, 16)
+            }
+            VStack(spacing: 12) {
+                TermsCheckbox(server: model.serverAddress, accepted: model.terms.accepted) { model.toggleTerms() }
+                if model.error == AppModel.termsNotTicked { FieldError(text: model.error) }
+                HeyButton(model.busy ? "Saving…" : "Agree and continue",
+                          enabled: !model.busy && !model.terms.blocksContinue,
+                          fullWidth: true, loading: model.busy) { model.acceptUpdatedTerms() }
+                HeyButton("Sign out", variant: .ghost, enabled: !model.busy, fullWidth: true) {
+                    confirmSignOut = ConfirmSpec(title: "Sign out?",
+                                                 message: "You'll need a code sent to your phone to sign back in on this device.",
+                                                 confirmLabel: "Sign out") {
+                                                     Task { await model.unregisterPush(); model.signOut() }
+                                                 }
+                }
+            }
+            .padding(.horizontal, 24)
+            .padding(.bottom, 16)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(HeyColors.surface.ignoresSafeArea())
+        .toastHost(model.toast)
+        .confirmAlert($confirmSignOut)
+        .onAppear { model.loadLegalVersions() }
+    }
+}

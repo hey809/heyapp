@@ -1,0 +1,602 @@
+"""Groups and communities (WhatsApp-style). A community is a group of groups: members of the community
+see its groups and can join them; the community itself also has an announcement chat."""
+
+from collections.abc import Callable
+
+from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile, status
+from fastapi.responses import FileResponse
+from sqlalchemy import delete, func, or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from .. import push
+from ..db import as_utc, get_session, utcnow
+from ..e2ee import active_devices, bundles_for, check_envelopes
+from ..lifecycle import announce_pin, check_deliver_at, deliver_group, delete_blobs, expiry, hard_delete_group
+from ..models import Attachment, Device, Envelope, Group, GroupMember, GroupMessage, User
+from ..realtime import hub
+from ..schemas import BundleOut, GroupIn, GroupMemberOut, GroupMessageIn, GroupMessageOut, GroupOut, GroupPatch, MembersIn, PinOut, WorldUserOut
+from ..security import current_device, current_user, sending_device
+from ..services import _visible as privacy_visible, contact_ids, envelope_out, envelopes_for_device, is_connected, touch_sent
+from ..world import world
+from .attachments import ENCRYPTED, blob_path, delete_blob
+
+router = APIRouter(prefix="/api/groups", tags=["groups"])
+
+
+# ---- helpers ------------------------------------------------------------------------------------
+
+async def _member(session: AsyncSession, group_id: str, user_id: str) -> GroupMember | None:
+    return (await session.execute(select(GroupMember).where(GroupMember.group_id == group_id, GroupMember.user_id == user_id))).scalar_one_or_none()
+
+
+async def _member_ids(session: AsyncSession, group_id: str) -> list[str]:
+    return [r for (r,) in (await session.execute(select(GroupMember.user_id).where(GroupMember.group_id == group_id))).all()]
+
+
+async def _require_member(session: AsyncSession, group_id: str, me: User) -> tuple[Group, GroupMember]:
+    g = await session.get(Group, group_id)
+    m = await _member(session, group_id, me.id) if g else None
+    if not g or not m:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Group not found.")
+    return g, m
+
+
+async def _require_admin(session: AsyncSession, group_id: str, me: User) -> tuple[Group, GroupMember]:
+    g, m = await _require_member(session, group_id, me)
+    if m.role != "admin":
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Only admins can do that.")
+    return g, m
+
+
+def _msg_out(m: GroupMessage, sender: User | None, att: Attachment | None, envelope: Envelope | None = None) -> GroupMessageOut:
+    """System messages keep their text (server-made, no user content); user messages carry only the envelope
+    addressed to the requesting device."""
+    hide = m.deleted_at is not None
+    system = m.kind == "system"
+    return GroupMessageOut(
+        id=m.id, group_id=m.group_id, sender_id=m.sender_id, sender_name=(sender.name if sender else "") if not system else "Hey",
+        kind=m.kind, text=m.text if system and not hide else None, envelope=None if hide or system else envelope_out(envelope),
+        attachment_id=None if hide else m.attachment_id,
+        filename=None if hide or not att else (att.filename or None), size=0 if hide or not att else att.size,
+        duration_ms=0 if hide or not att else att.duration_ms, created_at=as_utc(m.created_at), deleted=hide,
+        expires_at=as_utc(m.expires_at), scheduled=m.deliver_at is not None, deliver_at=as_utc(m.deliver_at),
+    )
+
+
+def _visible(me_id: str):
+    """v5.1: a scheduled group message exists only for its sender until it is delivered."""
+    return or_(GroupMessage.deliver_at.is_(None), GroupMessage.sender_id == me_id)
+
+
+async def _msgs_out(session: AsyncSession, rows: list[GroupMessage], device_id: str | None = None) -> list[GroupMessageOut]:
+    uids = {m.sender_id for m in rows if m.sender_id}
+    aids = [m.attachment_id for m in rows if m.attachment_id]
+    users = {u.id: u for u in (await session.execute(select(User).where(User.id.in_(uids)))).scalars()} if uids else {}
+    atts = {a.id: a for a in (await session.execute(select(Attachment).where(Attachment.id.in_(aids)))).scalars()} if aids else {}
+    envs = await envelopes_for_device(session, [m.id for m in rows if m.kind != "system"], device_id, group=True)
+    return [
+        _msg_out(m, users.get(m.sender_id) if m.sender_id else None, atts.get(m.attachment_id) if m.attachment_id else None, envs.get(m.id))
+        for m in rows
+    ]
+
+
+async def _group_out(session: AsyncSession, g: Group, me: User, with_children: bool = True, device_id: str | None = None) -> GroupOut:
+    m = await _member(session, g.id, me.id)
+    count = (await session.execute(select(func.count()).select_from(GroupMember).where(GroupMember.group_id == g.id))).scalar_one()
+    last = None
+    unread = 0
+    if m:
+        last_row = (await session.execute(select(GroupMessage).where(GroupMessage.group_id == g.id, _visible(me.id)).order_by(GroupMessage.id.desc()).limit(1))).scalar_one_or_none()
+        if last_row:
+            last = (await _msgs_out(session, [last_row], device_id))[0]
+        unread = (
+            await session.execute(
+                select(func.count()).select_from(GroupMessage).where(
+                    GroupMessage.group_id == g.id, GroupMessage.id > m.last_read_id, GroupMessage.sender_id != me.id, GroupMessage.deleted_at.is_(None),
+                    GroupMessage.deliver_at.is_(None),
+                )
+            )
+        ).scalar_one()
+    children = []
+    if with_children and g.kind == "community":
+        rows = await session.execute(select(Group).where(Group.parent_id == g.id).order_by(Group.created_at))
+        children = [await _group_out(session, c, me, with_children=False, device_id=device_id) for c in rows.scalars()]
+    return GroupOut(
+        id=g.id, name=g.name, description=g.description or "", kind=g.kind, parent_id=g.parent_id, has_avatar=bool(g.avatar_id),
+        created_by=g.created_by, created_at=as_utc(g.created_at), member_count=count, my_role=m.role if m else None,
+        unread=unread, last_message=last, groups=children,
+        disappearing_seconds=g.disappearing_seconds or 0, pinned_message_id=g.pinned_message_id if m else None,
+    )
+
+
+async def _system(session: AsyncSession, group_id: str, text: str) -> GroupMessage:
+    m = GroupMessage(group_id=group_id, sender_id=None, kind="system", text=text)
+    session.add(m)
+    await session.flush()
+    return m
+
+
+async def _broadcast(session: AsyncSession, group_id: str, event: dict) -> None:
+    await hub.send_many(await _member_ids(session, group_id), event)
+
+
+async def _broadcast_envelopes(session: AsyncSession, group_id: str, build: Callable[[str | None], dict]) -> None:
+    """A per-device event (group_message): every socket of every member gets the copy for its own device."""
+    for uid in await _member_ids(session, group_id):
+        await hub.send_envelopes(uid, build)
+
+
+async def _evict_from_room(group_id: str, user_id: str) -> None:
+    """Someone who left (or was removed from) the group also leaves its Fun Room."""
+    if await world.remove(group_id, user_id):
+        await hub.send_many(world.user_ids(group_id), {"type": "world_leave", "group_id": group_id, "user_id": user_id})
+
+
+# ---- list / create ------------------------------------------------------------------------------
+
+@router.get("", response_model=list[GroupOut])
+async def my_groups(me: User = Depends(current_user), device: Device | None = Depends(current_device), session: AsyncSession = Depends(get_session)):
+    """My groups and communities (top level). Groups inside a community are listed under it.
+    `last_message.envelope` is the copy for the requesting device."""
+    rows = await session.execute(
+        select(Group).join(GroupMember, GroupMember.group_id == Group.id).where(GroupMember.user_id == me.id).order_by(Group.created_at.desc())
+    )
+    groups = list(rows.scalars())
+    community_ids = {g.id for g in groups if g.kind == "community"}
+    dev_id = device.id if device else None
+    out = [await _group_out(session, g, me, device_id=dev_id) for g in groups if not (g.parent_id and g.parent_id in community_ids)]
+    out.sort(key=lambda x: (x.last_message.id if x.last_message else 0), reverse=True)
+    return out
+
+
+@router.post("", response_model=GroupOut, status_code=201)
+async def create_group(body: GroupIn, me: User = Depends(current_user), device: Device | None = Depends(current_device), session: AsyncSession = Depends(get_session)):
+    if not me.profile_complete:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Finish your profile first.")
+    parent = None
+    if body.parent_id:
+        parent = await session.get(Group, body.parent_id)
+        pm = await _member(session, body.parent_id, me.id) if parent else None
+        if not parent or parent.kind != "community" or not pm:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "Community not found.")
+        if body.kind == "community":
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, "A community can't be inside another community.")
+    g = Group(name=body.name.strip(), description=body.description.strip(), kind=body.kind, parent_id=body.parent_id, created_by=me.id)
+    session.add(g)
+    await session.flush()
+    session.add(GroupMember(group_id=g.id, user_id=me.id, role="admin"))
+    allowed = set(await contact_ids(session, me.id))
+    if parent:
+        allowed |= set(await _member_ids(session, parent.id))
+    added = []
+    for uid in dict.fromkeys(body.members):
+        if uid != me.id and uid in allowed:
+            session.add(GroupMember(group_id=g.id, user_id=uid))
+            added.append(uid)
+    await _system(session, g.id, f"{me.name} created the {'community' if body.kind == 'community' else 'group'} “{g.name}”")
+    await session.commit()
+    await _broadcast(session, g.id, {"type": "groups_changed"})
+    if parent:
+        await _broadcast(session, parent.id, {"type": "groups_changed"})
+    return await _group_out(session, g, me, device_id=device.id if device else None)
+
+
+@router.get("/{group_id}", response_model=GroupOut)
+async def get_group(group_id: str, me: User = Depends(current_user), device: Device | None = Depends(current_device), session: AsyncSession = Depends(get_session)):
+    g = await session.get(Group, group_id)
+    if not g:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Group not found.")
+    m = await _member(session, group_id, me.id)
+    if not m and not (g.parent_id and await _member(session, g.parent_id, me.id)):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Group not found.")
+    return await _group_out(session, g, me, device_id=device.id if device else None)
+
+
+@router.patch("/{group_id}", response_model=GroupOut)
+async def edit_group(group_id: str, body: GroupPatch, me: User = Depends(current_user), device: Device | None = Depends(current_device), session: AsyncSession = Depends(get_session)):
+    g, _ = await _require_admin(session, group_id, me)
+    if body.name is not None:
+        g.name = body.name.strip()
+    if body.description is not None:
+        g.description = body.description.strip()
+    timer_changed = body.disappearing_seconds is not None and body.disappearing_seconds != (g.disappearing_seconds or 0)
+    if body.disappearing_seconds is not None:
+        g.disappearing_seconds = body.disappearing_seconds  # v5.1 §1: admins only (this endpoint is admin-only)
+    await session.commit()
+    await _broadcast(session, g.id, {"type": "groups_changed"})
+    if timer_changed:
+        await _broadcast(session, g.id, {"type": "disappearing", "with": None, "group_id": g.id, "seconds": g.disappearing_seconds, "by": me.id})
+    return await _group_out(session, g, me, device_id=device.id if device else None)
+
+
+@router.get("/{group_id}/keys", response_model=list[BundleOut])
+async def group_keys(group_id: str, me: User = Depends(current_user), session: AsyncSession = Depends(get_session)):
+    """Key bundles of every current member (PROTOCOL.md §3, §5.1), members only. A group message needs one
+    envelope per active device listed here."""
+    await _require_member(session, group_id, me)
+    rows = await session.execute(select(User).join(GroupMember, GroupMember.user_id == User.id).where(GroupMember.group_id == group_id).order_by(GroupMember.joined_at))
+    return await bundles_for(session, list(rows.scalars()))
+
+
+# ---- members ------------------------------------------------------------------------------------
+
+@router.get("/{group_id}/members", response_model=list[GroupMemberOut])
+async def members(group_id: str, me: User = Depends(current_user), session: AsyncSession = Depends(get_session)):
+    g = await session.get(Group, group_id)
+    if not g:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Group not found.")
+    if not await _member(session, group_id, me.id) and not (g.parent_id and await _member(session, g.parent_id, me.id)):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Group not found.")
+    rows = await session.execute(
+        select(GroupMember, User).join(User, User.id == GroupMember.user_id).where(GroupMember.group_id == group_id).order_by(GroupMember.role, User.name)
+    )
+    result = []
+    for gm, u in rows.all():
+        if u.id == me.id:
+            # Always show own data
+            result.append(GroupMemberOut(
+                id=u.id, name=u.name, username=u.username, headline=u.headline or "",
+                verified=u.verified, has_avatar=bool(u.avatar_id), role=gm.role,
+                online=hub.is_online(u.id), last_seen=as_utc(u.last_seen),
+            ))
+        else:
+            conn = await is_connected(session, me.id, u.id)
+            show_photo = privacy_visible(u.profile_photo_visibility, conn)
+            show_about = privacy_visible(u.about_visibility, conn)
+            show_last_seen = privacy_visible(u.last_seen_visibility, conn)
+            result.append(GroupMemberOut(
+                id=u.id, name=u.name, username=u.username,
+                headline=(u.headline or "") if show_about else "",
+                verified=u.verified, has_avatar=bool(u.avatar_id) if show_photo else False,
+                role=gm.role, online=hub.is_online(u.id) if show_last_seen else False,
+                last_seen=as_utc(u.last_seen) if show_last_seen else None,
+            ))
+    return result
+
+
+@router.post("/{group_id}/members", response_model=list[GroupMemberOut])
+async def add_members(group_id: str, body: MembersIn, me: User = Depends(current_user), session: AsyncSession = Depends(get_session)):
+    """Admins add people. You can only add your own connections (or community members, for a group inside a community)."""
+    g, _ = await _require_admin(session, group_id, me)
+    allowed = set(await contact_ids(session, me.id))
+    if g.parent_id:
+        allowed |= set(await _member_ids(session, g.parent_id))
+    existing = set(await _member_ids(session, group_id))
+    names = []
+    for uid in dict.fromkeys(body.members):
+        if uid in existing or uid == me.id:
+            continue
+        if uid not in allowed:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, "You can only add your own connections.")
+        u = await session.get(User, uid)
+        if u:
+            session.add(GroupMember(group_id=group_id, user_id=uid))
+            names.append(u.name)
+    if names:
+        await _system(session, group_id, f"{me.name} added {', '.join(names)}")
+    await session.commit()
+    await _broadcast(session, group_id, {"type": "groups_changed"})
+    return await members(group_id, me, session)
+
+
+@router.post("/{group_id}/join", response_model=GroupOut)
+async def join_group(group_id: str, me: User = Depends(current_user), device: Device | None = Depends(current_device), session: AsyncSession = Depends(get_session)):
+    """Join a group that belongs to a community you're in."""
+    g = await session.get(Group, group_id)
+    if not g or not g.parent_id or not await _member(session, g.parent_id, me.id):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Group not found.")
+    if not await _member(session, group_id, me.id):
+        session.add(GroupMember(group_id=group_id, user_id=me.id))
+        await _system(session, group_id, f"{me.name} joined")
+        await session.commit()
+        await _broadcast(session, group_id, {"type": "groups_changed"})
+    return await _group_out(session, g, me, device_id=device.id if device else None)
+
+
+@router.post("/{group_id}/leave")
+async def leave_group(group_id: str, me: User = Depends(current_user), session: AsyncSession = Depends(get_session)):
+    g, m = await _require_member(session, group_id, me)
+    await session.delete(m)
+    await session.flush()
+    left = await _member_ids(session, group_id)
+    if not left:
+        await session.delete(g)
+    else:
+        # keep at least one admin
+        admins = (await session.execute(select(GroupMember).where(GroupMember.group_id == group_id, GroupMember.role == "admin"))).scalars().first()
+        if not admins:
+            oldest = (await session.execute(select(GroupMember).where(GroupMember.group_id == group_id).order_by(GroupMember.joined_at))).scalars().first()
+            if oldest:
+                oldest.role = "admin"
+        await _system(session, group_id, f"{me.name} left")
+    await session.commit()
+    await _evict_from_room(group_id, me.id)
+    if left:
+        await _broadcast(session, group_id, {"type": "groups_changed"})
+    await hub.send(me.id, {"type": "groups_changed"})
+    return {"ok": True}
+
+
+@router.post("/{group_id}/members/{user_id}/remove")
+async def remove_member(group_id: str, user_id: str, me: User = Depends(current_user), session: AsyncSession = Depends(get_session)):
+    g, _ = await _require_admin(session, group_id, me)
+    m = await _member(session, group_id, user_id)
+    if not m or user_id == me.id:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Member not found.")
+    u = await session.get(User, user_id)
+    await session.delete(m)
+    await _system(session, group_id, f"{me.name} removed {u.name if u else 'a member'}")
+    await session.commit()
+    await _evict_from_room(group_id, user_id)
+    await _broadcast(session, group_id, {"type": "groups_changed"})
+    await hub.send(user_id, {"type": "groups_changed"})
+    return {"ok": True}
+
+
+@router.post("/{group_id}/members/{user_id}/admin")
+async def make_admin(group_id: str, user_id: str, me: User = Depends(current_user), session: AsyncSession = Depends(get_session)):
+    await _require_admin(session, group_id, me)
+    m = await _member(session, group_id, user_id)
+    if not m:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Member not found.")
+    m.role = "admin"
+    await session.commit()
+    await _broadcast(session, group_id, {"type": "groups_changed"})
+    return {"ok": True}
+
+
+@router.delete("/{group_id}/members/{user_id}/admin")
+async def dismiss_admin(group_id: str, user_id: str, me: User = Depends(current_user), session: AsyncSession = Depends(get_session)):
+    """Dismiss as admin (the creator stays admin)."""
+    g, _ = await _require_admin(session, group_id, me)
+    m = await _member(session, group_id, user_id)
+    if not m:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Member not found.")
+    if user_id == g.created_by:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "The person who created the group stays an admin.")
+    m.role = "member"
+    await session.commit()
+    await _broadcast(session, group_id, {"type": "groups_changed"})
+    return {"ok": True}
+
+
+# ---- fun room ------------------------------------------------------------------------------------
+
+@router.get("/{group_id}/world", response_model=list[WorldUserOut])
+async def group_world(group_id: str, me: User = Depends(current_user), session: AsyncSession = Depends(get_session)):
+    """Who is in this group's Fun Room right now (members only). Joining and moving happen over the WebSocket:
+    world_join / world_move / world_leave → world_snapshot / world_update / world_leave."""
+    await _require_member(session, group_id, me)
+    return world.users(group_id)
+
+
+# ---- photo ---------------------------------------------------------------------------------------
+
+@router.post("/{group_id}/avatar", response_model=GroupOut)
+async def set_group_avatar(group_id: str, file: UploadFile, me: User = Depends(current_user), device: Device | None = Depends(current_device), session: AsyncSession = Depends(get_session)):
+    g, _ = await _require_admin(session, group_id, me)
+    data = await file.read(10 * 1024 * 1024 + 1)
+    if not data or len(data) > 10 * 1024 * 1024:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Photos can be up to 10 MB.")
+    att = Attachment(owner_id=me.id, recipient_id=me.id, size=len(data), content_type=(file.content_type or "image/jpeg")[:80], filename="group.jpg", purpose="group", group_id=group_id, used=True)
+    session.add(att)
+    await session.flush()
+    blob_path(att.id).write_bytes(data)
+    if g.avatar_id:
+        delete_blob(g.avatar_id)
+    g.avatar_id = att.id
+    await session.commit()
+    await _broadcast(session, group_id, {"type": "groups_changed"})
+    return await _group_out(session, g, me, device_id=device.id if device else None)
+
+
+@router.get("/{group_id}/avatar")
+async def group_avatar(group_id: str, me: User = Depends(current_user), session: AsyncSession = Depends(get_session)):
+    g = await session.get(Group, group_id)
+    if not g or not g.avatar_id or not blob_path(g.avatar_id).exists():
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "No photo.")
+    att = await session.get(Attachment, g.avatar_id)
+    return FileResponse(blob_path(g.avatar_id), media_type=att.content_type if att else "image/jpeg", headers={
+        "Cache-Control": "private, no-cache",
+        "ETag": f'"{g.avatar_id}"',
+    })
+
+
+# ---- messages ------------------------------------------------------------------------------------
+
+@router.get("/{group_id}/messages", response_model=list[GroupMessageOut])
+async def group_messages(
+    group_id: str, before: int | None = Query(default=None), limit: int = Query(default=100, ge=1, le=300),
+    me: User = Depends(current_user), device: Device | None = Depends(current_device), session: AsyncSession = Depends(get_session),
+):
+    """Each user message comes with only the envelope addressed to the requesting device; system messages keep text."""
+    await _require_member(session, group_id, me)
+    q = select(GroupMessage).where(GroupMessage.group_id == group_id, _visible(me.id))
+    if before:
+        q = q.where(GroupMessage.id < before)
+    rows = list((await session.execute(q.order_by(GroupMessage.id.desc()).limit(limit))).scalars())
+    rows.reverse()
+    return await _msgs_out(session, rows, device.id if device else None)
+
+
+@router.post("/{group_id}/messages", response_model=GroupMessageOut, status_code=201)
+async def send_group_message(group_id: str, body: GroupMessageIn, me: User = Depends(current_user), my_device: Device = Depends(sending_device), session: AsyncSession = Depends(get_session)):
+    """End-to-end encrypted (PROTOCOL.md §3): one envelope per active device of every current member, the sender's
+    other devices included. The set must match exactly (400 "Missing a device — refresh keys and retry" otherwise).
+    v5.1: `deliver_at` schedules it (only the sender sees it until delivery); `expires_at` from the group's timer."""
+    deliver_at = check_deliver_at(body.deliver_at) if body.deliver_at is not None else None
+    g, m = await _require_member(session, group_id, me)
+    if g.kind == "community" and m.role != "admin":
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Only community admins can post announcements. Use one of its groups to chat.")
+    att = None
+    if body.kind != "text":
+        if not body.attachment_id:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, "This message needs an attachment.")
+        att = await session.get(Attachment, body.attachment_id)
+        if not att or att.owner_id != me.id or att.group_id != group_id or att.used or att.deleted:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, "The upload wasn't found. Try sending it again.")
+    devices = await active_devices(session, set(await _member_ids(session, group_id)))
+    targets = {d.id: d for devs in devices.values() for d in devs}
+    check_envelopes(body.envelopes, targets, my_device.id)
+    if att:
+        att.used = True
+    now = utcnow()
+    msg = GroupMessage(group_id=group_id, sender_id=me.id, kind=body.kind, text=None, attachment_id=body.attachment_id,
+                       created_at=now, deliver_at=deliver_at, expires_at=None if deliver_at else expiry(g.disappearing_seconds or 0, now))
+    session.add(msg)
+    await session.flush()
+    envelopes = [
+        Envelope(group_message_id=msg.id, device_id=e.dev, from_device_id=my_device.id, eph=e.eph, spk_id=e.spk, nonce=e.n, ciphertext=e.c)
+        for e in body.envelopes
+    ]
+    session.add_all(envelopes)
+    if not deliver_at:
+        m.last_read_id = msg.id
+    touch_sent(me)
+    await session.commit()
+    by_device = {e.device_id: e for e in envelopes}
+    await push_group(session, msg, me, att, by_device)
+    return _msg_out(msg, me, att, by_device.get(my_device.id))
+
+
+async def push_group(session: AsyncSession, msg: GroupMessage, sender: User | None = None, att: Attachment | None = None,
+                     by_device: dict[str, Envelope] | None = None) -> None:
+    """`group_message` events with each socket's own envelope: to every member, or only to the sender's devices while
+    the message is scheduled (also used by the sweeper and "Send now")."""
+    sender = sender or (await session.get(User, msg.sender_id) if msg.sender_id else None)
+    if att is None and msg.attachment_id:
+        att = await session.get(Attachment, msg.attachment_id)
+    if by_device is None:
+        by_device = {e.device_id: e for e in (await session.execute(select(Envelope).where(Envelope.group_message_id == msg.id))).scalars()}
+
+    def build(device_id: str | None) -> dict:
+        return {"type": "group_message", "message": _msg_out(msg, sender, att, by_device.get(device_id)).model_dump(mode="json")}
+
+    if msg.deliver_at is not None:
+        if msg.sender_id:
+            await hub.send_envelopes(msg.sender_id, build)
+        return
+    await _broadcast_envelopes(session, msg.group_id, build)
+    if msg.kind != "system":
+        push.notify_group(msg.group_id, await _member_ids(session, msg.group_id), msg.sender_id)  # v5.2: APNs
+
+
+@router.post("/{group_id}/attachments", status_code=201)
+async def upload_group_file(group_id: str, file: UploadFile, kind: str = Query(default=""), duration_ms: int = Query(default=0), me: User = Depends(current_user), session: AsyncSession = Depends(get_session)):
+    """Upload the encrypted blob of a photo / file / voice note / video for a group, then POST .../messages with its id.
+    Stored as application/octet-stream whatever it is (PROTOCOL.md §2.2)."""
+    from ..config import settings  # noqa: PLC0415
+
+    await _require_member(session, group_id, me)
+    content_type = ENCRYPTED
+    limit = settings.max_upload_mb * 1024 * 1024
+    data = await file.read(limit + 1)
+    if len(data) > limit:
+        raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, f"Files can be up to {settings.max_upload_mb} MB.")
+    if not data:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "The file is empty.")
+    att = Attachment(owner_id=me.id, recipient_id=me.id, size=len(data), content_type=content_type, filename=(file.filename or "")[:200], duration_ms=max(0, duration_ms), purpose="group", group_id=group_id)
+    session.add(att)
+    await session.flush()
+    blob_path(att.id).write_bytes(data)
+    await session.commit()
+    return {"id": att.id, "size": att.size, "kind": kind}
+
+
+@router.get("/{group_id}/attachments/{att_id}")
+async def download_group_file(group_id: str, att_id: str, me: User = Depends(current_user), session: AsyncSession = Depends(get_session)):
+    await _require_member(session, group_id, me)
+    att = await session.get(Attachment, att_id)
+    if not att or att.group_id != group_id or att.deleted or not blob_path(att_id).exists():
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "File not found.")
+    pending = (await session.execute(select(GroupMessage.sender_id).where(GroupMessage.attachment_id == att_id, GroupMessage.deliver_at.is_not(None)))).first()
+    if pending and pending[0] != me.id:  # v5.1: scheduled, not delivered yet
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "File not found.")
+    headers = {"Cache-Control": "no-store"}
+    if att.filename:
+        safe = "".join(ch for ch in att.filename if ch.isalnum() or ch in "._- ")[:120] or "file"
+        headers["Content-Disposition"] = f'inline; filename="{safe}"'
+    return FileResponse(blob_path(att_id), media_type=att.content_type, headers=headers)
+
+
+@router.post("/{group_id}/read")
+async def mark_group_read(group_id: str, up_to: int = Query(...), me: User = Depends(current_user), session: AsyncSession = Depends(get_session)):
+    _, m = await _require_member(session, group_id, me)
+    if up_to > m.last_read_id:
+        m.last_read_id = up_to
+        await session.commit()
+    return {"ok": True}
+
+
+@router.delete("/{group_id}/messages/{message_id}", response_model=GroupMessageOut)
+async def delete_group_message(group_id: str, message_id: int, me: User = Depends(current_user), session: AsyncSession = Depends(get_session)):
+    """Delete for everyone: the sender, or any admin. v5.1: on a scheduled message (sender only) this cancels it —
+    removed for good, only the sender's devices are told."""
+    g, m = await _require_member(session, group_id, me)
+    msg = await session.get(GroupMessage, message_id)
+    if not msg or msg.group_id != group_id or (msg.sender_id != me.id and m.role != "admin"):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Message not found.")
+    if msg.deliver_at is not None:
+        if msg.sender_id != me.id:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "Message not found.")
+        out = _msg_out(msg, me, None).model_copy(update={"deleted": True, "envelope": None, "attachment_id": None})
+        blobs, _ = await hard_delete_group(session, [msg])
+        await session.commit()
+        delete_blobs(blobs)
+        await hub.send(me.id, {"type": "group_deleted", "group_id": group_id, "id": message_id})
+        return out
+    if msg.deleted_at is None:
+        msg.deleted_at = utcnow()
+        msg.text = None
+        await session.execute(delete(Envelope).where(Envelope.group_message_id == msg.id))
+        if msg.attachment_id:
+            att = await session.get(Attachment, msg.attachment_id)
+            if att:
+                att.deleted = True
+            delete_blob(msg.attachment_id)
+        unpinned = g.pinned_message_id == msg.id
+        if unpinned:
+            g.pinned_message_id = None
+        await session.commit()
+        await _broadcast(session, group_id, {"type": "group_deleted", "group_id": group_id, "id": msg.id})
+        if unpinned:
+            await announce_pin(session, group_id=group_id, message_id=None, by=me.id)
+    return _msg_out(msg, None, None)
+
+
+@router.post("/{group_id}/messages/{message_id}/send-now", response_model=GroupMessageOut)
+async def group_send_now(group_id: str, message_id: int, me: User = Depends(current_user), device: Device | None = Depends(current_device), session: AsyncSession = Depends(get_session)):
+    """v5.1 §7 — deliver one of my scheduled group messages right away."""
+    await _require_member(session, group_id, me)
+    msg = await session.get(GroupMessage, message_id)
+    if not msg or msg.group_id != group_id or msg.sender_id != me.id or msg.deliver_at is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Scheduled message not found.")
+    delivered = await deliver_group(session, message_id)
+    if delivered is None:
+        raise HTTPException(status.HTTP_409_CONFLICT, "This message can't be delivered any more.")
+    return (await _msgs_out(session, [delivered], device.id if device else None))[0]
+
+
+@router.post("/{group_id}/messages/{message_id}/pin", response_model=PinOut)
+async def pin_group_message(group_id: str, message_id: int, me: User = Depends(current_user), session: AsyncSession = Depends(get_session)):
+    """v5.1 §4 — any member pins a message for the whole group (one pin per group: replaces the earlier one).
+    Members get {"type":"pinned","group_id","message_id","by"}."""
+    g, _ = await _require_member(session, group_id, me)
+    msg = await session.get(GroupMessage, message_id)
+    if not msg or msg.group_id != group_id or msg.deleted_at is not None or msg.deliver_at is not None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Message not found.")
+    g.pinned_message_id = msg.id
+    await session.commit()
+    await announce_pin(session, group_id=group_id, message_id=msg.id, by=me.id)
+    return PinOut(pinned_message_id=msg.id)
+
+
+@router.delete("/{group_id}/messages/{message_id}/pin", response_model=PinOut)
+async def unpin_group_message(group_id: str, message_id: int, me: User = Depends(current_user), session: AsyncSession = Depends(get_session)):
+    """Remove the group's pin (if this message is the pinned one; otherwise nothing changes)."""
+    g, _ = await _require_member(session, group_id, me)
+    if g.pinned_message_id == message_id:
+        g.pinned_message_id = None
+        await session.commit()
+        await announce_pin(session, group_id=group_id, message_id=None, by=me.id)
+    return PinOut(pinned_message_id=g.pinned_message_id)

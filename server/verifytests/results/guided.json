@@ -1,0 +1,49 @@
+{
+ "note": "LFW proxy sessions, see the module text",
+ "pose_server_ms": {
+  "n": 2038,
+  "median": 6.4,
+  "p95": 11.5,
+  "cpu_count": 2
+ },
+ "genuine_proxy": {
+  "sessions": 117,
+  "people": 29,
+  "guidance": {
+   "completed": 103,
+   "stuck at turn_left: Hold still": 1,
+   "stuck at turn_left: None": 2,
+   "stuck at turn_right: None": 4,
+   "stuck at nod: Nod down, then up": 5,
+   "stuck at turn_right: Hold still": 2
+  },
+  "final_check_of_completed": {
+   "passed": 99,
+   "retry": 1,
+   "failed": 3
+  },
+  "final_reasons": {
+   "passed: None": 99,
+   "retry: Follow the prompts": 1,
+   "failed: We couldn't confirm a live face": 3
+  },
+  "pose_rejected_after_guidance_accepted": 1
+ },
+ "pose_http_round_trip_ms_in_process": {
+  "n": 910,
+  "median": 15.4,
+  "p95": 21.3
+ },
+ "static_photo": {
+  "n": 100,
+  "frames_per_photo": 30,
+  "got_past_first_turn": 0
+ },
+ "tilted_flat_photo": {
+  "n": 60,
+  "tilts_tried_per_step": "10..60 degrees, both directions, twice each",
+  "got_past_first_turn": 8,
+  "completed_whole_guidance": 0,
+  "note": "guidance only; the final check adds same-person, replay and the passive anti-spoof model"
+ }
+}

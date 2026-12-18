@@ -1,0 +1,121 @@
+{
+ "note": "synthetic documents, see the module text",
+ "per_cell": 6,
+ "mrz": {
+  "TD3/clean": {
+   "read_correctly": 6
+  },
+  "TD3/mild": {
+   "read_correctly": 4,
+   "checksums_ok_but_wrong_name": 2
+  },
+  "TD3/medium": {
+   "read_correctly": 6
+  },
+  "TD3/hard": {
+   "read_correctly": 4,
+   "checksum_failed": 1,
+   "checksums_ok_but_wrong_name": 1
+  },
+  "TD2/clean": {
+   "checksums_ok_but_wrong_name": 1,
+   "read_correctly": 5
+  },
+  "TD2/mild": {
+   "checksums_ok_but_wrong_name": 2,
+   "read_correctly": 4
+  },
+  "TD2/medium": {
+   "checksums_ok_but_wrong_name": 1,
+   "read_correctly": 5
+  },
+  "TD2/hard": {
+   "read_correctly": 6
+  },
+  "TD1/clean": {
+   "read_correctly": 3,
+   "not_found": 3
+  },
+  "TD1/mild": {
+   "read_correctly": 5,
+   "not_found": 1
+  },
+  "TD1/medium": {
+   "checksums_ok_but_wrong_name": 4,
+   "read_correctly": 1,
+   "not_found": 1
+  },
+  "TD1/hard": {
+   "read_correctly": 4,
+   "checksums_ok_but_wrong_name": 2
+  }
+ },
+ "secure_qr_test_key": {
+  "clean": {
+   "tampered_rejected": 2,
+   "decoded_signature_ok": 4
+  },
+  "mild": {
+   "tampered_rejected": 2,
+   "decoded_signature_ok": 4
+  },
+  "medium": {
+   "tampered_rejected": 2,
+   "decoded_signature_ok": 4
+  },
+  "hard": {
+   "tampered_rejected": 2,
+   "decoded_signature_ok": 4
+  }
+ },
+ "id_check_end_to_end": {
+  "genuine": {
+   "n": 30,
+   "outcomes": {
+    "verified": 30
+   }
+  },
+  "impostor_face": {
+   "n": 30,
+   "outcomes": {
+    "failed:Face doesn't match your ID": 30
+   }
+  },
+  "wrong_name": {
+   "n": 15,
+   "outcomes": {
+    "failed:Name doesn't match your profile": 15
+   }
+  },
+  "expired": {
+   "n": 15,
+   "outcomes": {
+    "failed:This ID has expired": 15
+   }
+  },
+  "levels": "one third each: clean, mild, medium",
+  "face_score_card_portrait": {
+   "genuine": {
+    "pct_5_50_95": [
+     0.515,
+     0.693,
+     0.768
+    ]
+   },
+   "impostor_face": {
+    "pct_5_50_95": [
+     -0.044,
+     0.072,
+     0.203
+    ]
+   }
+  },
+  "verified_impostors": 0
+ },
+ "seconds_per_id_check": {
+  "n": 30,
+  "median": 1.47,
+  "p95": 1.63,
+  "note": "measured while nothing else ran? see bench.py for the clean timing"
+ }
+}

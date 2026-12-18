@@ -1,0 +1,426 @@
+{
+ "note": "LAB set: the layout fixtures of tests/fixtures read as OCR boxes, with a face score drawn from the LFW card-portrait distribution. Not real cards, and no reading error of its own. See the module text.",
+ "face_scores": "measured on LFW by eval_documents.py",
+ "draws_per_fixture": 20,
+ "today": "2026-12-03",
+ "genuine_layouts": [
+  "dl_eu_numbered",
+  "dl_in_inline_squashed",
+  "dl_in_labels_left",
+  "dl_in_old_style",
+  "dl_in_tn_both_validity",
+  "dl_in_tn_issue_only",
+  "dl_in_tn_straight",
+  "dl_in_tn_tilted",
+  "dl_us",
+  "id_empty_expiry_cell",
+  "id_month_first_ambiguous",
+  "id_month_names",
+  "pan_in"
+ ],
+ "pooled_genuine": {
+  "7.1": {
+   "n": 593,
+   "verified_pct": 44.9,
+   "review_pct": 50.3,
+   "failed_pct": 4.9,
+   "retry_pct": 0.0,
+   "outcomes": {
+    "verified": 266,
+    "failed": 29,
+    "review": 298
+   }
+  },
+  "7.3": {
+   "n": 593,
+   "verified_pct": 56.7,
+   "review_pct": 0.0,
+   "failed_pct": 4.9,
+   "retry_pct": 38.4,
+   "outcomes": {
+    "verified": 336,
+    "failed": 29,
+    "retry": 228
+   }
+  }
+ },
+ "pooled_genuine_with_a_readable_birth_date": {
+  "7.1": {
+   "n": 333,
+   "verified_pct": 74.2,
+   "review_pct": 21.0,
+   "failed_pct": 4.8,
+   "retry_pct": 0.0,
+   "outcomes": {
+    "verified": 247,
+    "failed": 16,
+    "review": 70
+   }
+  },
+  "7.3": {
+   "n": 333,
+   "verified_pct": 95.2,
+   "review_pct": 0.0,
+   "failed_pct": 4.8,
+   "retry_pct": 0.0,
+   "outcomes": {
+    "verified": 317,
+    "failed": 16
+   }
+  }
+ },
+ "sets": {
+  "bad/dob_mismatch": {
+   "7.1": {
+    "n": 65,
+    "verified_pct": 0.0,
+    "review_pct": 0.0,
+    "failed_pct": 100.0,
+    "retry_pct": 0.0,
+    "outcomes": {
+     "failed": 65
+    }
+   },
+   "7.3": {
+    "n": 65,
+    "verified_pct": 0.0,
+    "review_pct": 0.0,
+    "failed_pct": 100.0,
+    "retry_pct": 0.0,
+    "outcomes": {
+     "failed": 65
+    }
+   },
+   "why_7.3": {
+    "failed: hard fail: dob mismatch (no score can buy this off)": 65
+   },
+   "why_7.1": {
+    "failed: 7.1: birth date differs": 65
+   },
+   "by_face_band_7.3": {
+    "strong -> failed": 65
+   }
+  },
+  "bad/duplicate_doc": {
+   "7.1": {
+    "n": 65,
+    "verified_pct": 0.0,
+    "review_pct": 0.0,
+    "failed_pct": 100.0,
+    "retry_pct": 0.0,
+    "outcomes": {
+     "failed": 65
+    }
+   },
+   "7.3": {
+    "n": 65,
+    "verified_pct": 0.0,
+    "review_pct": 0.0,
+    "failed_pct": 100.0,
+    "retry_pct": 0.0,
+    "outcomes": {
+     "failed": 65
+    }
+   },
+   "why_7.3": {
+    "failed: hard fail: duplicate document (no score can buy this off)": 65
+   },
+   "why_7.1": {
+    "failed: 7.1: duplicate document": 65
+   },
+   "by_face_band_7.3": {
+    "strong -> failed": 65
+   }
+  },
+  "bad/expired": {
+   "7.1": {
+    "n": 20,
+    "verified_pct": 0.0,
+    "review_pct": 0.0,
+    "failed_pct": 100.0,
+    "retry_pct": 0.0,
+    "outcomes": {
+     "failed": 20
+    }
+   },
+   "7.3": {
+    "n": 20,
+    "verified_pct": 0.0,
+    "review_pct": 0.0,
+    "failed_pct": 100.0,
+    "retry_pct": 0.0,
+    "outcomes": {
+     "failed": 20
+    }
+   },
+   "why_7.3": {
+    "failed: hard fail: expired (no score can buy this off)": 20
+   },
+   "why_7.1": {
+    "failed: 7.1 hard fail: expired": 20
+   },
+   "by_face_band_7.3": {
+    "strong -> failed": 18,
+    "below_review -> failed": 1,
+    "match -> failed": 1
+   }
+  },
+  "bad/impostor_face": {
+   "7.1": {
+    "n": 260,
+    "verified_pct": 0.0,
+    "review_pct": 0.0,
+    "failed_pct": 100.0,
+    "retry_pct": 0.0,
+    "outcomes": {
+     "failed": 260
+    }
+   },
+   "7.3": {
+    "n": 260,
+    "verified_pct": 0.0,
+    "review_pct": 0.0,
+    "failed_pct": 100.0,
+    "retry_pct": 0.0,
+    "outcomes": {
+     "failed": 260
+    }
+   },
+   "why_7.3": {
+    "failed: hard fail: face mismatch (no score can buy this off)": 260
+   },
+   "why_7.1": {
+    "failed: 7.1 hard fail: face_mismatch": 260
+   },
+   "by_face_band_7.3": {
+    "below_review -> failed": 260
+   }
+  },
+  "bad/wrong_name": {
+   "7.1": {
+    "n": 65,
+    "verified_pct": 0.0,
+    "review_pct": 0.0,
+    "failed_pct": 100.0,
+    "retry_pct": 0.0,
+    "outcomes": {
+     "failed": 65
+    }
+   },
+   "7.3": {
+    "n": 65,
+    "verified_pct": 0.0,
+    "review_pct": 0.0,
+    "failed_pct": 100.0,
+    "retry_pct": 0.0,
+    "outcomes": {
+     "failed": 65
+    }
+   },
+   "why_7.3": {
+    "failed: hard fail: name mismatch (no score can buy this off)": 65
+   },
+   "why_7.1": {
+    "failed: 7.1 hard fail: name_mismatch": 65
+   },
+   "by_face_band_7.3": {
+    "strong -> failed": 65
+   }
+  },
+  "genuine/aadhaar_ocr": {
+   "7.1": {
+    "n": 40,
+    "verified_pct": 0.0,
+    "review_pct": 95.0,
+    "failed_pct": 5.0,
+    "retry_pct": 0.0,
+    "outcomes": {
+     "review": 38,
+     "failed": 2
+    }
+   },
+   "7.3": {
+    "n": 40,
+    "verified_pct": 95.0,
+    "review_pct": 0.0,
+    "failed_pct": 5.0,
+    "retry_pct": 0.0,
+    "outcomes": {
+     "verified": 38,
+     "failed": 2
+    }
+   },
+   "why_7.3": {
+    "verified: score 1.09 >= 0.62, anchored by the name": 36,
+    "failed: hard fail: face mismatch (no score can buy this off)": 2,
+    "verified: score 1.01 >= 0.62, anchored by the name": 2
+   },
+   "why_7.1": {
+    "review: 7.1 gate: Aadhaar without a signed QR": 38,
+    "failed: 7.1 hard fail: face_mismatch": 2
+   },
+   "by_face_band_7.3": {
+    "strong -> verified": 36,
+    "below_review -> failed": 2,
+    "match -> verified": 2
+   }
+  },
+  "genuine/contradiction": {
+   "7.1": {
+    "n": 20,
+    "verified_pct": 0.0,
+    "review_pct": 95.0,
+    "failed_pct": 5.0,
+    "retry_pct": 0.0,
+    "outcomes": {
+     "review": 19,
+     "failed": 1
+    }
+   },
+   "7.3": {
+    "n": 20,
+    "verified_pct": 95.0,
+    "review_pct": 0.0,
+    "failed_pct": 5.0,
+    "retry_pct": 0.0,
+    "outcomes": {
+     "verified": 19,
+     "failed": 1
+    }
+   },
+   "why_7.3": {
+    "verified: score 1.01 >= 0.62, anchored by the name": 18,
+    "failed: hard fail: face mismatch (no score can buy this off)": 1,
+    "verified: score 0.93 >= 0.62, anchored by the name": 1
+   },
+   "why_7.1": {
+    "review: 7.1 gate: dates contradict": 19,
+    "failed: 7.1 hard fail: face_mismatch": 1
+   },
+   "by_face_band_7.3": {
+    "strong -> verified": 18,
+    "below_review -> failed": 1,
+    "match -> verified": 1
+   }
+  },
+  "genuine/dob_unread": {
+   "7.1": {
+    "n": 260,
+    "verified_pct": 7.3,
+    "review_pct": 87.7,
+    "failed_pct": 5.0,
+    "retry_pct": 0.0,
+    "outcomes": {
+     "review": 228,
+     "failed": 13,
+     "verified": 19
+    }
+   },
+   "7.3": {
+    "n": 260,
+    "verified_pct": 7.3,
+    "review_pct": 0.0,
+    "failed_pct": 5.0,
+    "retry_pct": 87.7,
+    "outcomes": {
+     "retry": 228,
+     "failed": 13,
+     "verified": 19
+    }
+   },
+   "why_7.3": {
+    "retry: score 1.1, but the date of birth on the card could not be read (7.3 C)": 162,
+    "retry: score 1.06, but the date of birth on the card could not be read (7.3 C)": 54,
+    "verified: score 1.2 >= 0.62, anchored by the name": 18,
+    "failed: hard fail: face mismatch (no score can buy this off)": 13,
+    "retry: score 1.02, but the date of birth on the card could not be read (7.3 C)": 9,
+    "retry: score 0.98, but the date of birth on the card could not be read (7.3 C)": 3,
+    "verified: score 1.12 >= 0.62, anchored by the name": 1
+   },
+   "why_7.1": {
+    "review: 7.1 gate: birth date not readable": 228,
+    "verified: 7.1 gates: all four held": 19,
+    "failed: 7.1 hard fail: face_mismatch": 13
+   },
+   "by_face_band_7.3": {
+    "strong -> retry": 216,
+    "strong -> verified": 18,
+    "below_review -> failed": 13,
+    "match -> retry": 12,
+    "match -> verified": 1
+   }
+  },
+  "genuine/no_portrait": {
+   "7.1": {
+    "n": 13,
+    "verified_pct": 0.0,
+    "review_pct": 100.0,
+    "failed_pct": 0.0,
+    "retry_pct": 0.0,
+    "outcomes": {
+     "review": 13
+    }
+   },
+   "7.3": {
+    "n": 13,
+    "verified_pct": 100.0,
+    "review_pct": 0.0,
+    "failed_pct": 0.0,
+    "retry_pct": 0.0,
+    "outcomes": {
+     "verified": 13
+    }
+   },
+   "why_7.3": {
+    "verified: score 0.88 >= 0.62, anchored by the name": 10,
+    "verified: score 0.84 >= 0.62, anchored by the name": 3
+   },
+   "why_7.1": {
+    "review: 7.1 gate: no portrait found": 13
+   },
+   "by_face_band_7.3": {
+    "no_face -> verified": 13
+   }
+  },
+  "genuine/portrait": {
+   "7.1": {
+    "n": 260,
+    "verified_pct": 95.0,
+    "review_pct": 0.0,
+    "failed_pct": 5.0,
+    "retry_pct": 0.0,
+    "outcomes": {
+     "verified": 247,
+     "failed": 13
+    }
+   },
+   "7.3": {
+    "n": 260,
+    "verified_pct": 95.0,
+    "review_pct": 0.0,
+    "failed_pct": 5.0,
+    "retry_pct": 0.0,
+    "outcomes": {
+     "verified": 247,
+     "failed": 13
+    }
+   },
+   "why_7.3": {
+    "verified: score 1.2 >= 0.62, anchored by the name": 180,
+    "verified: score 1.16 >= 0.62, anchored by the name": 54,
+    "failed: hard fail: face mismatch (no score can buy this off)": 13,
+    "verified: score 1.12 >= 0.62, anchored by the name": 10,
+    "verified: score 1.08 >= 0.62, anchored by the name": 3
+   },
+   "why_7.1": {
+    "verified: 7.1 gates: all four held": 247,
+    "failed: 7.1 hard fail: face_mismatch": 13
+   },
+   "by_face_band_7.3": {
+    "strong -> verified": 234,
+    "below_review -> failed": 13,
+    "match -> verified": 13
+   }
+  }
+ }
+}

@@ -1,0 +1,348 @@
+import Foundation
+
+/// Where KeyStore keeps its two blobs. `Keychain` in the app; `MemorySecretStore` in unit tests.
+protocol SecretStore: AnyObject {
+    /// The stored bytes for `account`, or nil.
+    func data(_ account: String) -> Data?
+    /// Stores bytes for `account`; false if the store refused.
+    @discardableResult func set(_ data: Data, for account: String) -> Bool
+    /// Deletes one item.
+    func remove(_ account: String)
+    /// Deletes every item.
+    func removeAll()
+}
+
+/// The Keychain as a `SecretStore`.
+final class KeychainSecretStore: SecretStore {
+    private let keychain: Keychain
+    /// A store over the Keychain items of `service`.
+    init(service: String) { keychain = Keychain(service: service) }
+    func data(_ account: String) -> Data? { keychain.data(account) }
+    @discardableResult func set(_ data: Data, for account: String) -> Bool { keychain.set(data, for: account) }
+    func remove(_ account: String) { keychain.remove(account) }
+    func removeAll() { keychain.removeAll() }
+}
+
+/// An in-memory `SecretStore` (tests, previews).
+final class MemorySecretStore: SecretStore {
+    private var items: [String: Data] = [:]
+    private let lock = NSLock()
+    init() {}
+    func data(_ account: String) -> Data? { lock.lock(); defer { lock.unlock() }; return items[account] }
+    @discardableResult func set(_ data: Data, for account: String) -> Bool { lock.lock(); items[account] = data; lock.unlock(); return true }
+    func remove(_ account: String) { lock.lock(); items[account] = nil; lock.unlock() }
+    func removeAll() { lock.lock(); items.removeAll(); lock.unlock() }
+}
+
+/// Milliseconds since 1970, like Android's `System.currentTimeMillis()`.
+func nowMillis() -> Int64 { Int64((Date().timeIntervalSince1970 * 1000).rounded()) }
+
+/**
+ * What this phone keeps for end-to-end encryption (PROTOCOL.md §1), never sent anywhere — a port of Android's KeyStore:
+ * - its device keys: `sign` (the account identity, Ed25519) and the current + previous signed prekey with their dates;
+ * - the TOFU table: for every contact the account identity key first seen, whether the line was verified on this phone
+ *   (scanned QR / invite QR), and when.
+ *
+ * Stored in the Keychain (`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`, service `co.peacehaven.hey.keys`) as two
+ * JSON items: `device` and `tofu`. The keys belong to one account: signing in with another account starts over.
+ * Thread-safe (one lock); every call is synchronous and cheap (state is cached in memory after the first read).
+ */
+final class KeyStore: @unchecked Sendable {
+
+    /// A contact's line as this phone sees it. `pk` = their account identity key (base64url).
+    struct Line: Codable, Equatable {
+        var pk: String
+        var verified: Bool = false
+        var firstSeen: Int64 = 0
+        var verifiedAt: Int64 = 0
+        /// True after their key changed, until the line is verified again (drives the alert pill).
+        var reissued: Bool = false
+        /// Earlier identity keys (newest first, max 3): their old messages still open after a re-issue.
+        var previous: [String] = []
+    }
+
+    /// What a fresh look at someone's key did to their line.
+    enum Seen: Equatable { case first, same, changed }
+
+    /**
+     * Where an identity key came from, which decides whether it may seal a line on its own (§1.3).
+     *
+     * 8.0 bug fix: before this, ANY `hey://invite/<alias>/<pk>` could seal a line this phone had never seen —
+     * including one tapped in a message, where the key is whatever the sender chose. The seal then claimed a key the
+     * real contact does not hold until the first bundle fetch turned it into "re-issued".
+     */
+    enum KeyProof: Equatable {
+        /// A QR read by this phone's camera, with the other person present: that IS the verification, so it may seal
+        /// a line this phone has never seen before.
+        case scannedInPerson
+        /// A `hey://` link opened from somewhere else (a message, a browser, another app). Anyone can send one, so it
+        /// may only CONFIRM a key this phone already holds — never introduce one.
+        case openedLink
+    }
+
+    /// A new prekey waiting to be uploaded; `commitPrekey` makes it current once the server took it.
+    struct PendingSpk {
+        let id: Int
+        let keys: KeyPair
+        let sig: Bytes
+    }
+
+    /// Everything about this device's own keys (one Keychain item).
+    private struct DeviceState: Codable {
+        var owner: String
+        var signPk: String
+        var signSk: String
+        var spkId: Int
+        var spkPk: String
+        var spkSk: String
+        var spkAt: Int64
+        var prevSpkId: Int = 0
+        var prevSpkSk: String? = nil
+        var prevSpkUntil: Int64 = 0
+        var registered: String? = nil
+    }
+
+    /// Rotate the signed prekey at most once per 7 days (§4.3).
+    static let rotateMs: Int64 = 7 * 24 * 3600 * 1000
+    /// Keep the previous prekey 14 days so late envelopes still open (§4.3).
+    static let keepPreviousMs: Int64 = 14 * 24 * 3600 * 1000
+
+    private static let deviceAccount = "device"
+    private static let tofuAccount = "tofu"
+
+    private let store: SecretStore
+    private let lock = NSLock()
+    private var device: DeviceState?
+    private var tofu: [String: Line] = [:]
+    private var loaded = false
+    private var idxCache: KeyPair?
+
+    /// A key store over `store` (the Keychain by default).
+    init(store: SecretStore = KeychainSecretStore(service: "co.peacehaven.hey.keys")) {
+        self.store = store
+    }
+
+    // ---- persistence ----
+
+    private func loadLocked() {
+        if loaded { return }
+        loaded = true
+        if let d = store.data(Self.deviceAccount) { device = try? JSONDecoder().decode(DeviceState.self, from: d) }
+        if let t = store.data(Self.tofuAccount) { tofu = (try? JSONDecoder().decode([String: Line].self, from: t)) ?? [:] }
+    }
+
+    private func saveDeviceLocked() {
+        if let device, let d = try? JSONEncoder().encode(device) { store.set(d, for: Self.deviceAccount) }
+        else { store.remove(Self.deviceAccount) }
+    }
+
+    private func saveTofuLocked() {
+        if let t = try? JSONEncoder().encode(tofu) { store.set(t, for: Self.tofuAccount) }
+    }
+
+    private func locked<T>(_ body: () throws -> T) rethrows -> T {
+        lock.lock()
+        defer { lock.unlock() }
+        loadLocked()
+        return try body()
+    }
+
+    // ---- device keys ----
+
+    /// The account these keys belong to (its user id = the phone's device id, §4.1).
+    var owner: String? { locked { device?.owner } }
+
+    /// This phone's identity key pair, or nil before `ensureKeys`.
+    func identity() -> KeyPair? {
+        locked { () -> KeyPair? in
+            guard let d = device, let pk = HeyCrypto.unb64(d.signPk), let sk = HeyCrypto.unb64(d.signSk),
+                  pk.count == 32, sk.count == 64 else { return nil }
+            return KeyPair(pk: pk, sk: sk)
+        }
+    }
+
+    /// X25519 identity derived from `identity()` (§1.1), cached.
+    func idx() -> KeyPair? {
+        if let c = locked({ idxCache }) { return c }
+        guard let sign = identity(), let k = try? HeyCrypto.idxFromSign(sign) else { return nil }
+        locked { idxCache = k }
+        return k
+    }
+
+    /**
+     * Makes sure this phone holds keys for `userId`: new keys on first use or for a different account (that wipes the
+     * old account's keys and TOFU table). Returns true when new keys were made (the phone must register them).
+     */
+    @discardableResult
+    func ensureKeys(userId: String, now: Int64 = nowMillis()) throws -> Bool {
+        try locked { () throws -> Bool in
+            if let d = device, d.owner == userId, d.spkId > 0,
+               let pk = HeyCrypto.unb64(d.signPk), pk.count == 32 { return false }
+            let sign = try HeyCrypto.signKeypair()
+            let spk = try HeyCrypto.boxKeypair()
+            device = DeviceState(owner: userId, signPk: HeyCrypto.b64(sign.pk), signSk: HeyCrypto.b64(sign.sk),
+                                 spkId: 1, spkPk: HeyCrypto.b64(spk.pk), spkSk: HeyCrypto.b64(spk.sk), spkAt: now)
+            tofu = [:]
+            idxCache = nil
+            saveDeviceLocked()
+            saveTofuLocked()
+            return true
+        }
+    }
+
+    /// The server accepted these keys for `userId` (POST /api/keys/device).
+    func markRegistered(userId: String) {
+        locked {
+            guard var d = device else { return }
+            d.registered = "\(userId)|\(d.signPk)"
+            device = d
+            saveDeviceLocked()
+        }
+    }
+
+    /// True once the server has this phone's current identity key.
+    func isRegistered(userId: String) -> Bool {
+        locked { device.map { $0.registered == "\(userId)|\($0.signPk)" } ?? false }
+    }
+
+    /// The current signed prekey id (0 = none).
+    func currentSpkId() -> Int { locked { device?.spkId ?? 0 } }
+
+    /// The current signed prekey's public half.
+    func currentSpkPk() -> Bytes? { locked { HeyCrypto.unb64(device?.spkPk) } }
+
+    /// `spk_sig` for the current prekey (made on demand from the stored keys).
+    func currentSpkSig() -> Bytes? {
+        guard let sign = identity(), let pk = currentSpkPk() else { return nil }
+        return try? HeyCrypto.spkSignature(signSk: sign.sk, spkId: currentSpkId(), spkPk: pk)
+    }
+
+    /**
+     * The secret half of prekey `id`: the current one, or the previous one for 14 days after it was replaced (§4.3).
+     * Nil for anything older: those envelopes can't be opened any more.
+     */
+    func spkSk(id: Int, now: Int64 = nowMillis()) -> Bytes? {
+        locked { () -> Bytes? in
+            guard let d = device else { return nil }
+            if id == d.spkId { return HeyCrypto.unb64(d.spkSk) }
+            if id == d.prevSpkId, now < d.prevSpkUntil { return HeyCrypto.unb64(d.prevSpkSk) }
+            return nil
+        }
+    }
+
+    /// Due at most once per 7 days (§4.3).
+    func prekeyDue(now: Int64 = nowMillis()) -> Bool {
+        locked { () -> Bool in guard let d = device else { return false }; return now - d.spkAt >= Self.rotateMs }
+    }
+
+    /// A fresh prekey (id = current + 1) signed with the identity key; not stored until `commitPrekey`.
+    func newPrekey() -> PendingSpk? {
+        guard let sign = identity() else { return nil }
+        let id = currentSpkId() + 1
+        guard let kp = try? HeyCrypto.boxKeypair(),
+              let sig = try? HeyCrypto.spkSignature(signSk: sign.sk, spkId: id, spkPk: kp.pk) else { return nil }
+        return PendingSpk(id: id, keys: kp, sig: sig)
+    }
+
+    /// The server took `p`: it becomes current, the old one is kept 14 days.
+    func commitPrekey(_ p: PendingSpk, now: Int64 = nowMillis()) {
+        locked {
+            guard var d = device else { return }
+            d.prevSpkId = d.spkId
+            d.prevSpkSk = d.spkSk
+            d.prevSpkUntil = now + Self.keepPreviousMs
+            d.spkId = p.id
+            d.spkPk = HeyCrypto.b64(p.keys.pk)
+            d.spkSk = HeyCrypto.b64(p.keys.sk)
+            d.spkAt = now
+            device = d
+            saveDeviceLocked()
+        }
+    }
+
+    // ---- TOFU (§1.3) ----
+
+    /// The line this phone holds for `userId`, or nil.
+    func line(_ userId: String) -> Line? { locked { tofu[userId] } }
+
+    /// All lines this phone knows (user id → line).
+    func lines() -> [String: Line] { locked { tofu } }
+
+    /**
+     * The server says `userId`'s identity key is `pk`. First time: remembered. Same: nothing. Different: the new key is
+     * used from now on, the seal drops and the line is marked re-issued until it is verified again.
+     */
+    @discardableResult
+    func observe(userId: String, pk: String, now: Int64 = nowMillis()) -> Seen {
+        locked { () -> Seen in
+            guard let known = tofu[userId] else {
+                tofu[userId] = Line(pk: pk, firstSeen: now)
+                saveTofuLocked()
+                return .first
+            }
+            if known.pk == pk { return .same }
+            var previous = [known.pk]
+            for p in known.previous where !previous.contains(p) { previous.append(p) }
+            tofu[userId] = Line(pk: pk, firstSeen: now, reissued: true, previous: Array(previous.prefix(3)))
+            saveTofuLocked()
+            return .changed
+        }
+    }
+
+    /**
+     * The key in a scanned verify QR (or invite QR) is `pk`: if it is the key this phone holds, the line is sealed.
+     * `proof` says where the key came from — a camera scan may seal a line this phone has never seen, an opened link
+     * may only confirm one it already holds (`KeyProof`). False = nothing changed, and the caller says so.
+     */
+    @discardableResult
+    func markVerified(userId: String, pk: String, proof: KeyProof = .scannedInPerson, now: Int64 = nowMillis()) -> Bool {
+        locked { () -> Bool in
+            let known = tofu[userId]
+            if let known, known.pk != pk { return false }
+            if known == nil, proof == .openedLink { return false }
+            var line = known ?? Line(pk: pk, firstSeen: now)
+            line.verified = true
+            line.verifiedAt = now
+            line.reissued = false
+            tofu[userId] = line
+            saveTofuLocked()
+            return true
+        }
+    }
+
+    /// Forget the alert without verifying (the person dismissed the pill). The seal stays off.
+    func clearReissued(userId: String) {
+        locked {
+            guard var known = tofu[userId], known.reissued else { return }
+            known.reissued = false
+            tofu[userId] = known
+            saveTofuLocked()
+        }
+    }
+
+    /**
+     * Emergency wipe (FEATURES-5.1 §5): forgets this phone's keys, prekeys and the whole TOFU table, in memory and in
+     * the Keychain. The next sign-in makes new keys (contacts then see "re-issued").
+     */
+    func wipe() {
+        locked {
+            device = nil
+            tofu = [:]
+            idxCache = nil
+            store.removeAll()
+        }
+    }
+
+    // ---- fresh install ----
+
+    /**
+     * Keychain items survive deleting the app; UserDefaults do not. On the first launch after an install, everything Hey
+     * ever put in the Keychain is erased, so deleting Hey really deletes its keys (as uninstalling does on Android).
+     */
+    static func wipeIfFreshInstall(defaults: UserDefaults = .standard, services: [String]) {
+        let marker = "hey.installed"
+        guard !defaults.bool(forKey: marker) else { return }
+        for s in services { Keychain(service: s).removeAll() }
+        defaults.set(true, forKey: marker)
+    }
+}

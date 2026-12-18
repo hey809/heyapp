@@ -1,0 +1,99 @@
+# Build Hey for iPhone in the cloud on Codemagic's Macs — no Mac needed (works from a Windows PC).
+# Connect github.com/hey809/heyapp on codemagic.io, then start a workflow from the Codemagic website.
+# The iPhone app lives in ios/, so both workflows set working_directory accordingly.
+#
+#  1. "Compile check"  — no Apple account needed. Compiles the app for the Simulator. If it fails, open the build
+#                        log, copy the red error lines and send them over to get fixes.
+#  2. "TestFlight"     — needs the Apple Developer account + an App Store Connect API key added in Codemagic
+#                        (Teams/Personal settings ▸ Integrations ▸ Developer Portal, name it "Hey ASC key").
+#                        Signs automatically, builds the .ipa and uploads it to TestFlight.
+
+workflows:
+  compile-check:
+    name: Compile check
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    working_directory: ios
+    environment:
+      xcode: latest
+    scripts:
+      - name: Install XcodeGen
+        script: brew install xcodegen
+      - name: Generate the Xcode project
+        script: xcodegen
+      - name: Compile (Simulator, no signing)
+        script: |
+          set -o pipefail
+          xcodebuild -project Hey.xcodeproj -scheme Hey -configuration Debug \
+            -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
+            CODE_SIGNING_ALLOWED=NO build 2>&1 | tee build.log | grep -E "error:|warning: unre|BUILD (SUCCEEDED|FAILED)" || true
+          grep -q "BUILD SUCCEEDED" build.log
+      - name: Run the unit tests (Simulator)
+        script: |
+          set -o pipefail
+          xcodebuild -project Hey.xcodeproj -scheme Hey -configuration Debug \
+            -sdk iphonesimulator -destination 'platform=iOS Simulator,name=iPhone 16' \
+            CODE_SIGNING_ALLOWED=NO test 2>&1 | tee test.log | grep -E "error:|Test Suite|failed|BUILD (SUCCEEDED|FAILED)" || true
+          grep -q "TEST SUCCEEDED" test.log
+          # If the log says "Unable to find a device matching", change the simulator name above to one the
+          # Codemagic image has (the build log lists them).
+    artifacts:
+      - ios/build.log
+      - ios/test.log
+
+  testflight:
+    name: TestFlight
+    instance_type: mac_mini_m2
+    max_build_duration: 90
+    working_directory: ios
+    integrations:
+      app_store_connect: Hey ASC key
+    environment:
+      ios_signing:
+        distribution_type: app_store
+        bundle_identifier: co.peacehaven.hey
+      xcode: latest
+      vars:
+        # REQUIRED. The permanent https address of the Hey server this build talks to (DEPLOY.md). A TestFlight or
+        # App Store build with no address opens on the "Server address" step, which an App Review reviewer cannot
+        # fill in — a certain rejection. Set it in Codemagic (Environment variables), not here.
+        HEY_SERVER_URL: $HEY_SERVER_URL
+    scripts:
+      - name: Check the built-in server address
+        script: |
+          set -e
+          case "${HEY_SERVER_URL:-}" in
+            https://*) echo "Building against $HEY_SERVER_URL" ;;
+            *) echo "HEY_SERVER_URL is not set to an https:// address. A TestFlight/App Store build must carry the"
+               echo "server address: reviewers cannot type one. Set it in Codemagic > Environment variables."
+               exit 1 ;;
+          esac
+      - name: Install XcodeGen
+        script: brew install xcodegen
+      - name: Build number and server address
+        script: |
+          set -e
+          # 8.0 is build 19: App Store Connect refuses a build number that does not increase, so the offset must stay
+          # at or above the last uploaded build. Bump it with every release.
+          sed -i '' "s|CURRENT_PROJECT_VERSION: \"[0-9]*\"|CURRENT_PROJECT_VERSION: \"$((BUILD_NUMBER + 19))\"|" project.yml
+          # Written into the spec before xcodegen, so the built app really carries it (Info.plist HeyServerURL).
+          sed -i '' "s|HEY_SERVER_URL: \"\"|HEY_SERVER_URL: \"$HEY_SERVER_URL\"|" project.yml
+          grep -E "CURRENT_PROJECT_VERSION|HEY_SERVER_URL" project.yml
+      - name: Generate the Xcode project
+        script: xcodegen
+      - name: Check the address reached the project
+        script: |
+          set -e
+          # Hey/Info.plist holds the literal $(HEY_SERVER_URL); Xcode substitutes it at build time from this setting.
+          grep -q 'HEY_SERVER_URL = "https://' Hey.xcodeproj/project.pbxproj
+      - name: Use the signing profiles
+        script: xcode-project use-profiles
+      - name: Build the .ipa
+        script: xcode-project build-ipa --project Hey.xcodeproj --scheme Hey
+    artifacts:
+      - ios/build/ios/ipa/*.ipa
+      - /tmp/xcodebuild_logs/*.log
+    publishing:
+      app_store_connect:
+        auth: integration
+        submit_to_testflight: true

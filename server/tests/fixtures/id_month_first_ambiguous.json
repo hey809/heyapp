@@ -1,0 +1,31 @@
+{
+ "_note": "Card with no country printed and dates that read both ways; only month-first is sane (day-first would be issued in the future). Made-up layout fixture: invented person, invented numbers.",
+ "size": [
+  1280,
+  800
+ ],
+ "profile": "Jamie Rivera",
+ "expect": {
+  "name": "jamierivera",
+  "dob": "1999-04-07",
+  "issue": "2026-11-12",
+  "expiry": "2031-04-07",
+  "state": "valid",
+  "review": false,
+  "number": "X9988776",
+  "not_name": null
+ },
+ "lines": [
+  ["IDENTIFICATION CARD", 400, 40, 880, 84],
+  ["Name", 420, 140, 500, 166],
+  ["JAMIE RIVERA", 420, 172, 680, 204],
+  ["DOB", 420, 240, 480, 266],
+  ["04/07/1999", 420, 272, 620, 304],
+  ["ISS", 700, 240, 750, 266],
+  ["11/12/2026", 700, 272, 900, 304],
+  ["EXP", 980, 240, 1040, 266],
+  ["04/07/2031", 980, 272, 1180, 304],
+  ["ID No", 420, 340, 500, 366],
+  ["X9988776", 420, 372, 600, 404]
+ ]
+}

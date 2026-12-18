@@ -1,0 +1,29 @@
+{
+ "_note": "Licence where every label and its value came back as ONE box with the spaces dropped. Made-up layout fixture: invented person, invented numbers.",
+ "size": [
+  1280,
+  800
+ ],
+ "profile": "Fatima Begum",
+ "expect": {
+  "name": "fatimabegum",
+  "dob": "1996-09-23",
+  "issue": "2018-01-05",
+  "expiry": "2038-01-04",
+  "state": "valid",
+  "review": false,
+  "number": "DL0420180076543",
+  "not_name": "imran"
+ },
+ "lines": [
+  ["DRIVINGLICENCE", 400, 40, 800, 84],
+  ["UNIONOFINDIA", 440, 90, 760, 122],
+  ["DLNo:DL0420180076543", 200, 170, 640, 200],
+  ["Name:FATIMABEGUM", 200, 230, 560, 260],
+  ["D/Oof:IMRANKHAN", 200, 280, 560, 310],
+  ["DOB:23-09-1996", 200, 330, 480, 360],
+  ["DOI:05-01-2018", 200, 380, 480, 410],
+  ["ValidTill:04-01-2038", 200, 430, 560, 460],
+  ["BloodGroup:A+", 700, 330, 900, 360]
+ ]
+}

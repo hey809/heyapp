@@ -1,0 +1,13 @@
+<resources>
+    <!--
+      android:statusBarColor / android:navigationBarColor are deprecated and are no-ops for apps targeting
+      API 35+, where edge-to-edge is enforced and the bars are always transparent. They STAY because minSdk is 26:
+      on Android 8 to 14 they are still honoured, and Hey needs them transparent there to get the same look.
+      Removing them would regress every device below Android 15. Lint will flag them; that is expected.
+    -->
+    <style name="Theme.Hey" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/navy</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+    </style>
+</resources>

@@ -1,0 +1,148 @@
+import Foundation
+
+/// Where sign-in stands. `.app` = signed in and set up.
+enum Stage: Equatable {
+    /// No server address yet.
+    case server
+    /// 7.3 F: the first screen after the address — "Log in" or "Create account".
+    case welcome
+    /// Phone number.
+    case phone
+    /// The 6-digit code.
+    case verify
+    /// Name + username (+ headline). 6.0: right after the code, so the ID check can compare the name.
+    case profile
+    /// Face check: consent, then the server's live challenge (optional: "Verify later").
+    case face
+    /// ID document check: type, front/back capture, server check (optional; only after a passed face check).
+    case idPhoto
+    /// The ID check's answer: verified / under review.
+    case verifyResult
+    /// Signed in.
+    case app
+}
+
+/// The four tabs (DESIGN.md: Chats · Groups · People · Calls).
+enum AppTab: Hashable, CaseIterable {
+    case chats, groups, people, calls
+}
+
+/// What the scanner is for.
+enum ScanMode: String, Hashable {
+    /// Someone's invite QR (`hey://invite/…`) → connection request.
+    case alias
+    /// Link a web device (`hey://link/…`).
+    case link
+    /// Someone's verify QR (`hey://verify/…`) → seal the line.
+    case verify
+}
+
+/// A pushed screen. `AppModel.path` drives the root `NavigationStack`; push with `model.open(_:)`.
+enum Route: Hashable {
+    case chat(userId: String)
+    /// Shown instead of `.chat` when that person asked for a face check before each chat.
+    case faceGate(userId: String)
+    case profile(userId: String)
+    case permissions(userId: String)
+    case viewOnce(messageId: Int, userId: String)
+    case groupChat(groupId: String)
+    case groupInfo(groupId: String)
+    case createGroup(parentId: String?, community: Bool)
+    case me
+    case settings
+    case editProfile
+    case myCode
+    case scan(mode: ScanMode, target: String?)
+    /// The sealed line with one person: pair alias, verify QR, devices, what the server holds (PROTOCOL §6).
+    case line(userId: String)
+    /// Settings → Privacy & encryption.
+    case privacy
+    case blocked
+    case linkedDevices
+    case lockSettings
+    /// Settings → Privacy & encryption → Emergency wipe (5.1 §5).
+    case sos
+    /// Settings → Privacy → Flip to hide (5.1 §6).
+    case flipHide
+    /// Settings → Scheduled messages (5.1 §7).
+    case scheduled
+    /// Settings → Verification (6.0): face + ID status, retry, what is stored.
+    case verification
+}
+
+/// One conversation: a one-to-one chat (`userId`) or a group (`groupId`). `key` names it in local stores ("u:…" / "g:…").
+struct ChatRef: Hashable {
+    var userId: String? = nil
+    var groupId: String? = nil
+
+    /// A 1:1 chat.
+    static func user(_ id: String) -> ChatRef { ChatRef(userId: id) }
+    /// A group chat.
+    static func group(_ id: String) -> ChatRef { ChatRef(groupId: id) }
+
+    /// "g:<id>" or "u:<id>".
+    var key: String { groupId.map { "g:\($0)" } ?? "u:\(userId ?? "")" }
+    /// A group chat.
+    var isGroup: Bool { groupId != nil }
+}
+
+/// A system pill inside a chat that the server doesn't store (e.g. "Aarav turned on disappearing messages").
+struct ChatNotice: Hashable, Identifiable {
+    let id = UUID()
+    let at: Date
+    let text: String
+    /// 7.3 B: drawn in Hey's danger red, with a warning mark ("Camera detected — your photo was closed").
+    var danger: Bool = false
+}
+
+/// A pending scheduled message for Settings → Scheduled (5.1 §7).
+struct ScheduledItem: Hashable, Identifiable {
+    let ref: ChatRef
+    let id: Int
+    let deliverAt: Date?
+    let chatName: String
+    let preview: String
+}
+
+/// The server warned that the emergency wipe is near (blocking banner until "I'm here"). `wipeAt` nil = unknown.
+struct SosWarning: Equatable {
+    let wipeAt: Date?
+}
+
+/// On-device voice changer styles (5.1 §2). Same ids and parameters on web and Android.
+enum VoiceStyle: String, CaseIterable, Identifiable {
+    case off, deep, bright, robot, radio
+    var id: String { rawValue }
+    /// "Off", "Deep", "Bright", "Robot", "Radio".
+    var label: String { rawValue == "off" ? "Off" : rawValue.prefix(1).uppercased() + rawValue.dropFirst() }
+}
+
+/// Private notifications (5.1 §3): never the text. Hidden = "New message"; sender = the sender / group name too.
+enum NotifyMode: String, CaseIterable {
+    case hidden, sender
+}
+
+/// The disappearing-message timer values (5.1 §1), seconds → label.
+let disappearOptions: [(seconds: Int, label: String)] = [
+    (0, "Off"), (300, "5 minutes"), (3600, "1 hour"), (86_400, "24 hours"), (604_800, "7 days"),
+]
+
+/// "24 hours" for 86 400.
+func disappearLabel(_ seconds: Int) -> String {
+    if let o = disappearOptions.first(where: { $0.seconds == seconds }) { return o.label }
+    if seconds <= 0 { return "Off" }
+    if seconds % 86_400 == 0 { return "\(seconds / 86_400) days" }
+    if seconds % 3600 == 0 { return "\(seconds / 3600) hours" }
+    return "\(seconds / 60) minutes"
+}
+
+/// SOS periods (5.1 §5), seconds → label.
+let sosOptions: [(seconds: Int, label: String)] = [
+    (0, "Off"), (86_400, "1 day"), (259_200, "3 days"), (604_800, "7 days"), (1_209_600, "14 days"), (2_592_000, "30 days"),
+]
+
+/// Place-lock radii (5.1 §8).
+let placeRadii: [Int] = [100, 500, 2000]
+
+/// 100 → "100 m", 2000 → "2 km".
+func radiusLabel(_ m: Int) -> String { (m >= 1000 && m % 1000 == 0) ? "\(m / 1000) km" : "\(m) m" }

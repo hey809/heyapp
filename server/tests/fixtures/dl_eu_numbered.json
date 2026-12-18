@@ -1,0 +1,30 @@
+{
+ "_note": "EU-style licence with numbered fields: 1 surname, 2 given names, 3 birth, 4a issue, 4b expiry, 5 number. Made-up layout fixture: invented person, invented numbers.",
+ "size": [
+  1280,
+  800
+ ],
+ "profile": "Erika Musterfrau",
+ "expect": {
+  "name": "erikamusterfrau",
+  "dob": "1990-08-12",
+  "issue": "2020-02-01",
+  "expiry": "2035-01-31",
+  "state": "valid",
+  "review": false,
+  "number": "B072RRE2I55",
+  "not_name": null
+ },
+ "lines": [
+  ["FÜHRERSCHEIN", 60, 30, 420, 76],
+  ["BUNDESREPUBLIK DEUTSCHLAND", 520, 36, 1100, 72],
+  ["1. MUSTERFRAU", 430, 120, 760, 152],
+  ["2. ERIKA", 430, 166, 610, 198],
+  ["3. 12.08.1990 BERLIN", 430, 212, 800, 244],
+  ["4a. 01.02.2020", 430, 258, 690, 290],
+  ["4c. Landratsamt Musterstadt", 720, 258, 1180, 290],
+  ["4b. 31.01.2035", 430, 304, 690, 336],
+  ["5. B072RRE2I55", 430, 350, 720, 382],
+  ["9. AM/B/L", 430, 420, 600, 452]
+ ]
+}

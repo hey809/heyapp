@@ -1,0 +1,31 @@
+{
+ "_note": "PAN-card style: Name / Father's Name / Date of Birth stacked, each label ABOVE its value. No issue or expiry date. Made-up layout fixture: invented person, invented numbers.",
+ "size": [
+  1280,
+  800
+ ],
+ "profile": "Priya Nair",
+ "expect": {
+  "name": "priyanair",
+  "dob": "1992-04-09",
+  "issue": null,
+  "expiry": null,
+  "state": "unknown",
+  "review": false,
+  "number": "ABCPK1234F",
+  "not_name": "ramesh"
+ },
+ "lines": [
+  ["INCOME TAX DEPARTMENT", 60, 40, 520, 80],
+  ["GOVT. OF INDIA", 860, 40, 1160, 80],
+  ["Permanent Account Number Card", 380, 150, 860, 182],
+  ["ABCPK1234F", 470, 190, 760, 232],
+  ["Name", 80, 280, 150, 304],
+  ["PRIYA NAIR", 80, 310, 290, 342],
+  ["Father's Name", 80, 380, 250, 404],
+  ["RAMESH NAIR", 80, 410, 320, 442],
+  ["Date of Birth", 80, 480, 240, 504],
+  ["09/04/1992", 80, 510, 270, 542],
+  ["Signature", 80, 640, 200, 664]
+ ]
+}

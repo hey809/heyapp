@@ -1,0 +1,144 @@
+"""Linked devices (the web app). Like WhatsApp Web: the device shows a QR, the phone scans and approves it.
+
+Flow for the web team (PROTOCOL.md §4.2):
+  0. Make the device keys (sign, spk) in the browser.
+  1. POST /api/devices/link/start {"name": "Chrome on Windows", "kind": "web", "sign_pk", "spk_id", "spk_pk", "spk_sig"}
+     (no auth) -> {link_id, qr_text, expires_in}. The public keys travel to the phone through the server.
+  2. Show qr_text as a QR code. The Hey app scans it (Linked devices -> Link a device), then certifies the
+     device's key with the account identity (POST /api/keys/certify). Only then is the device *active*: it appears
+     in key bundles and receives envelopes.
+  3. Poll GET /api/devices/link/{link_id} every 2 s                     (no auth)  -> {status, token, user, device_id}
+     status "approved" carries the token exactly once; then it becomes "used".
+  4. Use `Authorization: Bearer <token>` for every other endpoint and `/api/ws?token=...`,
+     exactly like the phone. Revoking the device on the phone makes the token invalid at once.
+A link started without keys (an old client) creates a device that can never become active: it can read nothing
+new and cannot send.
+"""
+
+import secrets
+from datetime import timedelta
+
+from fastapi import APIRouter, Depends, HTTPException, status
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from ..db import as_utc, get_session, utcnow
+from ..e2ee import check_prekey, device_out
+from ..models import Device, LinkRequest, User
+from ..realtime import hub
+from ..schemas import DeviceOut, LinkApproveIn, LinkApproveOut, LinkKeysOut, LinkStartIn, LinkStartOut, LinkStatusOut
+from ..security import auth_limit, create_token, current_device, current_user
+from ..services import me_out
+
+router = APIRouter(prefix="/api/devices", tags=["devices"])
+
+LINK_MINUTES = 5
+QR_PREFIX = "hey://link/"
+
+
+@router.post("/link/start", response_model=LinkStartOut, dependencies=[Depends(auth_limit)])
+async def link_start(body: LinkStartIn, session: AsyncSession = Depends(get_session)):
+    keys = (body.sign_pk, body.spk_id, body.spk_pk, body.spk_sig)
+    if any(k is not None for k in keys) and not all(k is not None for k in keys):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Send all of sign_pk, spk_id, spk_pk and spk_sig, or none.")
+    if body.sign_pk is not None:
+        check_prekey(body.sign_pk, body.spk_id, body.spk_pk, body.spk_sig)
+    req = LinkRequest(
+        secret=secrets.token_urlsafe(32), device_name=body.name.strip()[:80] or "Web", kind=body.kind[:16] or "web",
+        expires_at=utcnow() + timedelta(minutes=LINK_MINUTES),
+        sign_pk=body.sign_pk, spk_id=body.spk_id, spk_pk=body.spk_pk, spk_sig=body.spk_sig,
+    )
+    session.add(req)
+    await session.commit()
+    return LinkStartOut(link_id=req.id, qr_text=QR_PREFIX + req.secret, expires_in=LINK_MINUTES * 60)
+
+
+@router.get("/link/{link_id}", response_model=LinkStatusOut)
+async def link_status(link_id: str, session: AsyncSession = Depends(get_session)):
+    req = await session.get(LinkRequest, link_id)
+    if not req:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Unknown link.")
+    if req.status == "pending" and as_utc(req.expires_at) < utcnow():
+        req.status = "expired"
+        await session.commit()
+    if req.status == "approved" and req.token:
+        token = req.token
+        device = await session.get(Device, req.device_id)
+        user = await session.get(User, device.user_id) if device else None
+        req.status, req.token = "used", None  # the token is handed out exactly once
+        await session.commit()
+        return LinkStatusOut(status="approved", token=token, user=me_out(user) if user else None, device_id=req.device_id)
+    return LinkStatusOut(status=req.status)
+
+
+@router.post("/link/approve", response_model=LinkApproveOut)
+async def link_approve(body: LinkApproveIn, me: User = Depends(current_user), session: AsyncSession = Depends(get_session)):
+    """The phone scanned the QR: create the device and hand its token to the waiting link request. The response
+    carries `keys` (device_id, sign_pk) so the phone can make the cert and call POST /api/keys/certify."""
+    secret = body.code.strip()
+    if secret.startswith(QR_PREFIX):
+        secret = secret[len(QR_PREFIX):]
+    req = (await session.execute(select(LinkRequest).where(LinkRequest.secret == secret))).scalar_one_or_none()
+    if not req or req.status != "pending" or as_utc(req.expires_at) < utcnow():
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "This QR code has expired. Refresh the page and scan again.")
+    device = Device(
+        user_id=me.id, name=req.device_name, kind=req.kind if req.kind != "phone" else "web",
+        sign_pk=req.sign_pk, spk_id=req.spk_id, spk_pk=req.spk_pk, spk_sig=req.spk_sig, active=False,
+    )
+    session.add(device)
+    await session.flush()
+    req.device_id = device.id
+    req.token = create_token(me, device)
+    req.status = "approved"
+    await session.commit()
+    await hub.send(me.id, {"type": "devices_changed"})
+    keys = LinkKeysOut(device_id=device.id, sign_pk=device.sign_pk) if device.sign_pk else None
+    return LinkApproveOut(**device_out(device).model_dump(), keys=keys)
+
+
+@router.get("", response_model=list[DeviceOut])
+async def list_devices(me: User = Depends(current_user), device: Device | None = Depends(current_device), session: AsyncSession = Depends(get_session)):
+    """All my devices: the phone (once it registered its keys) and every linked device. `active` says whether a
+    device is certified (gets envelopes); `fingerprint` is base64url(H20("HeyFP/v1" || sign_pk))."""
+    rows = await session.execute(select(Device).where(Device.user_id == me.id, Device.revoked_at.is_(None)).order_by(Device.created_at.desc()))
+    return [device_out(d, current=bool(device and d.id == device.id)) for d in rows.scalars()]
+
+
+@router.delete("/{device_id}")
+async def revoke_device(device_id: str, me: User = Depends(current_user), session: AsyncSession = Depends(get_session)):
+    """Signs that device out immediately and drops it from key bundles."""
+    d = await session.get(Device, device_id)
+    if not d or d.user_id != me.id:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Device not found.")
+    if d.kind == "phone":
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "That's your phone. Sign out from Settings instead.")
+    d.revoked_at = utcnow()
+    d.token_version += 1
+    d.active = False
+    d.push_token = d.voip_token = d.push_platform = None
+    await session.commit()
+    await hub.send(me.id, {"type": "devices_changed", "revoked": d.id})
+    return {"ok": True}
+
+
+@router.get("/current", response_model=DeviceOut | None)
+async def current_device_info(me: User = Depends(current_user), device: Device | None = Depends(current_device)):
+    """The device this token belongs to: a linked device, or the phone once it registered its keys
+    (null for a phone token from before v5)."""
+    if not device:
+        return None
+    return device_out(device, current=True)
+
+
+@router.post("/logout")
+async def logout_device(me: User = Depends(current_user), device: Device | None = Depends(current_device), session: AsyncSession = Depends(get_session)):
+    """Log out of THIS linked device (the web app's "Log out"). The phone stays signed in."""
+    if not device or device.kind == "phone":
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "This isn't a linked device.")
+    device.revoked_at = utcnow()
+    device.token_version += 1
+    device.active = False
+    device.push_token = device.voip_token = device.push_platform = None
+    await session.commit()
+    await hub.send(me.id, {"type": "devices_changed"})
+    return {"ok": True}

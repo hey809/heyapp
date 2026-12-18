@@ -1,0 +1,30 @@
+{
+ "_note": "ID with a two-column date table whose right-hand cell (expiry) is empty and whose labels sit side by side. Made-up layout fixture: invented person, invented numbers.",
+ "size": [
+  1280,
+  800
+ ],
+ "profile": "Wanjiru Kamau",
+ "expect": {
+  "name": "wanjirukamau",
+  "dob": "1993-10-21",
+  "issue": "2019-05-06",
+  "expiry": null,
+  "state": "unknown",
+  "review": false,
+  "number": "K7654321",
+  "not_name": null
+ },
+ "lines": [
+  ["REPUBLIC OF KENYA", 380, 30, 900, 72],
+  ["Full Name", 420, 140, 540, 166],
+  ["WANJIRU KAMAU", 420, 172, 720, 204],
+  ["Date of Birth", 420, 240, 590, 266],
+  ["21.10.1993", 420, 272, 610, 304],
+  ["Date of Issue", 420, 340, 590, 366],
+  ["Date of Expiry", 760, 340, 940, 366],
+  ["06.05.2019", 420, 372, 610, 404],
+  ["Serial Number", 420, 440, 600, 466],
+  ["K7654321", 420, 472, 600, 504]
+ ]
+}

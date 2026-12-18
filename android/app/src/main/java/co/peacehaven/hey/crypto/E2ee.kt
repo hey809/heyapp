@@ -1,0 +1,123 @@
+package co.peacehaven.hey.crypto
+
+import co.peacehaven.hey.net.Api
+import co.peacehaven.hey.net.Bundle
+import kotlinx.serialization.json.Json
+
+/** A message after this phone tried to open it. */
+sealed interface Opened {
+    /** Opened: [plain] is what the sender wrote (§2.1). */
+    data class Ok(val plain: Plain) : Opened
+
+    /** The server holds no envelope for this phone (sent before it was set up). */
+    data object NoEnvelope : Opened
+
+    /** There is an envelope but it doesn't open (wrong keys, prekey gone, tampered): "Couldn't open this message". */
+    data object Failed : Opened
+}
+
+/**
+ * Sealing and opening messages for this phone (PROTOCOL.md §2, §3), with the key bundles (§5.1) checked and the TOFU
+ * table (§1.3) kept up to date. Everything here is on top of [HeyCrypto] (maths) and [KeyStore] (secrets).
+ */
+class E2ee(val crypto: HeyCrypto, val keys: KeyStore, private val api: Api) {
+
+    val bundles = BundleCache()
+
+    /** Called when a contact's identity key is seen for the first time or changed ([KeyStore.Seen.CHANGED] = re-issued). */
+    var onLineSeen: (userId: String, seen: KeyStore.Seen) -> Unit = { _, _ -> }
+
+    /** §2.1 JSON: unknown fields ignored; fields left at their default (the optional ones, null) are not written. */
+    private val plainJson = Json { ignoreUnknownKeys = true }
+
+    /** This phone's device id: the account's user id (§4.1). Null before keys exist. */
+    val deviceId: String? get() = keys.owner
+
+    // ---- bundles -------------------------------------------------------------------------------------------------
+
+    /** [userId]'s checked bundle, from the cache unless [fresh]. Throws ApiError if the server refuses. */
+    suspend fun bundle(userId: String, fresh: Boolean = false): VerifiedBundle {
+        if (!fresh) bundles.get(userId)?.let { return it }
+        return accept(api.keys(userId))
+    }
+
+    /** Every member's checked bundle for a group (§3), also cached per user. */
+    suspend fun groupBundles(groupId: String): List<VerifiedBundle> = api.groupKeys(groupId).map { accept(it) }
+
+    /**
+     * Checks a bundle from the server. A contact's devices are checked against the identity key the server gives (after
+     * recording it in the TOFU table, which raises the "re-issued" alert if it changed). My own devices are checked against
+     * MY key, never the server's word for it.
+     */
+    fun accept(b: Bundle): VerifiedBundle {
+        val serverIdentity = HeyCrypto.unb64(b.identityPk)?.takeIf { it.size == 32 }
+        val mine = b.userId == keys.owner
+        if (!mine && serverIdentity != null) {
+            val seen = keys.observe(b.userId, HeyCrypto.b64(serverIdentity))
+            if (seen != KeyStore.Seen.SAME) onLineSeen(b.userId, seen)
+        }
+        val anchor = if (mine) keys.identity()?.pk else serverIdentity
+        val devices = if (anchor == null) emptyList() else b.devices.mapNotNull { d ->
+            crypto.checkBundleDevice(anchor, d.deviceId, d.kind, d.signPk, d.cert, d.spkId, d.spkPk, d.spkSig)
+        }.distinctBy { it.deviceId }
+        return VerifiedBundle(b.userId, if (mine) anchor else serverIdentity, devices).also { bundles.put(it) }
+    }
+
+    // ---- sealing -------------------------------------------------------------------------------------------------
+
+    fun encode(plain: Plain): ByteArray = plainJson.encodeToString(Plain.serializer(), plain).toByteArray(Charsets.UTF_8)
+
+    /** One envelope per certified device in [targets] (each device once). Throws if this phone has no keys. */
+    fun sealAll(plain: Plain, targets: List<VerifiedBundle>): List<Envelope> {
+        val me = keys.owner ?: throw IllegalStateException("This phone has no keys yet")
+        val idx = keys.idx() ?: throw IllegalStateException("This phone has no keys yet")
+        val bytes = encode(plain)
+        return targets.flatMap { it.devices }.distinctBy { it.deviceId }.map { d ->
+            crypto.encryptEnvelope(me, idx.sk, d, bytes).envelope
+        }
+    }
+
+    // ---- opening -------------------------------------------------------------------------------------------------
+
+    /**
+     * Opens [env] (the copy for this phone) of a message sent by [senderId]. Never throws: a network problem while
+     * looking up the sender device leaves the result [Opened.Failed] for this attempt only (callers may retry later).
+     */
+    suspend fun open(env: Envelope?, senderId: String): Opened {
+        if (env == null) return Opened.NoEnvelope
+        val me = keys.owner ?: return Opened.Failed
+        val idx = keys.idx() ?: return Opened.Failed
+        if (env.dev != me) return Opened.Failed
+        for (senderIdx in senderIdxCandidates(senderId, env.fromDev)) {
+            val bytes = crypto.decryptEnvelope(env, me, idx.sk, { keys.spkSk(it) }, senderIdx) ?: continue
+            return decode(bytes)?.let { Opened.Ok(it) } ?: Opened.Failed
+        }
+        return Opened.Failed
+    }
+
+    fun decode(bytes: ByteArray): Plain? = runCatching {
+        plainJson.decodeFromString(Plain.serializer(), String(bytes, Charsets.UTF_8))
+    }.getOrNull()?.takeIf { it.v == 1 && (it.isText || it.isFile) }
+
+    /**
+     * The X25519 identity keys the sending device may have used, best first: this phone itself; the device in the sender's
+     * checked bundle (refetched once if it isn't there); then, for a phone (device id = user id), its earlier identity
+     * keys from the TOFU table, so messages from before a re-issue still open.
+     */
+    private suspend fun senderIdxCandidates(senderId: String, fromDev: String): List<ByteArray> {
+        val out = ArrayList<ByteArray>(2)
+        val me = keys.owner
+        if (senderId == me && fromDev == me) keys.idx()?.pk?.let { out.add(it) }
+        var device = (bundles.get(senderId) ?: bundles.stale(senderId))?.devices?.firstOrNull { it.deviceId == fromDev }
+        if (device == null) {
+            device = runCatching { bundle(senderId, fresh = true) }.getOrNull()?.devices?.firstOrNull { it.deviceId == fromDev }
+        }
+        device?.let { out.add(it.idxPk) }
+        if (fromDev == senderId && senderId != me) {
+            keys.line(senderId)?.previous?.forEach { old ->
+                HeyCrypto.unb64(old)?.takeIf { it.size == 32 }?.let { pk -> runCatching { crypto.idxPkFromSignPk(pk) }.getOrNull()?.let { out.add(it) } }
+            }
+        }
+        return out
+    }
+}

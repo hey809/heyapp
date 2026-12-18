@@ -1,0 +1,175 @@
+# XcodeGen spec for the Hey iPhone app. Generate the Xcode project with `xcodegen` (see README.md).
+# Hey.xcodeproj is generated: never edit it by hand, edit this file and run `xcodegen` again.
+
+name: Hey
+
+options:
+  bundleIdPrefix: co.peacehaven
+  deploymentTarget:
+    iOS: "16.0"
+  createIntermediateGroups: true
+  developmentLanguage: en
+  # Xcode 15+ (Swift 5.9+). Older Xcode versions cannot build the Swift package below.
+  xcodeVersion: "15.0"
+
+settings:
+  base:
+    SWIFT_VERSION: "5.0"            # language mode 5 (compiled by the Swift 5.9+ compiler of Xcode 15/16)
+    MARKETING_VERSION: "8.0"
+    CURRENT_PROJECT_VERSION: "19"
+    SWIFT_STRICT_CONCURRENCY: minimal
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+
+packages:
+  # libsodium for iOS (prebuilt Clibsodium.xcframework, device + simulator slices incl. arm64 simulator).
+  # Pinned EXACTLY to the latest tagged release, 0.11.0 (2026-04-09, commit cfd195c). Why this one:
+  #  - it is the newest tag (0.9.1 is from 2020, its xcframework predates current Xcode slices);
+  #  - swift-tools-version 5.8 → builds with Xcode 15 and 16;
+  #  - it ships the `Clibsodium` product, which exposes the raw libsodium C API. Hey calls libsodium directly
+  #    (crypto_sign_ed25519_*_to_curve25519, crypto_scalarmult, crypto_box_seed_keypair, xchacha20poly1305 with AD),
+  #    exactly like lazysodium on Android and libsodium.js on the web, so all three run the same C code.
+  # Upgrading: bump the version, run `xcodebuild test`; ProtocolVectorTests must stay green.
+  Sodium:
+    url: https://github.com/jedisct1/swift-sodium
+    exactVersion: 0.11.0
+
+  # ---- media builder ----
+  # WebRTC for calls: Google's unmodified WebRTC M157 as a prebuilt xcframework (device + simulator), by stasel.
+  # Verified 2026-11-18: tag 157.0.0 (commit c6cde72, 2026-11-05) → Package.swift binaryTarget
+  # https://github.com/stasel/WebRTC/releases/download/157.0.0/WebRTC-M157.xcframework.zip with checksum
+  # ffb1221be2138ecc6bc92300ae4f0157e18694d652db9921e4251992ea91a328 (the downloaded zip hashes to exactly that).
+  # Requires iOS 15+. Module: `import WebRTC`.
+  WebRTC:
+    url: https://github.com/stasel/WebRTC
+    exactVersion: 157.0.0
+  # ONNX Runtime is NOT a dependency and must NOT become one: Xcode could not fetch
+  # microsoft/onnxruntime-swift-package-manager on the owner's Mac ("credentials were rejected"), which blocked the
+  # whole build — that is why it went in 6.0.3.
+  # 7.3 A replaced it with frameworks already inside iOS, so NOTHING is downloaded for the view-once room check:
+  #  - the face rule runs on Vision (`VNDetectFaceRectanglesRequest`), no model file at all;
+  #  - the camera/phone rule runs on Core ML, from Resources/PhoneDetector.mlpackage, converted from the same
+  #    phone_detector.onnx Android loads (tools/coreml/; verify on a Mac with tools/coreml/verify_on_mac.py).
+
+targets:
+  Hey:
+    type: application
+    platform: iOS
+    deploymentTarget: "16.0"
+    sources:
+      - path: Hey
+        excludes:
+          - "**/*.md"
+          - "Info.plist"        # generated from `info:` below; must not be copied as a resource
+          - "Hey.entitlements"  # generated from `entitlements:` below
+          # 7.3 A: the Core ML model is listed on its own below, so Xcode COMPILES it instead of copying the
+          # package as a folder resource.
+          - "Resources/PhoneDetector.mlpackage"
+          # The ONNX file is kept in the repo as the source the Core ML model was converted FROM (and it is the
+          # file Android and the web load), but it is 12.9 MB and nothing in the iPhone app reads it: ONNX Runtime
+          # is not a dependency, so it must not be bundled.
+          - "Resources/phone_detector.onnx"
+      # 7.3 A: the view-once room check's phone detector, converted from Resources/phone_detector.onnx with
+      # the scripts in tools/coreml/. Xcode's Core ML compiler turns this into PhoneDetector.mlmodelc inside the app —
+      # no Swift package, and nothing fetched at build time.
+      - path: Hey/Resources/PhoneDetector.mlpackage
+        buildPhase: sources
+    info:
+      path: Hey/Info.plist
+      properties:
+        CFBundleDisplayName: Hey
+        HeyServerURL: $(HEY_SERVER_URL)   # built-in server for the App Store build (set HEY_SERVER_URL below)
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        LSRequiresIPhoneOS: true
+        UILaunchScreen:
+          UIColorName: LaunchInk
+          UIImageName: LaunchMark          # white "hey" wordmark with the brass dot (generated, Assets.xcassets)
+          UIImageRespectsSafeAreaInsets: true
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+        UIRequiresFullScreen: true
+        # Every top bar is Ink (DESIGN.md): light status-bar content everywhere.
+        UIViewControllerBasedStatusBarAppearance: false
+        UIStatusBarStyle: UIStatusBarStyleLightContent
+        # Fonts copied from the Android app (Hey/Resources/Fonts), registered here.
+        UIAppFonts:
+          - BricolageGrotesque-Bold.ttf
+          - Figtree-Regular.ttf
+          - Figtree-Medium.ttf
+          - Figtree-SemiBold.ttf
+          - JetBrainsMono-Medium.ttf
+        # Calls keep running with the screen off / app in the background.
+        UIBackgroundModes:
+          - audio
+          - voip
+          - remote-notification
+        # Export compliance: see APPSTORE.md "Export compliance" — the owner makes the final call.
+        ITSAppUsesNonExemptEncryption: true
+        # hey://invite/…, hey://verify/…, hey://link/… opened from other apps or the camera.
+        CFBundleURLTypes:
+          - CFBundleURLName: co.peacehaven.hey
+            CFBundleURLSchemes:
+              - hey
+        NSCameraUsageDescription: Hey uses the camera for video calls, photos you send, scanning codes, the view-once room check and identity verification — a face check and photos of your ID, which your Hey server checks and then deletes.
+        NSMicrophoneUsageDescription: Hey uses the microphone for calls and voice notes.
+        NSPhotoLibraryAddUsageDescription: Hey saves photos and videos you choose to keep to your library.
+        NSLocationWhenInUseUsageDescription: Hey checks where you are only to open chats you locked to a place. Your location never leaves this phone.
+        NSFaceIDUsageDescription: Use Face ID to unlock Hey instead of typing your PIN.
+        # App Transport Security: default (HTTPS only). The server must be reached over https:// (the Cloudflare
+        # tunnel address is). Plain http:// to a laptop on the Wi-Fi will be refused by iOS on purpose.
+    # Push Notifications capability (APNs + PushKit VoIP). Xcode switches aps-environment to "production" when it
+    # exports for TestFlight / the App Store.
+    entitlements:
+      path: Hey/Hey.entitlements
+      properties:
+        aps-environment: development
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: co.peacehaven.hey
+        PRODUCT_NAME: Hey
+        HEY_SERVER_URL: ""          # e.g. https://hey.yourdomain.com — REQUIRED for TestFlight/App Store (reviewers can't type an address)
+        TARGETED_DEVICE_FAMILY: "1"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        CODE_SIGN_STYLE: Automatic
+        DEVELOPMENT_TEAM: ""        # set your team in Xcode ▸ Hey target ▸ Signing & Capabilities
+        ENABLE_PREVIEWS: YES
+        SUPPORTS_MACCATALYST: NO
+    dependencies:
+      - package: Sodium
+        product: Clibsodium
+      - package: WebRTC
+        product: WebRTC
+
+  HeyTests:
+    type: bundle.unit-test
+    platform: iOS
+    deploymentTarget: "16.0"
+    sources:
+      - path: HeyTests
+    # PROTOCOL-vectors.json (a copy of hey-server/PROTOCOL-vectors.json) is bundled as a test resource.
+    dependencies:
+      - target: Hey
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: co.peacehaven.hey.tests
+        CODE_SIGN_STYLE: Automatic
+        DEVELOPMENT_TEAM: ""
+
+schemes:
+  Hey:
+    build:
+      targets:
+        Hey: all
+        HeyTests: [test]
+    run:
+      config: Debug
+    test:
+      config: Debug
+      targets:
+        - HeyTests
+    archive:
+      config: Release

@@ -1,0 +1,17 @@
+*.iml
+.gradle/
+local.properties
+.idea/
+build/
+captures/
+.externalNativeBuild/
+.cxx/
+*.apk
+*.aab
+*.task
+# Release signing: the upload key and its passwords never go in git (app/build.gradle.kts reads this file).
+keystore.properties
+*.jks
+*.keystore
+# Firebase, if push is ever wired up: the project file is per-project and not ours to commit.
+google-services.json

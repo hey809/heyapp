@@ -1,0 +1,974 @@
+import SwiftUI
+import UIKit
+import PhotosUI
+import UniformTypeIdentifiers
+
+/**
+ * One chat screen for both kinds (`ChatRef`): a one-to-one chat (also "Message yourself") and a group / community.
+ * Wallpaper, grouped bubbles with day pills, an unread divider, older pages on scroll-up, typing, system pills,
+ * the pin bar, the re-issued line alert, the composer with its lock line, slash palette, attachments, voice notes
+ * (media builder's recorder), long-press actions (pin, copy, what the server sees, report, delete), and the 5.1 tools.
+ */
+struct ChatView: View {
+    @EnvironmentObject var model: AppModel
+    let ref: ChatRef
+
+    @State private var text = ""
+    @State private var sheet: ChatSheet? = nil
+    @State private var confirm: ConfirmSpec? = nil
+    @State private var recording = false
+    @State private var initialUnread: Int? = nil
+    @State private var atBottom = true
+    @State private var didInitialScroll = false
+    @State private var olderAnchor: String? = nil
+    @State private var loadingOlder = false
+    @State private var showPhotoPicker = false
+    @State private var pickViewOnce = false
+    @State private var photoItem: PhotosPickerItem? = nil
+    @State private var showFileImporter = false
+    @State private var pendingAttach: AttachKind? = nil
+    @FocusState var composerFocused: Bool
+
+    private enum AttachKind { case media, viewOnce, file }
+
+    /// One line of the message list.
+    private enum Row: Identifiable {
+        case day(String, Int)
+        case notice(ChatNotice)
+        case unread(Int)
+        case system(ChatItem)
+        case message(ChatItem, first: Bool, last: Bool, newDay: Bool)
+
+        var id: String {
+            switch self {
+            case .day(_, let before): return "day-\(before)"
+            case .notice(let n): return "n-\(n.id.uuidString)"
+            case .unread: return "unread"
+            case .system(let i): return "s-\(i.id)"
+            case .message(let i, _, _, _): return "m-\(i.id)"
+            }
+        }
+    }
+
+    // MARK: - who and what
+
+    private var userId: String? { ref.userId }
+    private var groupId: String? { ref.groupId }
+    private var isGroup: Bool { ref.isGroup }
+    private var isSelf: Bool { userId.map { model.isSelf($0) } ?? false }
+    private var contact: Contact? { userId.flatMap { model.contact($0) } }
+    private var group: HeyGroup? { groupId.flatMap { model.group($0) } }
+    private var members: [GroupMember] { groupId.flatMap { model.groupMembers[$0] } ?? [] }
+    private var first: String { contact?.first ?? "them" }
+    private var title: String {
+        if let g = group { return g.name }
+        if isGroup { return "Group" }
+        return isSelf ? "You" : (contact?.name ?? "Chat")
+    }
+    private var theirs: Policy { contact?.theirs ?? Policy() }
+    private var connected: Bool { userId.map { model.isConnected($0) } ?? false }
+
+    private var canPhoto: Bool { isGroup || theirs.allowImages }
+    private var canVideo: Bool { isGroup || theirs.allowVideo }
+    private var canFiles: Bool { isGroup || theirs.allowFiles }
+    private var canAudio: Bool { isGroup || theirs.allowAudio }
+    private var canViewOnce: Bool { !isGroup && !isSelf && theirs.allowImages && connected }
+    private var canAttach: Bool { canPhoto || canVideo || canFiles }
+
+    private var items: [ChatItem] {
+        if let gid = groupId { return model.visibleGroup(model.groupThreads[gid] ?? []).map { ChatItem($0) } }
+        if let uid = userId { return model.visible(model.threads[uid] ?? []).map { ChatItem($0) } }
+        return []
+    }
+
+    private var threadLoaded: Bool {
+        if let gid = groupId { return model.groupThreads[gid] != nil }
+        if let uid = userId { return model.threads[uid] != nil }
+        return false
+    }
+
+    private var typing: Bool { !isSelf && userId.map { model.typing[$0] == true } ?? false }
+
+    private func isMine(_ item: ChatItem) -> Bool {
+        isSelf || (item.senderId != nil && item.senderId == model.me?.id)
+    }
+
+    private func rowId(_ item: ChatItem) -> String { item.isSystem ? "s-\(item.id)" : "m-\(item.id)" }
+
+    // MARK: - body
+
+    var body: some View {
+        VStack(spacing: 0) {
+            header
+            if model.lockedOut(ref.key) {
+                PlaceLockedView()
+            } else {
+                ScrollViewReader { proxy in
+                    VStack(spacing: 0) {
+                        reissuedBanner
+                        pinBar(proxy)
+                        messages(proxy)
+                        composerArea(proxy)
+                    }
+                }
+            }
+        }
+        .background(HeyColors.wallpaper.ignoresSafeArea(edges: .bottom))
+        .onAppear(perform: appeared)
+        .sheet(item: $sheet, onDismiss: afterSheet) { s in
+            sheetContent(s)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                .padding(.top, 12)
+                .background(HeyColors.surface)
+                .presentationDetents(detents(for: s))
+                .presentationDragIndicator(.visible)
+                .environmentObject(model)
+        }
+        .photosPicker(isPresented: $showPhotoPicker, selection: $photoItem,
+                      matching: pickViewOnce ? PHPickerFilter.images : PHPickerFilter.any(of: [.images, .videos]))
+        .onChange(of: photoItem) { item in
+            guard let item else { return }
+            photoItem = nil
+            sendPicked(item, viewOnce: pickViewOnce)
+        }
+        .fileImporter(isPresented: $showFileImporter, allowedContentTypes: [.item]) { result in
+            switch result {
+            case .success(let url): sendFile(url)
+            case .failure: model.showToast("Couldn't open that file")
+            }
+        }
+        .confirmAlert($confirm)
+    }
+
+    private func appeared() {
+        if initialUnread == nil {
+            if let gid = groupId { initialUnread = model.group(gid)?.unread ?? 0 }
+            else if let uid = userId { initialUnread = model.conversation(uid)?.unread ?? 0 }
+        }
+        if let gid = groupId, model.groupMembers[gid] == nil { model.loadGroup(gid) }
+        if model.placeLocks[ref.key] != nil { model.checkPlaces() }
+    }
+
+    // MARK: - top bar
+
+    private var header: some View {
+        HStack(spacing: 0) {
+            IconBtn("chevron.backward", label: "Back", tint: .white) { model.back() }
+            Button(action: openInfo) {
+                HStack(spacing: 10) {
+                    headerAvatar
+                    VStack(alignment: .leading, spacing: 1) {
+                        HStack(spacing: 5) {
+                            Text(title)
+                                .font(HeyFont.body(HeyType.body, .semibold, relativeTo: .headline))
+                                .foregroundColor(.white)
+                                .lineLimit(1)
+                            if let uid = userId, model.lineVerified(uid) { SealBadge(size: 15, accessibilityText: "Line sealed") }
+                        }
+                        statusLine
+                    }
+                    Spacer(minLength: 0)
+                }
+                .padding(.vertical, 6)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(PressFadeStyle())
+            .disabled(isSelf)
+            .accessibilityHint(isGroup ? "Opens group info" : "Opens the profile")
+            if let uid = userId, !isSelf, connected {
+                if theirs.allowVideoCalls {
+                    IconBtn("video", label: "Video call", tint: .white) { model.startCall(uid, video: true) }
+                }
+                if theirs.allowVoiceCalls {
+                    IconBtn("phone", label: "Voice call", tint: .white) { model.startCall(uid, video: false) }
+                }
+            }
+            chatMenu
+        }
+        .padding(.horizontal, 4)
+        .frame(height: HeySpace.barHeight)
+        .background(HeyColors.ink.ignoresSafeArea(edges: .top))
+    }
+
+    @ViewBuilder private var headerAvatar: some View {
+        if let g = group {
+            GroupAvatarView(group: g, size: HeySpace.barAvatar)
+        } else if let uid = userId {
+            let me = model.me
+            AvatarImage(id: uid, name: title, hasPhoto: isSelf ? (me?.hasAvatar ?? false) : (contact?.hasAvatar ?? false),
+                        size: HeySpace.barAvatar,
+                        online: !isSelf && contact.map { model.isOnline(uid, fallback: $0.online) } == true,
+                        ring: HeyColors.ink)
+        }
+    }
+
+    private var statusLine: some View {
+        let seconds = model.disappearingOf(ref)
+        return HStack(spacing: 4) {
+            if seconds > 0 {
+                Image(systemName: "timer").font(.system(size: 10))
+                    .accessibilityLabel("Disappearing messages \(disappearLabel(seconds))")
+            }
+            Text(status)
+                .font(HeyFont.body(HeyType.caption, relativeTo: .caption))
+                .lineLimit(1)
+        }
+        .foregroundColor(typing ? HeyColors.blue400 : HeyColors.onDarkMuted)
+    }
+
+    private var status: String {
+        if let g = group {
+            if members.isEmpty { return membersText(g.memberCount) }
+            let myId = model.me?.id
+            var names: [String] = members.contains(where: { $0.id == myId }) ? ["You"] : []
+            names += members.filter { $0.id != myId }.map { firstName($0.name) }.sorted { $0.lowercased() < $1.lowercased() }
+            return names.joined(separator: ", ")
+        }
+        if isGroup { return "" }
+        if isSelf { return "Message yourself" }
+        if typing { return "typing…" }
+        guard let uid = userId, let c = contact else { return "tap here for info" }
+        if model.isOnline(uid, fallback: c.online) { return "online" }
+        return c.lastSeen == nil ? "tap here for info" : HeyTime.lastSeenText(c.lastSeen)
+    }
+
+    private func openInfo() {
+        if let gid = groupId { model.open(.groupInfo(groupId: gid)) }
+        else if let uid = userId, !isSelf { model.open(.profile(userId: uid)) }
+    }
+
+    private var chatMenu: some View {
+        Menu {
+            if let gid = groupId {
+                groupMenuItems(gid)
+            } else if let uid = userId {
+                userMenuItems(uid)
+            }
+        } label: {
+            BarMenuLabel()
+        }
+        .accessibilityLabel("More options")
+    }
+
+    @ViewBuilder private func userMenuItems(_ uid: String) -> some View {
+        let pinned = model.pinnedChats.contains(uid)
+        let muted = model.mutedChats.contains(uid)
+        if !isSelf {
+            Button { model.open(.profile(userId: uid)) } label: { Label("View profile", systemImage: "person") }
+            Button { model.open(.line(userId: uid)) } label: { Label("Line & security code", systemImage: "lock.shield") }
+            if connected {
+                Button { model.open(.permissions(userId: uid)) } label: { Label("Permissions", systemImage: "slider.horizontal.3") }
+            }
+        }
+        if connected {
+            Button { sheet = .disappear } label: {
+                Label("Disappearing messages · \(disappearLabel(model.disappearingOf(ref)))", systemImage: "timer")
+            }
+        }
+        Button { sheet = .locate } label: {
+            Label(model.placeLocks[ref.key] == nil ? "Lock to this place" : "Location lock", systemImage: "location")
+        }
+        Button { model.togglePinChat(uid) } label: { Label(pinned ? "Unpin chat" : "Pin chat", systemImage: pinned ? "pin.slash" : "pin") }
+        Button { model.toggleMute(uid) } label: { Label(muted ? "Unmute" : "Mute", systemImage: muted ? "bell" : "bell.slash") }
+        Button(role: .destructive) { confirmClear() } label: { Label("Clear chat", systemImage: "eraser") }
+        if !isSelf {
+            Button { sheet = .report(ReportTarget(userId: uid, name: contact?.name ?? "", ref: ref, selected: nil)) } label: {
+                Label("Report…", systemImage: "exclamationmark.bubble")
+            }
+            if connected {
+                Button(role: .destructive) { confirmDisconnect(uid) } label: { Label("Disconnect", systemImage: "person.badge.minus") }
+            }
+            Button(role: .destructive) { confirmBlock(uid) } label: { Label("Block", systemImage: "hand.raised") }
+        }
+    }
+
+    @ViewBuilder private func groupMenuItems(_ gid: String) -> some View {
+        let g = group
+        let muted = model.mutedChats.contains(gid)
+        Button { model.open(.groupInfo(groupId: gid)) } label: {
+            Label(g?.isCommunity == true ? "Community info" : "Group info", systemImage: "info.circle")
+        }
+        if g?.isMember == true {
+            Button { model.toggleMute(gid) } label: { Label(muted ? "Unmute" : "Mute", systemImage: muted ? "bell" : "bell.slash") }
+            Button { sheet = .disappear } label: {
+                Label("Disappearing messages · \(disappearLabel(g?.disappearingSeconds ?? 0))", systemImage: "timer")
+            }
+        }
+        Button { sheet = .locate } label: {
+            Label(model.placeLocks[ref.key] == nil ? "Lock to this place" : "Location lock", systemImage: "location")
+        }
+        Button(role: .destructive) { confirmClear() } label: { Label("Clear chat", systemImage: "eraser") }
+        if let g, g.isMember {
+            Button(role: .destructive) {
+                confirm = ConfirmSpec(title: "Leave \(g.name)?", message: "You'll stop getting its messages. An admin can add you back.",
+                                      confirmLabel: "Leave") { model.leaveGroup(gid) }
+            } label: { Label(g.isCommunity ? "Leave community" : "Leave group", systemImage: "rectangle.portrait.and.arrow.right") }
+        }
+    }
+
+    // MARK: - banners
+
+    @ViewBuilder private var reissuedBanner: some View {
+        if let uid = userId, model.lineReissued(uid) {
+            HStack(spacing: 4) {
+                Button { model.open(.line(userId: uid)) } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "arrow.triangle.2.circlepath").font(.system(size: 14))
+                        Text("\(first)'s line was re-issued — verify again")
+                            .font(HeyFont.body(HeyType.secondary, .medium))
+                            .multilineTextAlignment(.leading)
+                        Spacer(minLength: 0)
+                    }
+                    .foregroundColor(HeyColors.danger)
+                    .padding(.vertical, 10)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(PressFadeStyle())
+                IconBtn("xmark", label: "Dismiss", tint: HeyColors.danger) { model.dismissReissued(uid) }
+            }
+            .padding(.leading, HeySpace.gutter)
+            .padding(.trailing, 4)
+            .background(HeyColors.dangerBg)
+        }
+    }
+
+    @ViewBuilder private func pinBar(_ proxy: ScrollViewProxy) -> some View {
+        if let pinId = model.pinnedMessageId(ref) {
+            let pinned = items.first { $0.id == pinId }
+            HStack(spacing: 10) {
+                Button {
+                    if let p = pinned { withAnimation(HeyMotion.medium) { proxy.scrollTo(rowId(p), anchor: .center) } }
+                    else { model.showToast("The pinned message isn't loaded here") }
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: "pin.fill").font(.system(size: 15)).foregroundColor(HeyColors.cobalt)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("Pinned message").font(HeyFont.body(HeyType.caption, .semibold)).foregroundColor(HeyColors.cobalt)
+                            Text(pinned.map { model.previewText($0) } ?? "Pinned message")
+                                .font(HeyFont.body(HeyType.secondary))
+                                .foregroundColor(HeyColors.ink)
+                                .lineLimit(1)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.vertical, 8)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(PressFadeStyle())
+                .accessibilityHint("Goes to the pinned message")
+                IconBtn("xmark", label: "Unpin", tint: HeyColors.slate) { model.unpin(ref) }
+            }
+            .padding(.leading, HeySpace.gutter)
+            .padding(.trailing, 4)
+            .background(HeyColors.surface)
+            .overlay(alignment: .bottom) { HeyDivider() }
+        }
+    }
+
+    // MARK: - messages
+
+    private func messages(_ proxy: ScrollViewProxy) -> some View {
+        let list = items
+        let rows = buildRows(list)
+        return ScrollView {
+            LazyVStack(spacing: 0) {
+                topOfList(list)
+                ForEach(rows) { row in
+                    rowView(row).id(row.id)
+                }
+                if typing {
+                    HStack { TypingBubble(); Spacer(minLength: 48) }.padding(.top, 10).id("typing")
+                }
+                Color.clear.frame(height: 6).id("bottom")
+                    .onAppear { atBottom = true }
+                    .onDisappear { atBottom = false }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .overlay(alignment: .bottomTrailing) {
+            if !atBottom && didInitialScroll {
+                Button {
+                    withAnimation(HeyMotion.medium) { proxy.scrollTo("bottom", anchor: .bottom) }
+                } label: {
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundColor(HeyColors.ink)
+                        .frame(width: 44, height: 44)
+                        .background(Circle().fill(HeyColors.surface))
+                        .shadow(color: .black.opacity(0.15), radius: 6, y: 2)
+                }
+                .buttonStyle(PressFadeStyle())
+                .accessibilityLabel("Go to the newest message")
+                .padding(12)
+                .transition(.opacity)
+            }
+        }
+        .onAppear { if threadLoaded { initialScroll(proxy) } }
+        .onChange(of: list.last?.id) { _ in
+            if !didInitialScroll {
+                initialScroll(proxy)
+            } else if atBottom || list.last.map({ isMine($0) }) == true {
+                withAnimation(HeyMotion.medium) { proxy.scrollTo("bottom", anchor: .bottom) }
+            }
+        }
+        .onChange(of: list.first?.id) { _ in
+            if let anchor = olderAnchor {
+                olderAnchor = nil
+                DispatchQueue.main.async { proxy.scrollTo(anchor, anchor: .top) }
+            }
+            loadingOlder = false
+        }
+        .onChange(of: typing) { on in
+            if on && atBottom { withAnimation(HeyMotion.small) { proxy.scrollTo("bottom", anchor: .bottom) } }
+        }
+    }
+
+    private func initialScroll(_ proxy: ScrollViewProxy) {
+        guard !didInitialScroll, threadLoaded else { return }
+        let target = (initialUnread ?? 0) > 0 && unreadStartId(items) != nil ? "unread" : "bottom"
+        DispatchQueue.main.async {
+            proxy.scrollTo(target, anchor: target == "bottom" ? .bottom : .top)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { didInitialScroll = true }
+        }
+    }
+
+    /// The top of the list: older pages, the encryption pill, "Loading…" / "Say hey".
+    @ViewBuilder private func topOfList(_ list: [ChatItem]) -> some View {
+        if model.hasMoreHistory[ref.key] == true && !list.isEmpty {
+            ProgressView()
+                .tint(HeyColors.slate)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .onAppear(perform: loadOlder)
+        }
+        encryptionPill
+        if !threadLoaded {
+            Text("Loading messages…").font(HeyFont.body(HeyType.secondary)).foregroundColor(HeyColors.slate).padding(.top, 24)
+        } else if list.isEmpty && (model.chatNotices[ref.key] ?? []).isEmpty {
+            Text(isGroup ? "No messages yet" : (isSelf ? "Notes to yourself appear here" : "Say hey to \(first)"))
+                .font(HeyFont.body(HeyType.secondary))
+                .foregroundColor(HeyColors.slate)
+                .padding(.top, 24)
+        }
+    }
+
+    private func loadOlder() {
+        guard didInitialScroll, !loadingOlder, let firstItem = items.first else { return }
+        loadingOlder = true
+        olderAnchor = rowId(firstItem)
+        if let gid = groupId { model.loadOlderGroup(gid) } else if let uid = userId { model.loadOlder(uid) }
+        Task {
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            loadingOlder = false
+        }
+    }
+
+    private var encryptionPill: some View {
+        let alias = userId.flatMap { model.pairAlias($0) }
+        let label: String = {
+            if isGroup { return "End-to-end encrypted · only members can read this" }
+            if isSelf { return "Notes, links and files only your devices can read" }
+            return "End-to-end encrypted with \(first)"
+        }()
+        return Button {
+            if let uid = userId, !isSelf { model.open(.line(userId: uid)) }
+        } label: {
+            VStack(spacing: 2) {
+                HStack(spacing: 6) {
+                    Image(systemName: "lock.fill").font(.system(size: 10))
+                    Text(label).font(HeyFont.body(HeyType.caption)).multilineTextAlignment(.center)
+                }
+                .foregroundColor(HeyColors.slate)
+                if let alias {
+                    Text(alias).font(HeyFont.mono(HeyType.caption, relativeTo: .caption)).foregroundColor(HeyColors.ink).lineLimit(1)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(RoundedRectangle(cornerRadius: 12).fill(HeyColors.surface.opacity(0.85)))
+        }
+        .buttonStyle(PressFadeStyle())
+        .disabled(isGroup || isSelf)
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 24)
+        .padding(.bottom, 4)
+        .accessibilityHint(isGroup || isSelf ? "" : "Opens the line page")
+    }
+
+    private func unreadStartId(_ list: [ChatItem]) -> Int? {
+        guard let n = initialUnread, n > 0 else { return nil }
+        let incoming = list.filter { !$0.scheduled && !$0.isSystem && !isMine($0) }
+        guard !incoming.isEmpty else { return nil }
+        return incoming[max(0, incoming.count - n)].id
+    }
+
+    private func buildRows(_ list: [ChatItem]) -> [Row] {
+        var pending = (model.chatNotices[ref.key] ?? []).sorted { $0.at < $1.at }
+        let unreadStart = unreadStartId(list)
+        var out: [Row] = []
+        for (i, m) in list.enumerated() {
+            if m.scheduled {
+                out += pending.map { Row.notice($0) }
+                pending = []
+            } else {
+                while let n = pending.first, n.at < m.createdAt {
+                    out.append(.notice(n))
+                    pending.removeFirst()
+                }
+            }
+            let prev: ChatItem? = i > 0 ? list[i - 1] : nil
+            let next: ChatItem? = i + 1 < list.count ? list[i + 1] : nil
+            let day = HeyTime.dayLabel(m.createdAt)
+            let newDay = !m.scheduled && (prev.map { $0.scheduled || HeyTime.dayLabel($0.createdAt) != day } ?? true)
+            if newDay { out.append(.day(day, m.id)) }
+            if m.id == unreadStart, let n = initialUnread { out.append(.unread(n)) }
+            if m.isSystem {
+                out.append(.system(m))
+                continue
+            }
+            let firstOfRun = newDay || prev.map { $0.isSystem || $0.senderId != m.senderId || $0.scheduled != m.scheduled } ?? true
+            let lastOfRun = next.map {
+                $0.isSystem || $0.senderId != m.senderId || $0.scheduled != m.scheduled || HeyTime.dayLabel($0.createdAt) != day
+            } ?? true
+            out.append(.message(m, first: firstOfRun, last: lastOfRun, newDay: newDay))
+        }
+        out += pending.map { Row.notice($0) }
+        return out
+    }
+
+    @ViewBuilder private func rowView(_ row: Row) -> some View {
+        switch row {
+        case .day(let label, _):
+            DayPill(text: label)
+        case .notice(let n):
+            // 7.3 B: a camera / screenshot on a view-once photo is red and stays in the chat.
+            NoticePill(text: n.text,
+                       icon: n.danger ? "exclamationmark.triangle.fill" : "timer",
+                       color: n.danger ? HeyColors.danger : HeyColors.slate,
+                       background: n.danger ? HeyColors.dangerBg : HeyColors.surface.opacity(0.9))
+        case .unread(let n):
+            Text(n == 1 ? "1 unread message" : "\(n) unread messages")
+                .font(HeyFont.body(HeyType.caption, .semibold))
+                .foregroundColor(HeyColors.cobalt)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(Capsule().fill(HeyColors.surface))
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 8)
+        case .system(let item):
+            NoticePill(text: item.systemText ?? "", icon: nil)
+        case .message(let item, let firstOfRun, let lastOfRun, let newDay):
+            messageRow(item, firstOfRun: firstOfRun, lastOfRun: lastOfRun)
+                .padding(.top, newDay ? 0 : (firstOfRun ? 10 : 2))
+        }
+    }
+
+    private func messageRow(_ item: ChatItem, firstOfRun: Bool, lastOfRun: Bool) -> some View {
+        let mine = isMine(item)
+        let member = members.first { $0.id == item.senderId }
+        let showSender = isGroup && !mine && firstOfRun
+        return HStack(alignment: .bottom, spacing: 6) {
+            if mine { Spacer(minLength: 48) }
+            if isGroup && !mine {
+                if lastOfRun, let sid = item.senderId {
+                    Button { model.open(.profile(userId: sid)) } label: {
+                        AvatarImage(id: sid, name: member?.name ?? item.senderName, hasPhoto: member?.hasAvatar ?? false, size: 28)
+                    }
+                    .buttonStyle(PressFadeStyle())
+                    .accessibilityLabel("\(member?.name ?? item.senderName), view profile")
+                } else {
+                    Color.clear.frame(width: 28, height: 1)
+                }
+            }
+            VStack(alignment: mine ? .trailing : .leading, spacing: 3) {
+                if showSender {
+                    Text(member?.name ?? (item.senderName.isEmpty ? "Member" : item.senderName))
+                        .font(HeyFont.body(13, .semibold, relativeTo: .footnote))
+                        .foregroundColor(senderColor(item.senderId))
+                        .lineLimit(1)
+                        .padding(.leading, 4)
+                }
+                MessageBubble(item: item, mine: mine, tail: lastOfRun, ticks: mine && !isSelf && !isGroup,
+                              actions: actions(for: item, mine: mine),
+                              onCheckLink: { sheet = .link($0) })
+                if item.scheduled && mine && !item.deleted {
+                    ScheduledActions(deliverAt: item.deliverAt,
+                                     onSendNow: { model.sendScheduledNow(ref, messageId: item.id) },
+                                     onCancel: { confirmCancelScheduled(item.id) })
+                }
+            }
+            if !mine { Spacer(minLength: 48) }
+        }
+    }
+
+    private func actions(for item: ChatItem, mine: Bool) -> BubbleActions {
+        var a = BubbleActions()
+        a.pinned = model.pinnedMessageId(ref) == item.id
+        if !item.isSystem {
+            a.onPin = { [ref] in
+                if model.pinnedMessageId(ref) == item.id { model.unpin(ref) } else { model.pinMessage(ref, messageId: item.id) }
+            }
+            a.onServerSees = { sheet = .serverSees(item) }
+        }
+        if !mine, !isSelf, !item.deleted, let sid = item.senderId {
+            let name = members.first { $0.id == sid }?.name ?? (isGroup ? item.senderName : (contact?.name ?? ""))
+            a.onReport = { sheet = .report(ReportTarget(userId: sid, name: name, ref: ref, selected: item.id)) }
+        }
+        if mine && !item.deleted && !item.scheduled {
+            a.onDelete = { confirmDelete(item) }
+        }
+        return a
+    }
+
+    /// Sender name colours in groups: dark, readable on white, steady per person (Android's palette).
+    private func senderColor(_ id: String?) -> Color {
+        let palette: [Color] = [
+            Color(hex: 0x1B3FAE), Color(hex: 0x177A55), Color(hex: 0x9A4A10),
+            Color(hex: 0x7A2E8C), Color(hex: 0xB0303F), Color(hex: 0x0F6A75),
+        ]
+        var h: Int32 = 0
+        for unit in (id ?? "").utf16 { h = h &* 31 &+ Int32(unit) }
+        return palette[Int(h & 0x7FFFFFFF) % palette.count]
+    }
+
+    // MARK: - composer
+
+    @ViewBuilder private func composerArea(_ proxy: ScrollViewProxy) -> some View {
+        if let gid = groupId {
+            if let g = group {
+                if !g.isMember {
+                    HStack(spacing: 12) {
+                        Text(g.isCommunity ? "Join this community to send messages" : "Join this group to send messages")
+                            .font(HeyFont.body(HeyType.secondary))
+                            .foregroundColor(HeyColors.slate)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        HeyButton("Join", small: true) { model.joinGroup(gid) }
+                    }
+                    .padding(.horizontal, HeySpace.gutter)
+                    .padding(.vertical, 12)
+                    .background(HeyColors.surface)
+                } else if g.isCommunity && !g.isAdmin {
+                    InlineNotice(text: "Only admins can post announcements", icon: "megaphone")
+                } else {
+                    composer(proxy)
+                }
+            }
+        } else if let uid = userId {
+            if !isSelf && !connected {
+                InlineNotice(text: "You and \(first) are no longer connected.")
+            } else if !isSelf && !theirs.allowMessages {
+                InlineNotice(text: "\(first) has turned off messages from you.")
+            } else if !isSelf && model.lineDevices[uid]?.isEmpty == true {
+                InlineNotice(text: "\(first) hasn't opened the new Hey yet", icon: "lock")
+            } else {
+                composer(proxy)
+            }
+        }
+    }
+
+    private var lockText: String {
+        if isSelf { return "Encrypted · only your devices can read this" }
+        if isGroup {
+            let myId = model.me?.id
+            let others = members.isEmpty ? max(0, (group?.memberCount ?? 1) - 1) : members.filter { $0.id != myId }.count
+            return others == 1 ? "Encrypted · only you and the 1 member can read this"
+                : "Encrypted · only you and the \(others) members can read this"
+        }
+        return "Encrypted · only you and \(first) can read this"
+    }
+
+    private func composer(_ proxy: ScrollViewProxy) -> some View {
+        VStack(spacing: 0) {
+            if !recording, let filter = slashFilter(text) {
+                SlashPalette(filter: filter) { pickSlash($0) }
+            }
+            if let what = model.sending {
+                LockLine(text: "Sending \(what)…", icon: "arrow.up.circle")
+            } else {
+                LockLine(text: lockText)
+            }
+            HStack(alignment: .bottom, spacing: 8) {
+                if recording {
+                    VoiceRecorderBar(chat: ref) { recording = false }
+                } else {
+                    field
+                    sendOrMic
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 8)
+        }
+        .background(HeyColors.surface.ignoresSafeArea(edges: .bottom))
+        .onChange(of: composerFocused) { focused in
+            if focused && atBottom {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                    withAnimation(HeyMotion.medium) { proxy.scrollTo("bottom", anchor: .bottom) }
+                }
+            }
+        }
+    }
+
+    private var field: some View {
+        HStack(alignment: .bottom, spacing: 0) {
+            TextField("", text: $text, prompt: Text("Message").foregroundColor(HeyColors.slateLight), axis: .vertical)
+                .font(HeyFont.body(HeyType.body))
+                .foregroundColor(HeyColors.ink)
+                .lineLimit(1...5)
+                .focused($composerFocused)
+                .textInputAutocapitalization(.sentences)
+                .padding(.leading, 16)
+                .padding(.trailing, canAttach ? 4 : 16)
+                .padding(.vertical, 12)
+                .accessibilityLabel("Message")
+                .onChange(of: text) { value in
+                    if value.count > 8000 { text = String(value.prefix(8000)) }
+                    if let uid = userId, !isSelf, !value.isEmpty, !value.hasPrefix("/") { model.typingTo(uid) }
+                }
+            if canAttach {
+                IconBtn("paperclip", label: "Attach", tint: HeyColors.slate) {
+                    composerFocused = false
+                    sheet = .attach
+                }
+            }
+        }
+        .frame(minHeight: 48)
+        .background(RoundedRectangle(cornerRadius: 24).fill(HeyColors.ground))
+    }
+
+    @ViewBuilder private var sendOrMic: some View {
+        if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            IconBtn("paperplane.fill", label: "Send", tint: .white, size: 48, background: HeyColors.ink, action: send)
+                .contextMenu {
+                    if !text.hasPrefix("/") {
+                        Button {
+                            let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                            text = ""
+                            sheet = .schedule(text: t, at: nil)
+                        } label: { Label("Send later", systemImage: "clock") }
+                        Button {
+                            let t = text
+                            text = ""
+                            model.sendText(t, to: ref, silent: true)
+                            Haptics.tap()
+                            model.showToast("Sent without a notification")
+                        } label: { Label("Send without notification", systemImage: "bell.slash") }
+                    }
+                }
+                .accessibilityHint("Touch and hold to send later")
+        } else if canAudio {
+            IconBtn("mic.fill", label: model.voiceStyle == .off ? "Record a voice note" : "Record a voice note, voice mask \(model.voiceStyle.label)",
+                    tint: .white, size: 48, background: HeyColors.ink) {
+                composerFocused = false
+                recording = true
+            }
+            .overlay(alignment: .bottomTrailing) {
+                if model.voiceStyle != .off {
+                    Image(systemName: "theatermasks.fill")
+                        .font(.system(size: 9))
+                        .foregroundColor(.white)
+                        .frame(width: 18, height: 18)
+                        .background(Circle().fill(HeyColors.cobalt))
+                        .overlay(Circle().stroke(Color.white, lineWidth: 1.5))
+                        .accessibilityHidden(true)
+                }
+            }
+            .contextMenu {
+                ForEach(VoiceStyle.allCases) { s in
+                    Button { model.setVoiceMask(s) } label: {
+                        if model.voiceStyle == s { Label(s.label, systemImage: "checkmark") } else { Text(s.label) }
+                    }
+                }
+            }
+            .accessibilityHint("Touch and hold to choose a voice mask")
+        } else {
+            IconBtn("paperplane.fill", label: "Send", tint: .white, size: 48, background: HeyColors.ink.opacity(0.3)) {}
+                .disabled(true)
+        }
+    }
+
+    private func send() {
+        let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty else { return }
+        // a slash command runs on this phone and is never sent (5.1 §4)
+        if runSlash(value) { return }
+        model.sendText(value, to: ref)
+        text = ""
+        initialUnread = 0
+        Haptics.tap()
+    }
+
+    // MARK: - slash commands
+
+    /// Runs `value` as a slash command if it is one. True = handled (nothing is sent as text).
+    private func runSlash(_ value: String) -> Bool {
+        guard value.hasPrefix("/") else { return false }
+        let name = String(value.prefix { $0 != " " && $0 != "\n" }).lowercased()
+        guard slashCommands.contains(where: { $0.name == name }) else { return false }
+        let arg = String(value.dropFirst(name.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+        text = ""
+        switch name {
+        case "/pin": model.pinLast(ref)
+        case "/unpin": model.unpin(ref)
+        case "/disappear":
+            if arg.isEmpty { sheet = .disappear }
+            else if let s = disappearArgument(arg) { model.setDisappearing(ref, seconds: s) }
+            else { model.showToast("Use off, 5m, 1h, 24h or 7d"); sheet = .disappear }
+        case "/schedule":
+            if let p = scheduleArgument(arg) { sheet = .schedule(text: p.text, at: p.at) }
+            else { sheet = .schedule(text: arg, at: nil) }
+        case "/silent":
+            if arg.isEmpty { text = "/silent " }
+            else {
+                model.sendText(arg, to: ref, silent: true)
+                Haptics.tap()
+                model.showToast("Sent without a notification")
+            }
+        case "/mask": sheet = .mask
+        case "/viewonce": startViewOnce()
+        case "/locate": sheet = .locate
+        case "/check":
+            if arg.isEmpty { text = "/check " } else { sheet = .link(arg) }
+        case "/clear": confirmClear()
+        case "/sos": model.open(.sos)
+        case "/hide": model.hideNow()
+        case "/help": sheet = .help
+        default: break
+        }
+        return true
+    }
+
+    /// A palette pick: commands that take text put themselves in the composer; the others run at once.
+    private func pickSlash(_ c: SlashCommand) {
+        switch c.name {
+        case "/silent", "/check":
+            text = c.name + " "
+            composerFocused = true
+        default:
+            _ = runSlash(c.name)
+        }
+    }
+
+    private func startViewOnce() {
+        if canViewOnce {
+            pickViewOnce = true
+            showPhotoPicker = true
+        } else if isGroup || isSelf {
+            model.showToast("View-once photos are for one-to-one chats")
+        } else {
+            model.showToast("\(first) doesn't accept photos from you")
+        }
+    }
+
+    // MARK: - confirms
+
+    private func confirmClear() {
+        confirm = ConfirmSpec(title: "Clear this chat?", message: "Messages disappear from this phone only. Everyone else keeps theirs.",
+                              confirmLabel: "Clear") { model.clearChat(ref) }
+    }
+
+    private func confirmDelete(_ item: ChatItem) {
+        let message = isSelf ? "This message will be deleted." : (isGroup ? "This message will be deleted for everyone in the group."
+                                                                   : "This message will be deleted for you and \(first).")
+        confirm = ConfirmSpec(title: "Delete for everyone?", message: message, confirmLabel: "Delete") {
+            if let gid = groupId { model.deleteGroupMessage(gid, messageId: item.id) }
+            else if let uid = userId { model.deleteMessage(userId: uid, messageId: item.id) }
+        }
+    }
+
+    private func confirmCancelScheduled(_ id: Int) {
+        confirm = ConfirmSpec(title: "Cancel this message?", message: "It won't be sent and is deleted from the server.",
+                              confirmLabel: "Cancel message") { model.cancelScheduled(ref, messageId: id) }
+    }
+
+    private func confirmBlock(_ uid: String) {
+        let name = contact?.name ?? ""
+        confirm = ConfirmSpec(title: "Block \(first)?", message: "They can't message, call or find you. Your pair alias is deleted.",
+                              confirmLabel: "Block") { model.block(uid, name: name) }
+    }
+
+    private func confirmDisconnect(_ uid: String) {
+        confirm = ConfirmSpec(title: "Disconnect from \(first)?", message: "Neither of you can message or call the other.",
+                              confirmLabel: "Disconnect") { model.removeContact(uid) }
+    }
+
+    // MARK: - sheets
+
+    private func detents(for s: ChatSheet) -> Set<PresentationDetent> {
+        switch s {
+        case .attach: return [.height(220)]
+        case .schedule, .link, .serverSees, .report, .help: return [.medium, .large]
+        default: return [.medium]
+        }
+    }
+
+    @ViewBuilder private func sheetContent(_ s: ChatSheet) -> some View {
+        switch s {
+        case .attach: attachSheet
+        case .disappear: DisappearSheet(ref: ref)
+        case .mask: VoiceMaskSheet()
+        case .locate: LocateSheet(ref: ref)
+        case .help: CommandsSheet { pickSlash($0) }
+        case .schedule(let t, let at):
+            ScheduleSheet(text: t, at: at) { value, date in model.scheduleText(ref, text: value, at: date) }
+        case .link(let u): LinkCheckSheet(url: u)
+        case .serverSees(let item): ServerSeesSheet(item: item)
+        case .report(let target): ReportSheet(target: target)
+        }
+    }
+
+    private var attachSheet: some View {
+        HStack(spacing: 0) {
+            if canPhoto || canVideo {
+                SheetAction(icon: "photo.on.rectangle", label: canVideo && canPhoto ? "Photo or video" : (canPhoto ? "Photo" : "Video")) {
+                    pendingAttach = .media
+                    sheet = nil
+                }
+            }
+            if canViewOnce {
+                SheetAction(icon: "1.circle", label: "View once", tint: HeyColors.brass) {
+                    pendingAttach = .viewOnce
+                    sheet = nil
+                }
+            }
+            if canFiles {
+                SheetAction(icon: "doc", label: "Document", tint: HeyColors.success) {
+                    pendingAttach = .file
+                    sheet = nil
+                }
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.top, 8)
+    }
+
+    private func afterSheet() {
+        guard let p = pendingAttach else { return }
+        pendingAttach = nil
+        switch p {
+        case .media:
+            pickViewOnce = false
+            showPhotoPicker = true
+        case .viewOnce:
+            pickViewOnce = true
+            showPhotoPicker = true
+        case .file:
+            showFileImporter = true
+        }
+    }
+
+    // MARK: - sending picked media (the media builder's senders: photos re-encoded, videos made playable everywhere)
+
+    private func sendPicked(_ item: PhotosPickerItem, viewOnce: Bool) {
+        let movie = item.supportedContentTypes.contains { $0.conforms(to: .movie) || $0.conforms(to: .video) }
+        if movie && !canVideo { model.showToast("\(first) doesn't accept videos from you"); return }
+        if !movie && !canPhoto { model.showToast("\(first) doesn't accept photos from you"); return }
+        model.sendPicked(item, to: ref, viewOnce: viewOnce)
+        Haptics.tap()
+    }
+
+    private func sendFile(_ url: URL) {
+        model.sendDocument(url, to: ref)
+        Haptics.tap()
+    }
+}

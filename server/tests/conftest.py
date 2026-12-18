@@ -1,0 +1,37 @@
+import os
+import sys
+import tempfile
+from pathlib import Path
+
+import pytest
+
+# Uses TEST_DATABASE_URL if set (PostgreSQL), otherwise a temporary SQLite file.
+_tmp = tempfile.mkdtemp(prefix="hey-test-")
+os.environ["DATABASE_URL"] = os.environ.get("TEST_DATABASE_URL", f"sqlite+aiosqlite:///{_tmp}/test.db")
+os.environ.update(DATA_DIR=f"{_tmp}/data", SECRET_KEY="test-secret-key-for-unit-tests-only-0123456789", DEMO_OTP="true",
+                  HEY_ENV="development",
+                  VERIFY_KEY="dGVzdC1vbmx5LXZlcmlmeS1rZXktMzItYnl0ZXMhISE=")  # base64 of "test-only-verify-key-32-bytes!!!"
+# The server folder may hold the owner's working .env (real SMS provider, reviewer phones). Tests never use it: these
+# are set (empty) BEFORE the app reads .env, and .env never overrides what is already in the environment.
+for _k in ("TWILIO_ACCOUNT_SID", "TWILIO_AUTH_TOKEN", "TWILIO_VERIFY_SID", "REVIEW_PHONE", "REVIEW_CODE", "REVIEW_PHONE_2", "REVIEW_CODE_2"):
+    os.environ[_k] = ""
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from fastapi.testclient import TestClient  # noqa: E402
+
+from app.main import app  # noqa: E402
+from app.security import auth_limit, recover_limit, report_limit  # noqa: E402
+
+
+@pytest.fixture(scope="session")
+def client():
+    with TestClient(app) as c:
+        yield c
+
+
+@pytest.fixture(autouse=True)
+def _no_rate_limit():
+    auth_limit.hits.clear()
+    report_limit.hits.clear()
+    recover_limit.hits.clear()
+    yield

@@ -1,0 +1,40 @@
+{
+ "_note": "Old-style Indian licence booklet card: DOI / Valid Till, label and value in one box, spaces dropped. Made-up layout fixture: invented person, invented numbers.",
+ "size": [
+  1280,
+  800
+ ],
+ "profile": "Vikram Shinde",
+ "expect": {
+  "name": "vikramshinde",
+  "dob": "1988-11-02",
+  "issue": "2011-02-14",
+  "expiry": "2031-02-13",
+  "state": "valid",
+  "review": false,
+  "number": "MH1220110012345",
+  "not_name": "ashok"
+ },
+ "lines": [
+  ["MAHARASHTRA STATE MOTOR DRIVING LICENCE", 200, 40, 1080, 84],
+  ["DL No MH1220110012345", 200, 120, 620, 150],
+  ["DOI : 14-02-2011", 760, 120, 1040, 150],
+  ["Valid Till : 13-02-2031 (NT)", 200, 170, 620, 200],
+  ["AUTHORISATION TO DRIVE FOLLOWING CLASS", 200, 220, 860, 248],
+  ["OF VEHICLES THROUGHOUT INDIA", 200, 254, 700, 282],
+  ["COV", 200, 300, 260, 326],
+  ["DOI", 420, 300, 480, 326],
+  ["MCWG", 200, 334, 290, 360],
+  ["14-02-2011", 420, 334, 590, 360],
+  ["LMV", 200, 366, 262, 392],
+  ["14-02-2011", 420, 366, 590, 392],
+  ["DOB : 02-11-1988", 200, 430, 480, 458],
+  ["BG : O+", 640, 430, 760, 458],
+  ["Name : VIKRAM SHINDE", 200, 470, 560, 498],
+  ["S/D/W of : ASHOK SHINDE", 200, 510, 600, 538],
+  ["Add : 4 TEST CHAWL SAMPLE ROAD", 200, 550, 720, 578],
+  ["PIN : 400000", 200, 590, 400, 618],
+  ["Signature & ID of", 860, 640, 1100, 666],
+  ["Issuing Authority : MH12 2011123", 860, 672, 1240, 700]
+ ]
+}

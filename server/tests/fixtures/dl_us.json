@@ -1,0 +1,34 @@
+{
+ "_note": "US-style licence: month-first dates (06/15/2005 cannot be day-first), AAMVA field numbers glued to the labels. Made-up layout fixture: invented person, invented numbers.",
+ "size": [
+  1280,
+  800
+ ],
+ "profile": "Alex Jordan Mercer",
+ "expect": {
+  "name": "alexjordanmercer",
+  "dob": "2005-06-15",
+  "issue": "2024-07-08",
+  "expiry": "2030-03-21",
+  "state": "valid",
+  "review": false,
+  "number": "S1234567",
+  "not_name": null
+ },
+ "lines": [
+  ["SAMPLE STATE", 60, 30, 400, 76],
+  ["USA", 1120, 34, 1220, 74],
+  ["DRIVER LICENSE", 440, 36, 860, 76],
+  ["4dDLN S1234567", 430, 120, 760, 152],
+  ["1MERCER", 430, 170, 620, 202],
+  ["2ALEX JORDAN", 430, 208, 720, 240],
+  ["8 123 MAIN STREET", 430, 250, 800, 280],
+  ["ANYTOWN, ST 00000", 430, 284, 800, 314],
+  ["3DOB 06/15/2005", 430, 340, 760, 372],
+  ["4aISS 07/08/2024", 430, 390, 770, 422],
+  ["4bEXP 03/21/2030", 800, 390, 1140, 422],
+  ["15SEX M", 430, 440, 560, 470],
+  ["16HGT 5'-10\"", 600, 440, 800, 470],
+  ["18EYES BRO", 840, 440, 1010, 470]
+ ]
+}

@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  DEBUG ONLY. This file replaces app/src/main/res/xml/network_security_config.xml in a debug build (same resource
+  name, debug source set wins), so "Run" from Android Studio can still reach a Hey server on the same Wi-Fi at
+  http://192.168.x.x:8000 or an emulator's http://10.0.2.2:8000.
+
+  It is never in a release build: `./gradlew bundleRelease` packs the main one, which is https only.
+  Check with Android Studio's APK Analyzer (res/xml/network_security_config.xml) if you ever want to be sure.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

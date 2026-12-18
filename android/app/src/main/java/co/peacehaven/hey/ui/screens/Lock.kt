@@ -1,0 +1,455 @@
+package co.peacehaven.hey.ui.screens
+
+import androidx.biometric.BiometricManager
+import androidx.biometric.BiometricPrompt
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.Backspace
+import androidx.compose.material.icons.outlined.Fingerprint
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.RadioButtonDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import androidx.fragment.app.FragmentActivity
+import co.peacehaven.hey.HeyViewModel
+import co.peacehaven.hey.ui.CipherField
+import co.peacehaven.hey.ui.CipherPreset
+import co.peacehaven.hey.ui.HeyButton
+import co.peacehaven.hey.ui.HeySheet
+import co.peacehaven.hey.ui.IconBtn
+import co.peacehaven.hey.ui.Logo
+import co.peacehaven.hey.ui.ScreenTopBar
+import co.peacehaven.hey.ui.SectionHeader
+import co.peacehaven.hey.ui.SettingsRow
+import co.peacehaven.hey.ui.StatusBarIcons
+import co.peacehaven.hey.ui.SwitchRow
+import co.peacehaven.hey.ui.T
+import co.peacehaven.hey.ui.Toast
+import co.peacehaven.hey.ui.Variant
+import co.peacehaven.hey.ui.findActivity
+import co.peacehaven.hey.ui.theme.Display
+import co.peacehaven.hey.ui.theme.HeyColors
+import co.peacehaven.hey.ui.theme.HeySpace
+import co.peacehaven.hey.ui.theme.HeyType
+import co.peacehaven.hey.ui.theme.Mono
+import kotlinx.coroutines.delay
+
+private const val PIN_MIN = 4
+private const val PIN_MAX = 6
+
+/** Can this phone do fingerprint / face unlock right now? */
+fun biometricsAvailable(context: android.content.Context): Boolean =
+    BiometricManager.from(context).canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_WEAK) == BiometricManager.BIOMETRIC_SUCCESS
+
+/** Shows the phone's own fingerprint / face prompt. */
+fun showBiometricPrompt(context: android.content.Context, onSuccess: () -> Unit, onFallback: () -> Unit) {
+    val activity = context.findActivity() as? FragmentActivity ?: return onFallback()
+    val prompt = BiometricPrompt(activity, ContextCompat.getMainExecutor(context), object : BiometricPrompt.AuthenticationCallback() {
+        override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) = onSuccess()
+        override fun onAuthenticationError(errorCode: Int, errString: CharSequence) = onFallback()
+    })
+    val info = BiometricPrompt.PromptInfo.Builder()
+        .setTitle("Unlock Hey")
+        .setSubtitle("Fingerprint or face")
+        .setNegativeButtonText("Use PIN")
+        .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_WEAK)
+        .build()
+    prompt.authenticate(info)
+}
+
+// ---- first start: choose a PIN ---------------------------------------------------------
+
+@Composable
+fun SetPinScreen(vm: HeyViewModel) {
+    StatusBarIcons(darkIcons = false)
+    var first by remember { mutableStateOf<String?>(null) }
+    var pin by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+    val haptics = LocalHapticFeedback.current
+
+    fun confirm() {
+        val f = first
+        if (f == null) {
+            if (pin.length < PIN_MIN) { error = "Use at least $PIN_MIN digits."; return }
+            first = pin
+            pin = ""
+            error = null
+        } else if (pin == f) {
+            vm.setPin(pin)
+        } else {
+            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+            error = "The PINs don't match. Start again."
+            first = null
+            pin = ""
+        }
+    }
+
+    val choosing = first == null
+    PinShell(
+        title = if (choosing) "Choose a PIN" else "Enter it again",
+        subtitle = if (choosing) "$PIN_MIN to $PIN_MAX digits. You'll use it to open Hey." else "To make sure it's right.",
+        pin = pin,
+        error = error,
+        onDigit = { if (pin.length < PIN_MAX) { pin += it; error = null } },
+        onDelete = { pin = pin.dropLast(1) },
+        primary = if (choosing) "Continue" else "Save PIN",
+        primaryEnabled = pin.length >= PIN_MIN,
+        onPrimary = { confirm() },
+    )
+}
+
+// ---- every start: unlock ---------------------------------------------------------------
+
+@Composable
+fun LockScreen(vm: HeyViewModel) {
+    StatusBarIcons(darkIcons = false)
+    val context = LocalContext.current
+    var pin by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+    val haptics = LocalHapticFeedback.current
+    val canBio = remember { vm.lock.biometrics && biometricsAvailable(context) }
+    var bioShown by remember { mutableStateOf(false) }
+    // Too many wrong tries: a short pause between attempts.
+    var cooling by remember { mutableStateOf(false) }
+
+    fun tryPin() {
+        if (cooling) return
+        if (vm.unlockWithPin(pin)) return
+        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+        pin = ""
+        error = "Wrong PIN" + if (vm.lock.failedAttempts >= 3) ". Wait a moment and try again." else "."
+    }
+
+    fun askBiometric() {
+        showBiometricPrompt(context, onSuccess = { vm.unlocked() }, onFallback = {})
+    }
+
+    LaunchedEffect(error) {
+        if (error != null && vm.lock.failedAttempts >= 3) {
+            cooling = true
+            delay(3000L * (vm.lock.failedAttempts - 2).coerceAtMost(10))
+            cooling = false
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        if (canBio && !bioShown) {
+            bioShown = true
+            askBiometric()
+        }
+    }
+
+    PinShell(
+        title = "Enter your PIN",
+        subtitle = null,
+        pin = pin,
+        error = error,
+        onDigit = {
+            if (!cooling && pin.length < PIN_MAX) {
+                pin += it
+                error = null
+                if (pin.length == PIN_MAX) tryPin()
+            }
+        },
+        onDelete = { pin = pin.dropLast(1) },
+        primary = "Unlock",
+        primaryEnabled = pin.length >= PIN_MIN && !cooling,
+        onPrimary = { tryPin() },
+        onBiometric = if (canBio) ({ askBiometric() }) else null,
+    )
+}
+
+/** Ink full-screen PIN pad shared by "choose a PIN" and "unlock". */
+@Composable
+private fun PinShell(
+    title: String,
+    subtitle: String?,
+    pin: String,
+    error: String?,
+    onDigit: (Char) -> Unit,
+    onDelete: () -> Unit,
+    primary: String,
+    primaryEnabled: Boolean,
+    onPrimary: () -> Unit,
+    onBiometric: (() -> Unit)? = null,
+) {
+    Box(Modifier.fillMaxSize().background(HeyColors.Ink)) {
+        // Quiet, sparse and touch-free so it never competes with the PIN pad.
+        CipherField(Modifier.matchParentSize(), preset = CipherPreset.Full, density = 0.45f, interactive = false)
+        Column(
+            Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(horizontal = 24.dp, vertical = 16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Spacer(Modifier.height(16.dp))
+            Logo(48.dp, light = true)
+            Spacer(Modifier.height(20.dp))
+            T(
+                title, Modifier.semantics { heading() },
+                size = HeyType.Hero, weight = FontWeight.Bold, family = Display, color = HeyColors.White,
+                align = TextAlign.Center, letterSpacing = (-0.3).sp,
+            )
+            if (subtitle != null) {
+                T(subtitle, Modifier.padding(top = 8.dp), size = 14.sp, color = HeyColors.OnDarkMuted, align = TextAlign.Center, lineHeight = 20.sp)
+            }
+            Spacer(Modifier.height(28.dp))
+            PinDots(filled = pin.length, error = error != null)
+            T(
+                error ?: " ",
+                Modifier.padding(top = 14.dp).semantics { liveRegion = LiveRegionMode.Polite },
+                size = 13.sp, color = HeyColors.Alert, align = TextAlign.Center,
+            )
+            Spacer(Modifier.weight(1f))
+            Keypad(onDigit = onDigit, onDelete = onDelete, onBiometric = onBiometric)
+            Spacer(Modifier.height(20.dp))
+            HeyButton(primary, onClick = onPrimary, enabled = primaryEnabled, variant = Variant.WHITE, modifier = Modifier.fillMaxWidth())
+        }
+    }
+}
+
+/** Six dots: filled white for typed digits, outlined for the rest. */
+@Composable
+private fun PinDots(filled: Int, error: Boolean) {
+    Row(
+        Modifier.semantics { contentDescription = "$filled of $PIN_MAX digits entered" },
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        repeat(PIN_MAX) { i ->
+            val on = i < filled
+            Box(
+                Modifier
+                    .size(14.dp)
+                    .clip(CircleShape)
+                    .background(if (on) HeyColors.White else Color.Transparent)
+                    .border(1.5.dp, if (error) HeyColors.Alert else if (on) HeyColors.White else HeyColors.OnDarkMuted, CircleShape)
+            )
+        }
+    }
+}
+
+/** 3 × 4 keypad of 72 dp circles. Bottom row: fingerprint (when available) · 0 · delete. */
+@Composable
+private fun Keypad(onDigit: (Char) -> Unit, onDelete: () -> Unit, onBiometric: (() -> Unit)?) {
+    val haptics = LocalHapticFeedback.current
+    val press: (Char) -> Unit = { d ->
+        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        onDigit(d)
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        listOf("123", "456", "789").forEach { row ->
+            Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+                row.forEach { d -> Key(d) { press(d) } }
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(20.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (onBiometric != null) {
+                IconBtn(Icons.Outlined.Fingerprint, "Unlock with fingerprint or face", onBiometric, tint = HeyColors.White, size = 72.dp)
+            } else {
+                Spacer(Modifier.size(72.dp))
+            }
+            Key('0') { press('0') }
+            IconBtn(Icons.AutoMirrored.Outlined.Backspace, "Delete", onDelete, tint = HeyColors.White, size = 72.dp)
+        }
+    }
+}
+
+@Composable
+private fun Key(digit: Char, onClick: () -> Unit) {
+    Box(
+        Modifier
+            .size(72.dp)
+            .clip(CircleShape)
+            .background(HeyColors.Navy800)
+            .clickable(role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        T(digit.toString(), size = 26.sp, family = Mono, weight = FontWeight.Medium, color = HeyColors.White)
+    }
+}
+
+// ---- Settings > App lock --------------------------------------------------------------------
+
+private val LOCK_AFTER = listOf(
+    "Immediately" to 0,
+    "After 1 minute" to 60,
+    "After 5 minutes" to 300,
+    "After 30 minutes" to 1800,
+)
+
+@Composable
+fun LockSettingsScreen(vm: HeyViewModel) {
+    StatusBarIcons(darkIcons = false, darkNavIcons = true) // Ink top bar, white body
+    val context = LocalContext.current
+    val canBio = remember { biometricsAvailable(context) }
+    var bio by remember { mutableStateOf(vm.lock.biometrics) }
+    var after by remember { mutableIntStateOf(vm.lock.lockAfterSeconds) }
+    var changing by remember { mutableStateOf(false) }
+    var newPin by remember { mutableStateOf("") }
+    var again by remember { mutableStateOf("") }
+    var sheetError by remember { mutableStateOf<String?>(null) }
+
+    fun closeSheet() {
+        changing = false
+        newPin = ""
+        again = ""
+        sheetError = null
+    }
+
+    fun savePin() {
+        when {
+            newPin.length < PIN_MIN -> sheetError = "Use at least $PIN_MIN digits."
+            newPin != again -> sheetError = "The PINs don't match."
+            else -> {
+                vm.changePin(newPin)
+                closeSheet()
+            }
+        }
+    }
+
+    Box(Modifier.fillMaxSize().background(HeyColors.Surface)) {
+        Column(Modifier.fillMaxSize()) {
+            ScreenTopBar("App lock", onBack = { vm.back() })
+            Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).navigationBarsPadding()) {
+                SwitchRow(
+                    icon = Icons.Outlined.Fingerprint,
+                    title = "Fingerprint / face unlock",
+                    subtitle = if (canBio) null else "Not set up on this phone",
+                    checked = bio && canBio,
+                    enabled = canBio,
+                ) { on ->
+                    bio = on
+                    vm.lock.biometrics = on
+                }
+
+                SectionHeader("Lock after")
+                Column(Modifier.selectableGroup()) {
+                    LOCK_AFTER.forEach { (label, secs) ->
+                        RadioRow(label, selected = after == secs) {
+                            after = secs
+                            vm.lock.lockAfterSeconds = secs
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(12.dp))
+                SettingsRow(Icons.Outlined.Lock, "Change PIN", onClick = { changing = true })
+                Spacer(Modifier.height(24.dp))
+            }
+        }
+        Toast(vm.toast, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 24.dp))
+    }
+
+    if (changing) {
+        HeySheet(onDismiss = { closeSheet() }) {
+            Column(
+                Modifier.fillMaxWidth().imePadding().padding(start = 24.dp, end = 24.dp, top = 4.dp, bottom = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                T("Change PIN", Modifier.semantics { heading() }, size = HeyType.Headline, weight = FontWeight.SemiBold, color = HeyColors.Ink)
+                PinField("New PIN", newPin, ImeAction.Next) { newPin = it; sheetError = null }
+                PinField("New PIN again", again, ImeAction.Done) { again = it; sheetError = null }
+                val e = sheetError
+                if (e != null) {
+                    T(e, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, size = HeyType.Secondary, weight = FontWeight.Medium, color = HeyColors.Danger)
+                }
+                HeyButton(
+                    "Save",
+                    onClick = { savePin() },
+                    enabled = newPin.length >= PIN_MIN && again.length >= PIN_MIN,
+                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                )
+            }
+        }
+    }
+}
+
+/** A Material radio row aligned with SettingsRow text (24 dp control + 20 dp gap). The whole row selects. */
+@Composable
+private fun RadioRow(label: String, selected: Boolean, onClick: () -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
+            .heightIn(min = 56.dp)
+            .padding(horizontal = HeySpace.Gutter),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(20.dp),
+    ) {
+        RadioButton(
+            selected = selected,
+            onClick = null,
+            colors = RadioButtonDefaults.colors(selectedColor = HeyColors.Cobalt, unselectedColor = HeyColors.Slate),
+        )
+        T(label, size = HeyType.Body, color = HeyColors.Ink)
+    }
+}
+
+@Composable
+private fun PinField(label: String, value: String, imeAction: ImeAction, onChange: (String) -> Unit) {
+    OutlinedTextField(
+        value = value,
+        onValueChange = { v -> onChange(v.filter { it.isDigit() }.take(PIN_MAX)) },
+        label = { T(label, size = 14.sp, color = HeyColors.Slate) },
+        singleLine = true,
+        textStyle = fieldText.copy(fontFamily = Mono, letterSpacing = 4.sp),
+        shape = RoundedCornerShape(14.dp),
+        colors = heyFieldColors(),
+        visualTransformation = PasswordVisualTransformation(),
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword, imeAction = imeAction),
+        modifier = Modifier.fillMaxWidth(),
+    )
+}
