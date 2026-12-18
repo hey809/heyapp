@@ -1,0 +1,43 @@
+# Line endings. Without this file, what lands in a working tree depends on whoever cloned it and what
+# their core.autocrlf happens to be set to. The owner develops on Windows and CI runs on Linux, so both
+# directions matter.
+#
+# ORDER MATTERS: for any given file, the LAST matching line wins. The catch-all is therefore first and
+# the specific rules follow it. Do not move `* text=auto` to the bottom — it would silently take the
+# *.bat rule back out.
+
+# ── Default ──────────────────────────────────────────────────────────────────────────────────────────
+# Let git detect text vs binary and normalise text to LF inside the repository.
+* text=auto
+
+# ── Windows double-click entry points ────────────────────────────────────────────────────────────────
+# server/*.bat are how the owner actually runs Hey. cmd.exe tolerates LF for a single-line command but
+# breaks on the multi-line `if not exist (...)` blocks every one of these files uses, and a START-SERVER
+# that does not run makes everything else in a release unreachable.
+#
+# `-text` means "never convert this, in either direction": the bytes committed are the bytes checked out,
+# on every platform, and in the ZIP that GitHub's "Download code" button produces. It is deliberately not
+# `text eol=crlf`, which would store them as LF and convert on checkout — that would also make
+# server/tests/test_production_safety_80.py pass by construction, since it reads the working tree, and
+# that test is the real guard against someone's editor quietly rewriting one of these.
+*.bat -text
+
+# ── Scripts that run on Linux ────────────────────────────────────────────────────────────────────────
+# A CRLF here produces `bad interpreter: /usr/bin/env bash^M`, which does not look like a line-ending
+# problem to anyone reading the log at 2am. gradlew is listed by name because it has no extension.
+*.sh text eol=lf
+gradlew text eol=lf
+
+# ── Binaries ─────────────────────────────────────────────────────────────────────────────────────────
+# Keep git from trying to diff or normalise these.
+*.jar binary
+*.so binary
+*.aar binary
+*.png binary
+*.jpg binary
+*.onnx binary
+*.p8 binary
+*.p12 binary
+*.jks binary
+*.keystore binary
+*.mobileprovision binary

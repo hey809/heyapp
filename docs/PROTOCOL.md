@@ -46,7 +46,10 @@ with its own key when it registers, so the rule is uniform). A device whose cert
   keys (32 bytes each) and `min/max` compare the raw bytes lexicographically.
 - **Pair alias display:** take the first 10 bytes of `pair`, encode base32 (RFC 4648 alphabet A–Z2–7, no padding)
   → 16 characters → `PAIR-XXXX-XXXX-XXXX-XXXX`. Both devices compute it independently; the server never produces it.
-  The server's old `pair_alias` field becomes an opaque `pair_id`; clients ignore it for display.
+  The server's own `pair_alias` field (`ContactOut.pair_alias`, `ProfileOut.pair_alias` — a random per-connection
+  string from `services.new_pair_alias()`, **not** this alias) is an opaque connection id; clients must ignore it
+  for display. It was never renamed to `pair_id`: the field is still called `pair_alias` in the API, so the rule
+  is about the field's meaning, not its name.
 - **Verify QR:** `hey://verify/<user_id>/<account_sign_pk_b64url>`. Scanning compares the key in the QR with the key
   the device holds for that user; match → the line is **sealed** (verified) on this device.
 - **Invite QR** (invite code screen): `hey://invite/<alias>/<account_sign_pk_b64url>`. A connection made by

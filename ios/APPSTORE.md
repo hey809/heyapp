@@ -1,12 +1,24 @@
 # Hey for iPhone — App Store submission guide
 
 For **Hey 8.0 (build 19)** against **Hey server 8.0.0**. Written with the server side of the launch
-(`hey-server/DEPLOY.md`, `hey-server/WEB-API.md`, `hey-server/app/routers/legal.py`, `prod/VERIFY-CONTRACT.md`
+(`docs/DEPLOY.md`, `docs/WEB-API.md`, `server/app/routers/legal.py`, `docs/VERIFY-CONTRACT.md`
 §§7.1–7.3 and "8.0 — store readiness"). Sections are meant to be extended: add yours below rather than rewriting
 these.
 
 > **Read §11 first** — what the owner must still do by hand before the first upload. Nothing in §§1–10 is finished
 > until those are done.
+
+> **The listing itself now lives in [`docs/store/`](../docs/store/README.md).** The metadata (§3), the App Privacy
+> answers (§4), the age rating (§5) and the review notes (§8) were rewritten there — counted against each field's
+> limit, checked line by line against the code, and put side by side with the Play answers so the two stores can be
+> kept in step from one place. Those four sections below are now pointers rather than second copies. Everything else
+> in this file — the developer account, export compliance, the China/CallKit rule, the privacy-manifest match, the
+> submission sequence and §11 — stays here and stands.
+>
+> **Four things in this file were found to be wrong while that was done** and are corrected in place below: the
+> required iPhone screenshot size (§3), the Audio Data answer (§4), the legal version string (§7), and the
+> "notifications never show who wrote" line in §3's draft description. The reasoning for each is in
+> [`docs/store/CONFLICTS.md`](../docs/store/CONFLICTS.md).
 
 ---
 
@@ -61,139 +73,118 @@ DEPLOY.md). One key serves sandbox and production.
 
 ---
 
-## 3. Metadata draft
+## 3. Metadata
 
-- **Name** (≤ 30): `Hey — Private Messenger` (23). Check availability when creating the record; fallbacks:
-  `Hey Private Messenger`, `Hey: Private Chat & Calls`.
-- **Subtitle** (≤ 30): `Encrypted chats and calls` (25).
-- **Category**: primary **Social Networking**; secondary **Productivity** (optional).
-- **Keywords** (≤ 100 bytes, comma-separated, no spaces, don't repeat words from the name):
-  `encrypted,secure,chat,messaging,calls,video,disappearing,privacy,groups,e2ee,verified,communities` (97).
-- **Promotional text** (≤ 170): `Messages only the people in the chat can read. Disappearing messages, view-once photos,
-  verified profiles and an emergency wipe — on your own private server.`
-- **Description**:
+**Superseded by [`docs/store/LISTING-COPY.md`](../docs/store/LISTING-COPY.md) §2** — name, subtitle, promotional
+text, keywords, description and What's New, each with its limit and measured count, plus a table of every claim and
+the file it was checked against. The draft that was here has been removed rather than left to drift.
 
-```
-Hey is a private messenger for people who want their conversations to stay theirs.
+What changed from that draft, and why:
 
-END-TO-END ENCRYPTED
-Every message, photo, file, voice note and video is locked on your phone and opened only on the devices of the people in the chat. The Hey server stores sealed envelopes it cannot read.
+| Field | Was | Now | Why |
+|---|---|---|---|
+| Name | `Hey — Private Messenger` (23) | `Hey: Private Messenger` (22) | Same string as the Play listing. An em dash in a store name also reads as a typo on a narrow screen. Fallbacks unchanged: `Hey Private Messenger`, `Hey: Private Chat & Calls` |
+| Subtitle | `Encrypted chats and calls` (25) | `Encrypted chat you can check` (28) | The old one described the category; the new one carries the hook and puts *check* into Apple's search index |
+| Keywords | 97 bytes, including `encrypted`, `chat`, `communities` | 98 bytes, those three dropped | Apple already indexes name and subtitle, so `encrypted` and `chat` were buying nothing once they moved into the subtitle. Note also that **each keyword must be longer than two characters** |
+| Description | — | rewritten | Leads with "Most messengers ask you to trust them. Hey lets you check." States the real limitations (no backups, the voice mask is voice-notes-only on iPhone, English only) in the listing rather than leaving them to be discovered |
+| "Notifications that never show who wrote or what they said" | — | "never the text, and not the sender either unless you switch that on" | **The old line was an overclaim.** `AppModel.swift` has `notifyMode` defaulting to `.hidden` with a `.sender` mode that shows the sender's first name, and a call notification carries the caller's name by necessity. One clause makes the sentence true. See `CONFLICTS.md` #7 |
 
-YOU DECIDE WHO REACHES YOU
-People connect by request or with your private invite code. For every contact you choose what they may send you and whether they may call. Block or report anyone in two taps.
+**Category**: primary **Social Networking**; secondary **Productivity** (optional). **Copyright**:
+`2026 [Company legal name]` — the real registered entity.
 
-PRIVATE BY DESIGN
-• Disappearing messages, from 5 minutes to 7 days
-• View-once photos
-• Scheduled messages
-• Notifications that never show who wrote or what they said
-• Lock chats with Face ID, a PIN or a place
-• Emergency wipe: if you stop using Hey for the days you choose, your chats are deleted everywhere
+### Screenshots — the size in the old draft was wrong
 
-CALLS
-Encrypted voice and video calls, straight from device to device, with the iPhone call screen.
+This section used to say "the 6.9" set (1320 × 2868) is required; App Store Connect scales it for smaller iPhones."
+Apple's current
+[screenshot specifications](https://developer.apple.com/help/app-store-connect/reference/app-information/screenshot-specifications)
+say the required iPhone set is **"At least one screenshot for iPhone with Dynamic Island (medium display)"** —
+1206 × 2622 or 1179 × 2556. 1320 × 2868 is in the *large* Dynamic Island class, which the page lists with no
+requirement of its own; providing it is only what removes the conditional requirement for the Face ID (large) set
+(1284 × 2778 / 1242 × 2688).
 
-GROUPS AND COMMUNITIES
-Groups, communities of groups, announcements, pinned messages and a playful Fun Room.
+**Upload 1320 × 2868 alone and App Store Connect will report a missing required size**, at the moment you thought you
+were finished. Produce both: **1320 × 2868 and 1206 × 2622**. Up to 10 per size; `.png`/`.jpg`/`.jpeg`; no alpha
+channel.
 
-VERIFIED PEOPLE
-Optional face check and ID verification earn a verified badge, so you know who you're talking to.
+No iPad set is needed — `project.yml` sets `TARGETED_DEVICE_FAMILY: "1"`, so Hey is iPhone-only.
 
-No ads. No tracking. Your data is never sold.
-
-Terms: https://hey.your-domain.com/legal/terms
-Privacy: https://hey.your-domain.com/legal/privacy
-```
-
-- **What's New** (first release): `Hey is now on iPhone.`
-- **Screenshots**: iPhone only (`TARGETED_DEVICE_FAMILY = 1`) → the 6.9" set (1320 × 2868) is required; App Store
-  Connect scales it for smaller iPhones. Use the review accounts with invented names; never show real people's data.
-- **Copyright**: `2026 [Company legal name]`.
+The eight screens, their order, what each has to communicate and the caption to composite onto it are in
+[`docs/store/SCREENSHOTS.md`](../docs/store/SCREENSHOTS.md). **There is no caption field in App Store Connect** —
+captions are part of the image. Use the review accounts with invented names; never show real people's data, a real
+phone number or a real identity document.
 
 ---
 
 ## 4. App Privacy ("nutrition label") answers
 
-Derived from what the Hey server actually stores — `hey-server/app/models.py` (`User`, `Attachment`, `Message`,
-`Envelope`, `Device`, `Call`, `Report`, `VerifyState`, `AdminAudit`) and the page that describes it,
-`hey-server/app/routers/legal.py` → `/legal/privacy` — not from guesswork. Hey has **no third-party SDKs, no
-analytics, no ads, no tracking**: answer **"No"** to "Do you or your third-party partners use data for tracking".
-Unless a row says otherwise, every type is **App Functionality** only, **Linked to the user: Yes**, **Used for
-tracking: No**.
+**Superseded by [`docs/store/DATA-SAFETY.md`](../docs/store/DATA-SAFETY.md) Part 2**, which carries this table
+forward unchanged except for one correction, and sets it beside the Play Data safety answers so the two stores stay in
+step. The derivation is the same: `server/app/models.py` (`User`, `Attachment`, `Message`, `Envelope`, `Device`,
+`Call`, `Report`, `VerifyState`, `AdminAudit`) and `server/app/routers/legal.py` → `/legal/privacy`, not guesswork.
 
-**New since this file was last touched: date of birth (7.1) and biometric data (6.0 face template).** Both are
-declared below. Do not submit the old answers.
+Unchanged and still the headline: **no third-party SDKs, no analytics, no ads, no tracking** → "Do you or your
+third-party partners use data for tracking" is **No**. Biometric data (the encrypted face template) is declared under
+**Sensitive Info**, and the date of birth, the ID check results and the accepted Terms version under **Other Data**.
 
-| Category → type | Collect? | Why (what the server row actually holds) |
-|---|---|---|
-| Contact Info → **Phone Number** | Yes | `User.phone`. Account sign-in; also sent to the SMS provider. Never shown to other users and not searchable. |
-| Contact Info → **Name** | Yes | `User.name` (profile, visible to other users) and `VerifyState.name_on_id` — the name read from the ID in the optional check, stored and compared with the profile name, never shown to others. |
-| Contact Info → Email, Physical Address, Other Contact Info | No | Never asked for. |
-| Health & Fitness, Financial Info | No | — |
-| Location → Precise / Coarse | **No** | The place lock is evaluated on the phone and the coordinates are written only to this phone's Keychain (`PlaceLockStore`); nothing is sent (`NSLocationWhenInUseUsageDescription` says so). The profile "location" is free text → *Other User Content*. |
-| **Sensitive Info** | **Yes** | **Biometric data.** The optional face check computes a **face template** from a few camera frames and stores it encrypted on the Hey server (`VerifyState.face_template`, sealed with `VERIFY_KEY`). Kept to re-check that it is still the same person (a new phone, a chat that asks for a face check) and to notice one face opening several verified accounts; deleted with the account, or on request. Collected **only after the in-app biometric consent** (`VerifyState.consent_version` + `consented_at`), which is separate from and additional to the Terms checkbox. Purpose: App Functionality (account verification, preventing impersonation and fraud). Linked: Yes. Tracking: No. |
-| Contacts | No | The address book is never read. |
-| User Content → **Photos or Videos** | Yes | The profile photo and group photos are stored readable (`Attachment.purpose = avatar | group`). The optional checks upload **face frames and ID photos**, which are checked and deleted as soon as the check answers — except ID photos sent to manual review, kept **encrypted for at most 7 days** (`VerifyState.review_blob` / `review_until`). Photos and videos sent in chats are end-to-end encrypted and the operator cannot open them. |
-| User Content → **Emails or Text Messages** | Yes | Message *contents* are end-to-end encrypted (`Message.text` is always NULL; only `Envelope` ciphertext is stored) and the operator cannot read them — but Apple's definition includes **sender and recipients**, which the server must know to deliver, and **reports** (`Report.messages`) carry the message text the reporter chose to disclose. Purposes: App Functionality **and Other Purposes (safety / moderation)**. |
-| User Content → **Other User Content** | Yes | `User.headline / bio / company / title / location / website`, group names and descriptions (not end-to-end encrypted), `Report.note`. |
-| User Content → Audio Data | No | Voice notes and calls are end-to-end encrypted; calls are never recorded. |
-| User Content → Customer Support | No | Support is by email, outside the app. (Yes the day an in-app support form appears.) |
-| User Content → Gameplay Content, Other | No | — |
-| Browsing History, Search History | No | Not recorded. "Reveal real destination" asks the user's own server to follow one link and keeps nothing. |
-| Identifiers → **User ID** | Yes | `User.id`, `User.username`, `User.alias_code` (the invite code). |
-| Identifiers → **Device ID** | Yes | `Device.id` and the Apple push tokens (`Device.push_token`, `Device.voip_token`), stored per device so notifications can be sent. |
-| Purchases, Financial Info | No | Free, no in-app purchases. |
-| Usage Data → **Other Usage Data** | Yes | `User.last_seen`, `User.last_sent_at` (the emergency-wipe clock), the call log (`Call`: who/when/answered/ended/how it ended), read and opened markers (`Message.read_at`, `opened_at`), `Device.last_seen`. |
-| Usage Data → Product Interaction, Advertising Data | No | Nothing recorded. |
-| Diagnostics (crash, performance, other) | No | No crash or performance reporting of any kind. (Revisit the day a crash SDK is added.) |
-| **Other Data** | **Yes** | Two things, both App Functionality, linked, no tracking: <br>• **Date of birth** — `User.dob`, entered on the profile and **required** since 7.1/7.3 E. Apple has no "date of birth" type, so it belongs here. Private: the server returns it only to the person themselves (`MeOut`), never on a profile, in search or to contacts. Used to refuse under-13 accounts and, if an ID is verified, to compare with the date of birth on the document (only the verdict, `VerifyState.dob_result`, is kept — never the date read from the ID). <br>• **ID check results** — `VerifyState`: document type, issuing country, expiry and expiry state, the name/face/DOB verdicts and their scores, MRZ/Aadhaar checksums, timestamps, at most the **last four characters** of the document number, and a **keyed fingerprint** of the document number (HMAC, so the same document is recognised on a second account but the number cannot be recovered). The full document number, the Aadhaar number and the date of birth read from the ID are **never stored**. <br>• The accepted Terms version and when (`User.terms_accepted_version` / `terms_accepted_at`, 8.0 A) also sits here — a consent record, not a profile attribute. |
-| Surroundings, Body, Other Diagnostic Data | No | The view-once room check runs entirely on the phone (Vision + a bundled Core ML model). No frame leaves the device and nothing is recorded. |
+### The correction: Audio Data is **Yes**, not No
 
-Apple's definition: data is "collected" when it leaves the device in a way the developer can access for longer than
-needed to serve the request; data processed only on device is not collected
-([App privacy details](https://developer.apple.com/support/app-privacy-on-the-app-store)). Declaring the delivery
-metadata, the reports and the verification data conservatively is safer than a label App Review finds incomplete.
+This section answered **No** to User Content → Audio Data, reasoning that "voice notes and calls are end-to-end
+encrypted; calls are never recorded". The claim about calls is right — they go device to device and are never
+recorded. The claim about **voice notes** does not follow: a voice note is a recording the user made, it leaves the
+device, and the server holds it (as ciphertext) for the life of the chat. That is precisely the test under which this
+very section, quite correctly, answers **Yes** to Emails or Text Messages and to Photos or Videos despite both being
+end-to-end encrypted. `android/PLAYSTORE.md` already answered Yes to the equivalent Play type. The iOS answer was the
+odd one out.
+
+Answer **Yes**, App Functionality, linked, no tracking, and say in the purpose text that calls are never recorded.
+
+**This needs one change outside the store forms:** a `NSPrivacyCollectedDataTypeAudioData` dict must be added to
+`Hey/Resources/PrivacyInfo.xcprivacy`, or the manifest inside the binary and the label in App Store Connect will
+disagree — which is exactly the mismatch this section calls the most common privacy rejection. **For whoever owns the
+iOS build.** `CONFLICTS.md` #3 has the detail.
 
 **Keep three things in step** — a mismatch between them is the most common privacy rejection:
-`Hey/Resources/PrivacyInfo.xcprivacy` (the manifest in the binary), the answers above, and what
-`hey-server/app/routers/legal.py` says on `/legal/privacy`. Generate the privacy report in Xcode (Organizer ▸
-Generate Privacy Report) before each upload and read it against this table.
+`Hey/Resources/PrivacyInfo.xcprivacy` (the manifest in the binary), the answers in `DATA-SAFETY.md` Part 2, and what
+`server/app/routers/legal.py` says on `/legal/privacy`. They are in step on every row **except Audio Data**, above.
+Generate the privacy report in Xcode (Organizer ▸ Generate Privacy Report) before each upload and read it against
+that table.
 
 ---
 
 ## 5. Age rating — **16+**
 
-The 2025 questionnaire rates **4+, 9+, 13+, 16+, 18+** (12+ and 17+ are gone) and the answers are mandatory. Honest
-answers for Hey:
+**The questionnaire is answered in
+[`docs/store/CONTENT-RATING.md`](../docs/store/CONTENT-RATING.md) Part 2**, alongside Play's IARC questionnaire, with
+the implications of unmoderated user-generated content set out first. The answers are unchanged from this section; the
+reasoning is kept here because it is the part worth re-reading before clicking.
 
-- Violence, sexual content, profanity, horror, drugs, gambling, contests, medical: **None**. The app ships no such
-  content of its own; what users send is covered by the capability questions below.
-- **Unrestricted Web Access: No** — links open in Safari, outside the app; there is no in-app browser.
-- **User-Generated Content: Yes** — profiles, photos, group names and descriptions are visible to other signed-in
-  users through search.
-- **Messaging and Chat: Yes** — direct and group messages, voice and video calls.
-- **Social Media: No** — no feed, no likes, no shares, no amplification.
-- **Advertising: No.** **Parental Controls: No.** **Age Assurance: No** — the ID check compares the date of birth on
-  the document with the profile; it is not used to establish age for rating purposes.
+The 2025 questionnaire rates **4+, 9+, 13+, 16+, 18+** (12+ and 17+ are gone) and the answers are mandatory. In short:
+no violence, sexual content, profanity, horror, drugs, gambling, contests or medical content of the app's own;
+**Unrestricted Web Access No**, **User-Generated Content Yes**, **Messaging and Chat Yes**, **Social Media No**,
+**Advertising No**, **Parental Controls No**, **Age Assurance No**.
 
 **Choose 16+, and do not let the questionnaire talk you into lower.** The server accepts anyone **13 or older** (the
-date of birth is required at sign-up and anything under 13 is refused, `app/routers/auth.py`), and the Terms and
+date of birth is required at sign-up and anything under 13 is refused, `server/app/routers/auth.py`) and the Terms and
 Privacy Policy say 13 — so the listing must not claim 18+. But Hey lets people find and message strangers (by
 request), conversations are end-to-end encrypted so the operator *cannot* moderate content, and there are
 disappearing and view-once messages. Those are exactly the capabilities a reviewer weighs, and they sit badly with a
 4+, 9+ or 13+ listing. 16+ is the defensible answer.
 
-If the owner would rather list **18+**, the minimum age must be raised in the server too: the `age < 13` check in
-`app/routers/auth.py`, the message "You must be at least 13 to use Hey", and both pages in `app/routers/legal.py`
-(which then needs a **new dated version** in `LEGAL_VERSIONS`, so every app asks for consent again). The listing, the
-Terms and the server must always agree, or it invites a 1.2 / 5.1 rejection.
+`CONTENT-RATING.md` adds the one consequence to decide consciously: a 16+ App Store rating with Play's target audience
+at 13 and over means a 14-year-old can install Hey on Android and not on an iPhone, while the Terms invite them on
+both. That is survivable, common, and still the recommendation — but it is the owner's call to make knowingly.
 
-Google Play's rating is a separate IARC questionnaire — answer it the same way (see `hey-app3/PLAYSTORE.md`).
+If the owner would rather list **18+**, or raise the minimum to 16, the minimum age must change in the server too: the
+`age < 13` check in `server/app/routers/auth.py`, its message "You must be at least 13 to use Hey", and both pages in
+`server/app/routers/legal.py` — which then need a **new dated version** in `LEGAL_VERSIONS` (so every app asks for
+consent again) and a matching entry in `PUBLISHED` in `server/tests/test_store_80.py`. The listing, the Terms and the
+server must always agree, or it invites a 1.2 / 5.1 rejection.
+
+Google Play's rating is a separate IARC questionnaire — see `android/PLAYSTORE.md` and `CONTENT-RATING.md` Part 1.
 
 Revisit all of this the day a feed, public channels or an in-app browser appear.
 
 ---
-
 ## 6. Export compliance (encryption)
 
 Hey uses encryption beyond HTTPS: end-to-end message and file encryption with libsodium (X25519, Ed25519,
@@ -234,76 +225,68 @@ be submitted.
   *requires* a web page; Apple does not, but giving the same URL answers the reviewer's question before they ask it.
 - **Marketing URL** (optional): your website.
 
-Each page prints the version string it declares (8.0 A, `LEGAL_VERSIONS` in `app/routers/legal.py`); that is the same
-string the app records when the checkbox is ticked. If the wording of a page is changed, it needs a **new dated
-version** there, or `tests/test_store_80.py` on the server fails on purpose.
+Each page prints the version string it declares, and that is the same string the app records when the checkbox is
+ticked. **Correction: that string is a date, not a release letter.** `LEGAL_VERSIONS` in
+`LEGAL_VERSIONS` in `server/app/routers/legal.py` holds a pair of **dates** — it read `2026-12-16` while this was
+written and had moved to `2026-12-18` an hour later, because the legal pages are being edited. **Read the current one
+off the server** (`GET /api/legal/version` returns exactly those two strings, and `server/tests/test_store_80.py` pins
+the app's recorded `terms_accepted_version` to it) rather than copying a date out of a document. The durable point is
+only that it is a date: do not write "8.0 A" in a store form or a support reply.
+
+If the wording of a page is changed it needs a **new dated version** there and a matching entry in `PUBLISHED` in
+`tests/test_store_80.py`, or that test fails on purpose — `page_digest()` hashes the page body so a version can never
+drift away from the wording it was published with. A new version also makes `GET /api/me` report
+`terms_current: false` for every existing account, which puts the "We've updated our Terms" screen in front of
+everyone. Before launch that inconveniences nobody, which is why
+[`docs/store/CONFLICTS.md`](../docs/store/CONFLICTS.md) #1 argues for fixing the policy's location sentence now rather
+than later.
 
 ---
 
 ## 8. Review notes (App Store Connect → App Review Information)
 
-Sign-in required: **Yes**. Demo account: put Account 1 in the user name / password fields (number / code), and the
-rest in Notes. The server must have `REVIEW_PHONE`, `REVIEW_CODE`, `REVIEW_PHONE_2`, `REVIEW_CODE_2` set
-(DEPLOY.md) — these numbers always accept their fixed code and never get an SMS, even with `DEMO_OTP=false`.
+**The notes to paste are in [`docs/store/REVIEW-NOTES.md`](../docs/store/REVIEW-NOTES.md) §2**, written out in full
+and extended in two ways the draft here did not cover.
 
-```
-Hey is an end-to-end encrypted messenger. Sign in with a phone number and a 6-digit code.
+Sign-in required: **Yes**. Put Account 1 in the user name / password fields (number / code) and the rest in Notes. The
+server must have `REVIEW_PHONE`, `REVIEW_CODE`, `REVIEW_PHONE_2`, `REVIEW_CODE_2` set (`docs/DEPLOY.md`) — these
+numbers always accept their fixed code and never get an SMS, even with `DEMO_OTP=false`
+(`settings.review_accounts()` in `server/app/config.py`).
 
-DEMO ACCOUNTS (no SMS is sent to these numbers; the code is fixed)
-  Account 1: phone +1 000 000 0001   code 246810   ("Review One")
-  Account 2: phone +1 000 000 0002   code 246810   ("Review Two")
+**The numbers printed in the old draft here (`+1 000 000 0001` / `246810`) are placeholders, and
+`android/PLAYSTORE.md` drafted a different pair again (`+91 90000 0000X`).** Use **one** pair across both stores.
+`REVIEW-NOTES.md` §0 settles it on `+1 000 000 0001` / `+1 000 000 0002`: `normalise_phone()` in
+`server/app/security.py` accepts any 8–15 digits, so they validate, and unlike the `+91` pair they cannot belong to a
+real person — which is what `server/app/config.py`'s own comment asks for. Two different "demo account" numbers in two
+open documents is how a reviewer ends up with credentials that were never created on the server.
 
-HOW TO SIGN IN
-1. The app opens on "Log in or Create account" — tap "Log in" (both accounts already exist).
-2. Choose country +1 and type 0000000001.
-3. TICK the checkbox "I agree to the Terms and Privacy Policy" — Continue stays disabled until it is ticked.
-   Both words are links to our Terms and Privacy Policy, which are also the URLs in this listing.
-4. Tap Continue, then enter 246810.
-The two accounts are already connected to each other, so you can message and call straight away.
+### What `REVIEW-NOTES.md` adds
 
-IDENTITY VERIFICATION IS OPTIONAL — PLEASE DO NOT GET STUCK ON IT
-Hey offers a face check and an ID-document check. They are OPTIONAL and only add a verified badge; they are never
-required to use the app (App Store 5.1.1(ii)).
-  • Both accounts above are ALREADY past them, so a reviewer signing in with them goes straight to the chats.
-  • If you create a fresh account to see the flow: after the profile step the face check appears with a
-    "Verify later" button, and so does the ID check. Tapping "Verify later" on either one goes straight into the
-    app with no badge. Settings > Verification offers the checks again at any time.
-  • Before the first face photo the app asks for separate biometric consent (what is collected, that the photos are
-    deleted after the check, that an encrypted face template is kept, and that it is deleted with the account).
-    Agreeing to the Terms does NOT imply that consent.
-  • Both checks run on our own server with self-hosted models. No third party receives the photos.
+1. **A much longer explanation of why Hey asks for a government ID**, written for a reviewer who has ten seconds and
+   a 5.1.1(ii) rejection button. It leads with "the entire function of it is a badge", then the three things that turn
+   the rejection around: nothing is gated behind it, it is not a third-party KYC vendor integration (the models run on
+   the Hey server — `docs/VERIFICATION.md` §2), and the retention is specific and short (`REVIEW_DAYS = 7` in
+   `server/app/verify/store.py`, with a sweeper that enforces it). There is no character limit on review notes, and
+   the alternative to those 300 words is a week in Resolution Center.
+2. **Exactly how to reach the verification flow** without photographing a real document — Settings → Verification on
+   either demo account, or a fresh account where both onboarding steps offer "Verify later".
 
-TO TEST MESSAGES AND CALLS
-• With two devices: sign in with Account 1 on one and Account 2 on the other. Send messages, photos and voice notes;
-  start a voice or video call — the other iPhone rings through the system call screen, also when Hey is closed.
-• With one device: sign in with Account 1. Account 2 is signed in on our test iPhone, which we keep online during
-  [hours, time zone]; it replies to messages and you can call it.
-• Notifications say only "Hey — New message" by design: Hey never shows who wrote or what they said.
+It also carries forward, unchanged, everything the draft here had: the sign-in steps including the Terms checkbox that
+keeps Continue disabled, how to test messages and calls with one device or two, where Report / Block / Delete account
+are, and the privacy paragraph.
 
-WHERE TO FIND
-• Report a person or messages: open a chat or a profile > ... > Report (long-press a message to include it).
-• Block: same menu > Block. "Report and block" does both.
-• Delete account: Settings > Delete account (in the app, immediate and permanent). There is also a public web page
-  explaining it: https://hey.your-domain.com/legal/delete-account
-• Terms and Privacy Policy: in the sign-in checkbox, and in Settings > Privacy policy / Terms / Support.
-• Our Terms carry zero tolerance for objectionable content and abusive users. Reports are reviewed within 24 hours
-  and offending accounts are suspended; a suspended account is signed out and told so.
-
-PRIVACY
-Messages, photos, files and voice notes are end-to-end encrypted; our server stores only sealed envelopes it cannot
-read. Location (for "lock a chat to a place") never leaves the phone. The view-once room check runs on the phone
-with Apple Vision and a bundled Core ML model — nothing is uploaded and nothing is recorded.
-Privacy policy: https://hey.your-domain.com/legal/privacy
-
-Contact during review: [name], [phone], [email]
-```
+### Still true, and still the thing most often skipped
 
 Before every submission: sign in with both review accounts, check that their profiles look clean (name, username,
-photo), that they are connected, and that the second device is signed in if the notes promise it. Keep the review
-accounts free of real people's data.
+photo), that they are connected to each other, and that the second device is signed in if the notes promise it. Keep
+the review accounts free of real people's data.
+
+One caution the draft did not carry: the notes commit to reviewing reports **within 24 hours**. That is what guideline
+1.2 effectively expects, and nothing in the server enforces it — `python -m app.tools.reports` has to be run by a
+person. Keep the sentence, then actually check reports daily (§9, step 8). If the owner knows they cannot, change the
+number before submitting rather than after the first complaint.
 
 ---
-
 ## 9. Submission sequence
 
 1. **Server live** on its permanent HTTPS address with production settings (`DEMO_OTP=false`, SMS, APNs key, review
@@ -393,6 +376,13 @@ every iPhone size + 1024 marketing (`AppIcon.appiconset`), launch screen = `Laun
 Nothing in this file is finished until these are done. None of them is code — they are decisions, accounts and
 secrets that only the owner has.
 
+> **For the order to do these in alongside the Android side, the server, the legal pages and the listing itself, see
+> [`docs/store/PRE-SUBMIT.md`](../docs/store/PRE-SUBMIT.md).** It sequences both stores into four phases and marks
+> what must be true before Submit. Two notes from it that belong here: item 5 below (**Apple Developer Program
+> membership, with a D-U-N-S number for an organisation**) has the longest lead time of anything in the entire launch
+> and should be started first, and item 9 (**a lawyer reading the privacy policy and the biometric consent text**)
+> blocks the country list rather than the upload, so it can run in parallel with everything else.
+
 **Must be done, or the build is rejected / unusable**
 
 1. **Set `HEY_SERVER_URL`.** `project.yml` ships it empty. A TestFlight or App Store build with no built-in address
@@ -421,8 +411,10 @@ secrets that only the owner has.
 9. **Check the legal pages against a lawyer** for the countries you launch in. The server's pages are a careful
    description of what the product actually does, written by engineers — biometric data and an ID check attract
    specific consent rules (GDPR Art. 9, India's DPDP Act, BIPA-style state laws in the US).
-10. **Screenshots** — the 6.9" set (1320 × 2868), taken with the review accounts and invented names. Never real
-    people's data.
+10. **Screenshots** — **two** sets, **1320 × 2868 and 1206 × 2622** (§3: the required set is the Dynamic Island
+    *medium* one, not the 6.9" set, and this item used to say otherwise). Taken with the review accounts and invented
+    names, with the captions composited in — App Store Connect has no caption field. Never real people's data, a real
+    phone number or a real identity document. Plan in `docs/store/SCREENSHOTS.md`.
 11. **Copyright line and the seller name** in the listing: `2026 [Company legal name]` must be the real entity.
 12. **Decide about the `remote-notification` background mode.** Nothing in Hey depends on silent pushes; it is in
     `UIBackgroundModes` only for notification handling. If App Review asks why, the honest answer is to remove it.

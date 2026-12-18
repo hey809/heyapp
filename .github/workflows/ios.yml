@@ -5,7 +5,7 @@
 #   1. "Compile + tests"  — runs on every push. NO Apple account needed. This is the one that matters:
 #                           it is the first time Hey is compiled by a real Xcode with the real iOS SDK.
 #   2. "Unsigned .ipa"    — runs on every push. NO Apple account needed. Produces an .ipa you can download,
-#                           but it is UNSIGNED: it will not install on an iPhone as-is (see README-CI.md).
+#                           but it is UNSIGNED: it will not install on an iPhone as-is (see ios/README-CI.md).
 #   3. "TestFlight"       — manual only (Actions ▸ iOS ▸ Run workflow ▸ tick "testflight").
 #                           NEEDS the Apple Developer account and four repository secrets.
 #
@@ -20,7 +20,7 @@ on:
     branches: [main]
     paths: ['ios/**', 'codemagic.yaml', '.github/workflows/ios.yml']
   pull_request:
-    paths: ['ios/**', '.github/workflows/ios.yml']
+    paths: ['ios/**', 'codemagic.yaml', '.github/workflows/ios.yml']
   workflow_dispatch:
     inputs:
       testflight:
@@ -67,11 +67,15 @@ jobs:
           xcodegen
           test -d Hey.xcodeproj || { echo "::error::xcodegen did not produce Hey.xcodeproj"; exit 1; }
 
+      # Both `path` and `hashFiles` resolve from the repository root, NOT from this job's
+      # working-directory. `hashFiles('project.yml')` therefore matched nothing and returned an empty
+      # string, which silently collapsed the key to a constant `spm-macOS-` — the cache would have been
+      # restored forever and never refreshed after a dependency change in project.yml.
       - name: Cache Swift packages
         uses: actions/cache@v4
         with:
           path: ios/${{ env.SPM_DIR }}
-          key: spm-${{ runner.os }}-${{ hashFiles('project.yml') }}
+          key: spm-${{ runner.os }}-${{ hashFiles('ios/project.yml') }}
           restore-keys: spm-${{ runner.os }}-
 
       - name: Resolve Swift packages
@@ -142,7 +146,7 @@ jobs:
           retention-days: 14
 
   # ---------------------------------------------------------------------------------------------------
-  # 2. Unsigned .ipa. No Apple account. Cannot be installed on a phone without re-signing — see README-CI.md.
+  # 2. Unsigned .ipa. No Apple account. Cannot be installed on a phone without re-signing — see ios/README-CI.md.
   # ---------------------------------------------------------------------------------------------------
   unsigned-ipa:
     name: Unsigned .ipa
@@ -167,7 +171,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ios/${{ env.SPM_DIR }}
-          key: spm-${{ runner.os }}-${{ hashFiles('project.yml') }}
+          key: spm-${{ runner.os }}-${{ hashFiles('ios/project.yml') }}
           restore-keys: spm-${{ runner.os }}-
 
       - name: Archive for a device, without signing
@@ -194,13 +198,29 @@ jobs:
           (cd build && zip -qry Hey-unsigned-${{ github.run_number }}.ipa Payload)
           ls -lh build/*.ipa
           echo "### Unsigned .ipa built" >> "$GITHUB_STEP_SUMMARY"
-          echo "This file is NOT signed. It will not install on an iPhone as-is — see README-CI.md." >> "$GITHUB_STEP_SUMMARY"
+          echo "This file is NOT signed. It will not install on an iPhone as-is — see ios/README-CI.md." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Why the archive failed
+        if: failure()
+        run: |
+          {
+            echo "## The Release archive did not build"
+            echo ""
+            echo "The Debug build for the Simulator passed, or this job would not have started, so this is"
+            echo "something specific to a Release build for a real device: an architecture-specific problem,"
+            echo "or code that only compiles under Debug."
+            echo ""
+            echo '```'
+            grep -hE "error:" archive.log 2>/dev/null | sort -u | head -50 || echo "(no error: lines — read the full log artifact)"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload the .ipa
         uses: actions/upload-artifact@v4
         with:
           name: Hey-unsigned-ipa
           path: ios/build/*.ipa
+          if-no-files-found: error
           retention-days: 14
 
       - name: Keep the log
@@ -223,7 +243,7 @@ jobs:
   #    and, to upload to TestFlight, an App Store Connect API key as three more:
   #      ASC_KEY_ID, ASC_ISSUER_ID, ASC_KEY_P8_BASE64
   #
-  #    README-CI.md has the step-by-step for producing each one.
+  #    ios/README-CI.md has the step-by-step for producing each one.
   #    Codemagic (codemagic.yaml, already in this repo) does this signing for you and is much less fiddly.
   # ---------------------------------------------------------------------------------------------------
   testflight:
@@ -252,7 +272,7 @@ jobs:
           [ -n "$PROFILE" ] || MISSING="$MISSING APPLE_PROFILE_BASE64"
           [ -n "$TEAM" ]    || MISSING="$MISSING APPLE_TEAM_ID"
           if [ -n "$MISSING" ]; then
-            echo "::error::Missing repository secrets:$MISSING — see README-CI.md"
+            echo "::error::Missing repository secrets:$MISSING — see ios/README-CI.md"
             exit 1
           fi
           # A TestFlight or App Store build with no built-in server address opens on the "Server address"
@@ -274,6 +294,11 @@ jobs:
           set -e
           # 8.0 is build 19. App Store Connect refuses a build number that does not increase, so the offset
           # must stay at or above the last build you uploaded. Raise it with every release.
+          #
+          # WARNING — do not upload from both this workflow and Codemagic to the same App Store Connect
+          # record. GITHUB_RUN_NUMBER here and BUILD_NUMBER in codemagic.yaml are independent counters that
+          # both start at 1 and both add the same offset of 19, so each would compute build 20 first and the
+          # second upload would be rejected as a duplicate. Pick one path. See docs/RELEASE.md.
           sed -i '' "s|CURRENT_PROJECT_VERSION: \"[0-9]*\"|CURRENT_PROJECT_VERSION: \"$((GITHUB_RUN_NUMBER + 19))\"|" project.yml
           sed -i '' "s|HEY_SERVER_URL: \"\"|HEY_SERVER_URL: \"$SERVER\"|" project.yml
           sed -i '' "s|DEVELOPMENT_TEAM: \"\"|DEVELOPMENT_TEAM: \"${{ secrets.APPLE_TEAM_ID }}\"|g" project.yml
@@ -325,7 +350,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ios/${{ env.SPM_DIR }}
-          key: spm-${{ runner.os }}-${{ hashFiles('project.yml') }}
+          key: spm-${{ runner.os }}-${{ hashFiles('ios/project.yml') }}
           restore-keys: spm-${{ runner.os }}-
 
       - name: Archive
@@ -368,18 +393,42 @@ jobs:
           ls -lh build/ipa/*.ipa
 
       - name: Upload to TestFlight
-        if: ${{ secrets.ASC_KEY_ID != '' }}
+        # The `secrets` context is NOT available in a step's `if:` — GitHub's context-availability table
+        # lists github, needs, strategy, matrix, job, runner, env, vars, steps and inputs for
+        # jobs.<id>.steps.if, and secrets is not among them. The previous `if: ${{ secrets.ASC_KEY_ID != '' }}`
+        # was an "Unrecognized named-value: 'secrets'" error waiting to happen, which would have been
+        # reported against the whole workflow file rather than this one step. Secrets reach an `if:` only by
+        # being copied into `env:` first, which is what this does.
         env:
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
           ASC_KEY_P8_BASE64: ${{ secrets.ASC_KEY_P8_BASE64 }}
         run: |
-          set -e
+          set -euo pipefail
+          if [ -z "${ASC_KEY_ID:-}" ]; then
+            {
+              echo "### Signed .ipa built, but NOT uploaded to TestFlight"
+              echo ""
+              echo "The three App Store Connect API key secrets are not set, so the upload was skipped."
+              echo "The signed .ipa is in this run's **Artifacts** and can be uploaded by hand with"
+              echo "Transporter. To upload automatically next time, add \`ASC_KEY_ID\`, \`ASC_ISSUER_ID\`"
+              echo "and \`ASC_KEY_P8_BASE64\` — \`ios/README-CI.md\` has the steps."
+            } >> "$GITHUB_STEP_SUMMARY"
+            echo "No ASC key secrets — skipping the TestFlight upload."
+            exit 0
+          fi
           mkdir -p "$HOME/private_keys"
           echo "$ASC_KEY_P8_BASE64" | base64 --decode > "$HOME/private_keys/AuthKey_${ASC_KEY_ID}.p8"
-          xcrun altool --upload-app -f build/ipa/*.ipa -t ios \
+          IPA=$(find build/ipa -name '*.ipa' | head -1)
+          [ -n "$IPA" ] || { echo "::error::no .ipa to upload"; exit 1; }
+          xcrun altool --upload-app -f "$IPA" -t ios \
             --apiKey "$ASC_KEY_ID" --apiIssuer "$ASC_ISSUER_ID"
           rm -f "$HOME/private_keys/AuthKey_${ASC_KEY_ID}.p8"
+          {
+            echo "### Uploaded to TestFlight"
+            echo "It takes Apple 5-30 minutes to finish processing before the build appears in TestFlight."
+            echo "If it never appears, check the email on the Apple ID — a rejected build is reported there."
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload the signed .ipa
         if: always()
@@ -389,6 +438,28 @@ jobs:
           path: ios/build/ipa/*.ipa
           if-no-files-found: ignore
           retention-days: 14
+
+      - name: Why the signed build failed
+        if: failure()
+        run: |
+          {
+            echo "## The signed build did not finish"
+            echo ""
+            echo "Signing failures almost always come from the certificate or the profile, not the code —"
+            echo "the same code already archived unsigned in the job before this one. Check, in order:"
+            echo "1. The provisioning profile is an **App Store** profile for \`co.peacehaven.hey\`, not Development."
+            echo "2. The profile has not expired (they last a year)."
+            echo "3. \`APPLE_CERT_P12_BASE64\` is an **Apple Distribution** certificate, and its .p12 holds the"
+            echo "   private key as well as the certificate."
+            echo "4. \`APPLE_TEAM_ID\` matches the team the profile was issued to."
+            echo ""
+            echo "\`ios/README-CI.md\` has how to produce each one. Codemagic (\`codemagic.yaml\`) does this"
+            echo "signing for you and is much less fiddly if this keeps failing."
+            echo ""
+            echo '```'
+            grep -hE "error:|Code Signing Error|No profile|does not match" archive.log export.log 2>/dev/null | sort -u | head -50 || echo "(nothing matched — read the full log artifacts)"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Keep the logs
         if: always()

@@ -1,0 +1,764 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hey — an encrypted messenger you can check</title>
+<meta name="description" content="An end-to-end encrypted messenger that ties accounts to a real identity document, and shows you the exact record the server keeps. Published protocol, public source, documented limits.">
+<meta name="color-scheme" content="light dark">
+<script>document.documentElement.className = 'js';</script>
+<style>
+  /* ----------------------------------------------------------------------
+     Hey — landing page. One file. No build step. No network requests.
+     Palette taken from the product's own pages (server/app/routers/legal.py):
+     ink #111A2E, cobalt #2350D8, brass, slate. Type is a system stack so the
+     page works offline; monospace appears only where the content really is a
+     machine record, never as decoration.
+     ---------------------------------------------------------------------- */
+
+  :root {
+    --paper:   #FCFCFA;
+    --raised:  #FFFFFF;
+    --ink:     #111A2E;
+    --slate:   #525C72;
+    --line:    #E2E5EC;
+    --line-2:  #CDD2DE;
+    --link:    #2350D8;
+    --brass:   #8A6520;
+    --brass-bg:#F8F1E1;
+    --sunk:    #F4F5F8;
+
+    --sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+
+    --measure: 34rem;
+    --gutter: clamp(1.25rem, 5vw, 3rem);
+  }
+
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --paper:   #0D1424;
+      --raised:  #141D33;
+      --ink:     #EDF1F8;
+      --slate:   #A9B3C7;
+      --line:    #26304B;
+      --line-2:  #38445F;
+      --link:    #9DB4FF;
+      --brass:   #DFBB74;
+      --brass-bg:#241D0F;
+      --sunk:    #0A101C;
+    }
+  }
+
+  *, *::before, *::after { box-sizing: border-box; }
+
+  html { -webkit-text-size-adjust: 100%; scroll-behavior: smooth; }
+  @media (prefers-reduced-motion: reduce) {
+    html { scroll-behavior: auto; }
+    *, *::before, *::after {
+      animation-duration: .001ms !important;
+      transition-duration: .001ms !important;
+    }
+  }
+
+  body {
+    margin: 0;
+    background: var(--paper);
+    color: var(--ink);
+    font: 400 1.0625rem/1.65 var(--sans);
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* --- shared ---------------------------------------------------------- */
+
+  .wrap { max-width: 64rem; margin: 0 auto; padding-inline: var(--gutter); }
+
+  h1, h2, h3 { font-weight: 700; letter-spacing: -0.025em; margin: 0; text-wrap: balance; }
+  h1 { font-size: clamp(2rem, 6.2vw, 3.5rem); line-height: 1.04; letter-spacing: -0.04em; }
+  h2 { font-size: clamp(1.4rem, 3.4vw, 2rem); line-height: 1.15; }
+  h3 { font-size: 1.0625rem; line-height: 1.35; letter-spacing: -0.015em; }
+
+  p { margin: 0 0 1rem; max-width: var(--measure); }
+  .lede { font-size: clamp(1.0625rem, 2.1vw, 1.3rem); color: var(--slate); line-height: 1.55; max-width: 36rem; }
+  h1 + .lede { margin-top: 1.5rem; }
+
+  a { color: var(--link); text-underline-offset: 0.18em; text-decoration-thickness: 1px; }
+  a:hover { text-decoration-thickness: 2px; }
+
+  :focus-visible {
+    outline: 3px solid var(--link);
+    outline-offset: 3px;
+    border-radius: 2px;
+  }
+
+  code, kbd, samp, pre { font-family: var(--mono); }
+
+  .path {
+    font-family: var(--mono);
+    font-size: 0.8125em;
+    color: var(--slate);
+    word-break: break-all;
+  }
+
+  .skip {
+    position: absolute; left: -9999px; top: 0;
+    background: var(--ink); color: var(--paper);
+    padding: .75rem 1.25rem; z-index: 10; font-weight: 600;
+  }
+  .skip:focus { left: 0; }
+
+  /* --- header ---------------------------------------------------------- */
+
+  .masthead { border-bottom: 1px solid var(--line); }
+  .masthead .wrap {
+    display: flex; align-items: baseline; gap: 1.5rem 2rem;
+    flex-wrap: wrap; padding-block: 1.125rem;
+  }
+  .mark {
+    font-size: 1.375rem; font-weight: 700; letter-spacing: -0.045em;
+    color: inherit; text-decoration: none;
+  }
+  .masthead nav { display: flex; gap: 1.25rem; flex-wrap: wrap; font-size: .9375rem; }
+  .masthead nav a { color: var(--slate); text-decoration: none; }
+  .masthead nav a:hover { color: var(--ink); text-decoration: underline; }
+  .masthead .right { margin-left: auto; }
+
+  @media (max-width: 40rem) {
+    .masthead .wrap { gap: .875rem 1rem; }
+    .masthead nav {
+      flex-wrap: nowrap; overflow-x: auto; gap: 1.125rem;
+      width: 100%; padding-bottom: .25rem;
+      scrollbar-width: none;
+    }
+    .masthead nav::-webkit-scrollbar { display: none; }
+    .masthead nav a { white-space: nowrap; }
+    .masthead .right { display: none; }
+  }
+
+  /* --- hero ------------------------------------------------------------- */
+
+  .hero { padding-block: clamp(2.75rem, 7vw, 5rem) clamp(2rem, 5vw, 3.5rem); }
+  .hero p { margin-bottom: 1.5rem; }
+  .actions { display: flex; flex-wrap: wrap; gap: .75rem; margin: 1.75rem 0 0; }
+
+  .btn {
+    display: inline-block;
+    font: 600 .9375rem/1 var(--sans);
+    padding: .8125rem 1.25rem;
+    border-radius: 3px;
+    border: 1px solid var(--ink);
+    text-decoration: none;
+  }
+  .btn-solid { background: var(--ink); color: var(--paper); }
+  .btn-solid:hover { background: transparent; color: var(--ink); }
+  .btn-quiet { background: transparent; color: var(--ink); border-color: var(--line-2); }
+  .btn-quiet:hover { border-color: var(--ink); }
+  .btn-note { align-self: center; font-size: .875rem; color: var(--slate); max-width: 20rem; }
+
+  /* --- the record ------------------------------------------------------- */
+
+  .record { margin-block: clamp(2rem, 5vw, 3rem); }
+  .record-head { display: flex; flex-wrap: wrap; gap: .5rem 1.5rem; align-items: baseline; margin-bottom: .875rem; }
+  .record-head p { margin: 0; font-size: .9375rem; color: var(--slate); max-width: 44rem; }
+
+  .record-tabs { display: flex; gap: 0; margin-bottom: -1px; }
+  .record-tabs button {
+    font: 600 .875rem/1 var(--sans);
+    padding: .6875rem 1rem;
+    background: var(--sunk);
+    color: var(--slate);
+    border: 1px solid var(--line);
+    border-bottom-color: var(--line);
+    cursor: pointer;
+    margin-right: -1px;
+  }
+  .record-tabs button[aria-selected="true"] {
+    background: var(--raised); color: var(--ink);
+    border-bottom-color: var(--raised);
+    position: relative; z-index: 1;
+  }
+
+  .panes { display: grid; gap: 0; border: 1px solid var(--line); background: var(--raised); }
+  @media (min-width: 60rem) {
+    .panes { grid-template-columns: minmax(0, 20rem) minmax(0, 1fr); }
+  }
+
+  .pane { padding: 1.25rem 1.25rem 1.375rem; min-width: 0; }
+  .pane + .pane { border-top: 1px solid var(--line); }
+  @media (min-width: 60rem) {
+    .pane + .pane { border-top: 0; border-left: 1px solid var(--line); }
+  }
+  .pane h3 { margin-bottom: .75rem; }
+  .pane h3 span { display: block; font-weight: 400; font-size: .8125rem; color: var(--slate); letter-spacing: 0; margin-top: .25rem; }
+
+  /* narrow screens, with JS: tabbed. without JS, or wide: both shown. */
+  .js .pane { display: none; }
+  .js .pane[data-active="true"] { display: block; }
+  @media (min-width: 60rem) {
+    .record-tabs { display: none; }
+    .js .pane { display: block; }
+  }
+
+  .bubble {
+    background: var(--sunk);
+    border: 1px solid var(--line);
+    border-radius: 14px 14px 14px 4px;
+    padding: .75rem .9375rem;
+    font-size: .9375rem;
+    max-width: 15.5rem;
+  }
+  .bubble + .bubble { margin-top: .5rem; border-radius: 14px 14px 4px 14px; margin-left: auto; background: transparent; }
+  .bubble time { display: block; font-size: .75rem; color: var(--slate); margin-top: .25rem; }
+
+  pre.json {
+    margin: 0;
+    overflow-x: auto;
+    font-size: .8125rem;
+    line-height: 1.6;
+    color: var(--slate);
+    tab-size: 2;
+  }
+  pre.json b { font-weight: 700; color: var(--ink); background: var(--brass-bg); padding: 0 .2em; }
+  pre.json i { font-style: normal; color: var(--ink); }
+
+  .record-foot { font-size: .875rem; color: var(--slate); margin: .875rem 0 0; max-width: 46rem; }
+
+  /* --- sections --------------------------------------------------------- */
+
+  section { padding-block: clamp(2.5rem, 6vw, 4.25rem); border-top: 1px solid var(--line); }
+  section > .wrap > h2 { margin-bottom: .75rem; }
+  section > .wrap > h2 + p { margin-bottom: 1.75rem; }
+
+  /* --- the ledger ------------------------------------------------------- */
+
+  .ledger { display: grid; gap: 0; border-top: 2px solid var(--ink); }
+  @media (min-width: 48rem) { .ledger { grid-template-columns: 1fr 1fr; } }
+
+  .ledger > div { padding: 1.25rem 0 1.5rem; }
+  .ledger > div:last-child { border-top: 1px solid var(--line); }
+  @media (min-width: 48rem) {
+    .ledger > div:last-child { border-top: 0; border-left: 1px solid var(--line-2); padding-left: 2rem; }
+    .ledger > div:first-child { padding-right: 2rem; }
+  }
+  .ledger h3 { font-size: 1.25rem; margin-bottom: .25rem; }
+  .ledger h3 + p { font-size: .875rem; color: var(--slate); margin-bottom: 1rem; max-width: none; }
+
+  .ledger ul { list-style: none; margin: 0; padding: 0; font-size: .9375rem; }
+  .ledger li { padding: .5rem 0; border-bottom: 1px solid var(--line); }
+  .ledger li:last-child { border-bottom: 0; }
+  .ledger li b { font-weight: 600; }
+
+  .aside {
+    border-left: 3px solid var(--brass);
+    background: var(--brass-bg);
+    padding: 1rem 1.125rem;
+    margin: 2rem 0 0;
+    font-size: .9375rem;
+    max-width: 46rem;
+  }
+  .aside p { max-width: none; }
+  .aside p:last-child { margin-bottom: 0; }
+  .aside strong { font-weight: 700; }
+
+  /* --- plain prose blocks ------------------------------------------------ */
+
+  .cols { display: grid; gap: 1.75rem 2.5rem; }
+  @media (min-width: 48rem) { .cols { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  .cols h3 { margin-bottom: .375rem; }
+  .cols p { font-size: .9375rem; margin-bottom: 0; max-width: none; }
+
+  /* --- the "not" list ---------------------------------------------------- */
+
+  .nots { list-style: none; margin: 0; padding: 0; max-width: 46rem; }
+  .nots li { padding: .9375rem 0; border-bottom: 1px solid var(--line); }
+  .nots li:first-child { border-top: 1px solid var(--line); }
+  .nots b { display: block; font-weight: 700; }
+  .nots span { display: block; color: var(--slate); font-size: .9375rem; margin-top: .125rem; }
+
+  /* --- check it yourself ------------------------------------------------- */
+
+  .checks { list-style: none; margin: 0; padding: 0; display: grid; gap: 1.5rem; }
+  @media (min-width: 48rem) { .checks { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1.75rem 2.5rem; } }
+  .checks li { border-top: 1px solid var(--line-2); padding-top: .875rem; }
+  .checks h3 { margin-bottom: .375rem; }
+  .checks p { font-size: .9375rem; max-width: none; margin-bottom: .5rem; }
+
+  /* --- faq --------------------------------------------------------------- */
+
+  .qa { max-width: 46rem; }
+  .qa details { border-bottom: 1px solid var(--line); }
+  .qa details:first-of-type { border-top: 1px solid var(--line); }
+  .qa summary {
+    cursor: pointer; list-style: none;
+    padding: .9375rem 2rem .9375rem 0;
+    font-weight: 600; position: relative;
+  }
+  .qa summary::-webkit-details-marker { display: none; }
+  .qa summary::after {
+    content: "+"; position: absolute; right: .25rem; top: .8125rem;
+    font-weight: 400; font-size: 1.25rem; color: var(--slate); line-height: 1;
+  }
+  .qa details[open] summary::after { content: "\2212"; }
+  .qa details > p { font-size: .9375rem; margin: 0 0 1rem; }
+  .qa details > p:first-of-type { margin-top: -.25rem; }
+
+  /* --- footer ------------------------------------------------------------ */
+
+  footer { border-top: 1px solid var(--line); background: var(--sunk); }
+  footer .wrap { padding-block: 2.5rem 3rem; }
+  footer h2 { font-size: 1.125rem; margin-bottom: .5rem; }
+  footer p, footer li { font-size: .875rem; color: var(--slate); }
+  footer ul { margin: 0 0 1.25rem; padding-left: 1.125rem; max-width: 40rem; }
+  footer li { margin: .25rem 0; }
+  .foot-grid { display: grid; gap: 2rem; }
+  @media (min-width: 48rem) { .foot-grid { grid-template-columns: 1fr 1fr; gap: 3rem; } }
+
+  .ph {
+    background: var(--brass-bg); color: var(--brass);
+    font-weight: 600; padding: 0 .25em; border-radius: 2px;
+    white-space: nowrap;
+  }
+  .editor-note {
+    border: 1px dashed var(--brass); color: var(--brass);
+    padding: 1rem 1.125rem; margin-top: 2rem; font-size: .8125rem;
+    max-width: 46rem; border-radius: 3px;
+  }
+  .editor-note p { max-width: none; color: inherit; }
+  .editor-note p:last-child { margin-bottom: 0; }
+</style>
+</head>
+<body>
+
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="masthead">
+  <div class="wrap">
+    <a class="mark" href="#main">Hey</a>
+    <nav aria-label="Sections">
+      <a href="#record">The record</a>
+      <a href="#ledger">What the server knows</a>
+      <a href="#identity">The ID question</a>
+      <a href="#not">What Hey is not</a>
+      <a href="#check">Check it yourself</a>
+    </nav>
+    <span class="right" style="font-size:.875rem;color:var(--slate)">version 8.0</span>
+  </div>
+</header>
+
+<main id="main">
+
+  <!-- ============================ HERO ============================== -->
+  <div class="hero">
+    <div class="wrap">
+      <h1>Know who you are talking to.<br>Check that nobody else can read it.</h1>
+      <p class="lede">Hey is an end-to-end encrypted messenger where an account can be tied to a real
+        identity document, and where the app shows you the exact record the server keeps about your
+        message. Not a diagram of how it works. The record.</p>
+
+      <div class="actions">
+        <a class="btn btn-solid" href="#check">See how to check it</a>
+        <a class="btn btn-quiet" href="#identity">Why we ask for an ID</a>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============================ RECORD ============================= -->
+  <div class="wrap record" id="record">
+    <div class="record-head">
+      <h2 style="font-size:1.125rem">A message, and everything the server has about it</h2>
+    </div>
+    <p class="record-foot" style="margin:0 0 .875rem">Long-press any message in Hey and it prints this.
+      The values below are a sample in the exact shape the app produces — the field order and the
+      <code>"text": null</code> come from the app's own code.</p>
+
+    <div class="record-tabs" role="tablist" aria-label="Two views of the same message">
+      <button type="button" role="tab" id="tab-read" aria-controls="pane-read" aria-selected="true">What you read</button>
+      <button type="button" role="tab" id="tab-server" aria-controls="pane-server" aria-selected="false" tabindex="-1">What the server keeps</button>
+    </div>
+
+    <div class="panes">
+      <div class="pane" id="pane-read" role="tabpanel" aria-labelledby="h-read" data-active="true">
+        <h3 id="h-read">What you read
+          <span>Decrypted on your phone, with keys the server has never had</span>
+        </h3>
+        <div class="bubble">Can you look at the draft before Friday?<time>09:41</time></div>
+        <div class="bubble">Sending it tonight.<time>09:44</time></div>
+      </div>
+
+      <div class="pane" id="pane-server" role="tabpanel" aria-labelledby="h-server" data-active="false">
+        <h3 id="h-server">What the server keeps
+          <span>The stored row, and the sealed envelope addressed to this device</span>
+        </h3>
+<pre class="json" tabindex="0" aria-label="The stored record for this message, as JSON"><code>{
+  "id": 4182,
+  "sender_id": "<i>5b4c8f2ced6e4278a304475cea362785</i>",
+  "recipient_id": "<i>d50401206bb846369577977a9c0713da</i>",
+  "kind": "text",
+  "created_at": "2026-12-18T09:44:17.284Z",
+  <b>"text": null</b>,
+  "envelope": {
+    "dev": "<i>0d641a84f1aa406382e57eee864890ab</i>",
+    "from_dev": "<i>e5e5b6c3b88f4442843c8b35ad627e05</i>",
+    "eph": "oAAZ9uIPH-1UF8xWy2r6RbeHaqR2C8I-Kd3MZUZKaL0",
+    "spk": 3,
+    "n": "1Xog06QnRk8IUNdc4qF7GnW6iJsczvzc",
+    "c": "-ijja2dyvfchVqTtlLy_b-FUp_bRoy8xoSzkkNcsH1c4fa1k_mpf-8YXLsLbq4SLN_0i7y8J9Zo3NeqW20jTN1X85Mr40gpAvSCn_A"
+  }
+}</code></pre>
+      </div>
+    </div>
+
+    <p class="record-foot">The server's send endpoint has no text field. A message that carries one is
+      rejected with HTTP 422, and there is a test asserting it
+      (<span class="path">server/tests/test_e2ee.py</span>). What is stored is the ciphertext
+      <code>c</code>, one copy per receiving device, under a key derived from three Diffie–Hellman
+      exchanges that the server takes no part in.</p>
+  </div>
+
+  <!-- ============================ LEDGER ============================= -->
+  <section id="ledger">
+    <div class="wrap">
+      <h2>What the server knows, and what it cannot read</h2>
+      <p class="lede">Any messenger that delivers a message has to know where to deliver it. The
+        difference between products is whether they tell you what that leaves them holding.</p>
+
+      <div class="ledger">
+        <div>
+          <h3>It cannot read</h3>
+          <p>No key on the server opens any of this. That is a property of the design, not a policy.</p>
+          <ul>
+            <li>Message text</li>
+            <li>Photos, videos, files and voice notes</li>
+            <li>Call audio and video — a call goes between the two devices, or through a relay, and is never recorded</li>
+            <li>Your camera frames from the view-once check, which never leave your phone</li>
+            <li>Your full identity-document number, or your Aadhaar number</li>
+            <li>Your ID photographs — deleted when the check answers, and if a person has to review it, kept encrypted for at most 7 days</li>
+          </ul>
+        </div>
+        <div>
+          <h3>It does know</h3>
+          <p>Every item here is something the server needs in order to work, and every item is a real cost to you.</p>
+          <ul>
+            <li><b>Who sent a message to whom</b>, or to which group, and when</li>
+            <li>The <b>type</b> of each message, the <b>size</b> of each file, and whether it was read, opened or deleted</li>
+            <li>Which <b>device</b> sent it and which device it is for</li>
+            <li>A <b>call log</b>: who called whom, voice or video, and how it ended</li>
+            <li>Your <b>profile</b> — name, username, photo, headline, bio — which is deliberately visible so people can find you</li>
+            <li>Your <b>connections</b>, and your <b>group memberships</b>. Group names and the "joined" and "left" notices are not encrypted</li>
+            <li>Your <b>phone number</b>, to sign you in. Never shown to others, never searchable</li>
+            <li>Standard <b>server logs</b> — IP address, time, address requested</li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="aside">
+        <p><strong>Signal is better than us at this.</strong> Sealed sender and private contact discovery
+          exist to shrink that right-hand column, and Hey has neither. If your threat is that somebody
+          learns who you talk to, rather than what you said, use Signal.</p>
+        <p>Our position is that metadata held by a small operator with nothing to sell is a better deal
+          than message content held by an advertising business. It is a better deal. It is not nothing,
+          and we will not pretend it is.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================ IDENTITY ============================ -->
+  <section id="identity">
+    <div class="wrap">
+      <h2>Why a privacy app asks for a government ID</h2>
+      <p class="lede">It is the fairest objection anyone makes to Hey, and it deserves the answer before
+        the feature list.</p>
+
+      <div class="cols">
+        <div>
+          <h3>You do not have to give it</h3>
+          <p>Verification is optional in the code, not only in the copy. Both steps have a "Verify later"
+            button, and an unverified account works completely — every message, every call, every group,
+            the same encryption. It simply shows no verified badge. Nothing happens until you agree on a
+            separate consent screen, which accepting the terms does not cover.</p>
+        </div>
+        <div>
+          <h3>Because the attack is impersonation</h3>
+          <p>Almost every messaging harm that costs an ordinary person money is somebody pretending to be
+            someone else — the boss asking for a transfer, the bank, a relative in trouble. Nobody
+            decrypted anything. Encryption is irrelevant to that attack, and a badge tied to a document
+            is not.</p>
+        </div>
+        <div>
+          <h3>It does not leave this server</h3>
+          <p>The face and document checks run here, with models we host — no KYC vendor, no cloud vision
+            API, nobody else. We keep an encrypted face template, the name printed on your ID, the
+            document type, country and expiry, the scores, and a keyed fingerprint of the number that
+            cannot be turned back into the number. Not the photographs, and not the number.</p>
+        </div>
+        <div>
+          <h3>What the badge does not prove</h3>
+          <p>It means <em>someone who could produce live-looking video of this face and a photo of this
+            ID</em>. The server receives files, not a camera, so a modified app could upload a recording.
+            Platform attestation is the fix and it is not built yet. Treat the badge as meaningful and
+            not conclusive — the limits are written down in full, by us, before anyone asked.</p>
+        </div>
+      </div>
+
+      <div class="aside">
+        <p><strong>If being identifiable is itself your risk, do not verify — and use Signal.</strong>
+          A record linking your identity to an account is exactly what a journalist's source, an activist
+          or a whistleblower must not create. Hey is the wrong tool for that, and we would rather lose
+          you than harm you.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================ NOT =============================== -->
+  <section id="not">
+    <div class="wrap">
+      <h2>What Hey is not</h2>
+      <p class="lede">Every item here is in our own documentation. We would rather you read it from us
+        than find it later.</p>
+
+      <ul class="nots">
+        <li><b>Not audited</b><span>No external security review has been done, by anyone. There are 750
+          server tests, 60 Android tests, 38 iPhone tests, and three byte-identical copies of the protocol
+          test vectors — evidence that the implementations agree with each other, not that an expert has
+          reviewed the design.</span></li>
+        <li><b>Not a double ratchet</b><span>Each message uses a fresh ephemeral key, and prekeys rotate
+          weekly with the previous one kept 14 days, so a stolen prekey opens at most the last two weeks.
+          There is no post-compromise healing. Signal's ratchet is stronger and our specification says
+          so.</span></li>
+        <li><b>Not metadata-private</b><span>See the right-hand column above. No sealed sender, no private
+          contact discovery.</span></li>
+        <li><b>Not backed up</b><span>Keys never leave your phone and the app disables cloud backup of its
+          own data. Lose the phone and the old messages cannot be opened again — not by you, not by us,
+          not by anyone. WhatsApp is more convenient here and this is the trade.</span></li>
+        <li><b>Not anonymous</b><span>Sign-in needs a working phone number, and the point of the badge is
+          precisely to not be anonymous.</span></li>
+        <li><b>Not one global network</b><span>Hey connects to a Hey server, and there is no federation
+          between servers. Everyone in a conversation has to be on the same one. It works best for a group
+          that joins together — and you can run the server yourself.</span></li>
+        <li><b>Not proven at scale</b><span>It has not been run with real users. The accuracy figures for
+          the identity check were measured on public research photographs and on documents we drew
+          ourselves, which our own document states in its second paragraph.</span></li>
+        <li><b>Not a replacement for WhatsApp</b><span>Nobody is moving three billion contacts. Keep
+          WhatsApp. Use Hey for the conversations where it would cost you to be talking to the wrong
+          person.</span></li>
+      </ul>
+    </div>
+  </section>
+
+  <!-- ============================ CHECK ============================== -->
+  <section id="check">
+    <div class="wrap">
+      <h2>Check it yourself</h2>
+      <p class="lede">The claim on this page is that Hey is checkable. Here is what checking looks like,
+        for someone who does not trust us at all.</p>
+
+      <ul class="checks">
+        <li>
+          <h3>Read the record in the app</h3>
+          <p>Long-press any message and choose <em>What the server sees</em>. Tap the lock in a chat to
+            open the line page, which shows both people's devices, their key fingerprints, and the raw
+            envelope of the last message.</p>
+        </li>
+        <li>
+          <h3>Compare codes with the other person</h3>
+          <p>Every conversation has a pair alias, <code>PAIR-XXXX-XXXX-XXXX-XXXX</code>, computed
+            independently on both phones from both identity keys. The server never produces it. Read it
+            aloud to each other; if it matches, nobody is in the middle.</p>
+        </li>
+        <li>
+          <h3>Watch for a re-issued line</h3>
+          <p>Each phone remembers the identity key it has seen for every contact. If the server ever hands
+            it a different one, the app says so and drops the sealed state, rather than accepting it
+            quietly. That alert is what a server trying to insert itself would have to survive.</p>
+        </li>
+        <li>
+          <h3>Read the specification</h3>
+          <p>The key derivation, the envelope format, the exact bytes — not a summary.</p>
+          <p class="path">docs/PROTOCOL.md</p>
+        </li>
+        <li>
+          <h3>Read the full inventory</h3>
+          <p>What the server holds, category by category, in what form and for how long — including the
+            parts that are easy to forget, such as message length, the Cloudflare tunnel that terminates
+            TLS in front of the server, and the one place the audit trail records your own IP address.
+            Each line names the file it was checked in.</p>
+          <p class="path">docs/trust/WHAT-WE-CANNOT-SEE.md</p>
+        </li>
+        <li>
+          <h3>Read the limits of the identity check</h3>
+          <p>Every threshold, what was measured and on what, and a "Known limits" section listing the
+            cases the system gets wrong on purpose, each with the one line of code that reverses it. We
+            would rather be judged on this file than on this page.</p>
+          <p class="path">docs/VERIFICATION.md</p>
+        </li>
+        <li>
+          <h3>Check the three implementations agree</h3>
+          <p>One script confirms that the Android app, the iPhone app and the server assert byte-identical
+            protocol test vectors. Three copies quietly drifting apart would each pass their own tests and
+            fail in the real world.</p>
+          <p class="path">tools/check-vectors.sh</p>
+        </li>
+        <li>
+          <h3>Read the source</h3>
+          <p>Server, Android app and iPhone app, in one public repository. There is no licence file yet,
+            so you can read and check everything but cannot yet legally fork it — a licensing gap, not a
+            transparency one, and it is being fixed.</p>
+          <p class="path">github.com/hey809/heyapp</p>
+        </li>
+        <li>
+          <h3>Look at the permissions before you install</h3>
+          <p>The store shows them. There is no contacts permission, because Hey never uploads your address
+            book — you find people by username or by an invite code they give you. The location permission
+            is there for one feature, a chat that only opens near a chosen place; the coordinates are kept
+            on the phone and there is no location field in the API at all. A release build refuses plain
+            HTTP and ignores certificate authorities installed on the phone.</p>
+        </li>
+      </ul>
+    </div>
+  </section>
+
+  <!-- ============================ QA ================================= -->
+  <section id="questions">
+    <div class="wrap">
+      <h2>Questions people ask first</h2>
+      <div class="qa">
+        <details>
+          <summary>What happens if you are subpoenaed?</summary>
+          <p>We hand over what the server has, when the law requires it, and nothing else, because there is
+            nothing else. There is no key on the server that opens an envelope, so an order for message
+            content produces sealed envelopes.</p>
+          <p>A valid order can get the metadata listed above: who you messaged, when, how often, from which
+            device, your profile, connections, group memberships, call log, and — if you verified — the
+            name on your ID, the document type and country, and your encrypted face template. If a social
+            graph is itself what would harm you, Hey is not sufficient protection, and we would rather you
+            knew that now.</p>
+          <p>We will not claim a warrant canary or a policy of resistance we cannot back. The protection is
+            in what the server does not have.</p>
+        </details>
+        <details>
+          <summary>What happens if you get hacked?</summary>
+          <p>Somebody with the database and the server would get all of the metadata, the encrypted
+            envelopes they cannot read, the name on each verified ID, and the encrypted face templates —
+            whose key is kept apart from the database, so one without the other is not enough.</p>
+          <p>They could also hand your contact's phone a different identity key and try to sit in the
+            middle of a <em>new</em> conversation. They could not read anything already sent, and they
+            could not do it quietly: the substituted key raises the "line was re-issued" alert on the other
+            phone. That is exactly why the pair alias is in the app.</p>
+          <p>There has been no external security audit. That is a real gap, stated plainly rather than
+            buried in a disclaimer.</p>
+        </details>
+        <details>
+          <summary>Why should I trust you over WhatsApp?</summary>
+          <p>Don't — check instead. WhatsApp encrypts messages end-to-end too; that is not the difference.
+            The differences are that Hey never touches your address book, that the app shows you the
+            server's own record, and that an account can be tied to a real document.</p>
+          <p>WhatsApp is better resourced than us by every measure, and it backs up your chats, which we
+            deliberately do not. What we have is that you can read the whole thing.</p>
+        </details>
+        <details>
+          <summary>Who is behind it?</summary>
+          <p>Hey is built by one developer, operating as <span class="ph">[Operator legal name]</span>,
+            contact <span class="ph">[contact email]</span>. No security team, no funding, no audit, no
+            history of running a service for strangers.</p>
+          <p>Which is why the answer is not a biography. The code is public, the protocol is specified, the
+            verification document lists its own failures, and the app shows you the server's record.
+            Everything claimed here is checkable by someone who does not trust us at all. Anyone who tells
+            you a founder's story is a security property is selling something.</p>
+        </details>
+        <details>
+          <summary>How do you make money?</summary>
+          <p>Not from your data: no advertising, no profiling, no training of models on it, no sale, no
+            sharing, no combining with other sources. Beyond that there is no revenue model yet, and that
+            is an open question rather than a secret. Be suspicious of a free privacy app that will not
+            tell you this; the honest version is that this one has not solved it either.</p>
+        </details>
+        <details>
+          <summary>Can I delete everything?</summary>
+          <p>Yes, in the app, without contacting anyone. It permanently removes your account, profile,
+            photos, face template, ID check result and any ID photo awaiting review, connections, blocks,
+            messages you sent or received, your messages in groups, call log, devices and push tokens.</p>
+          <p>Three things survive, and you should know which: reports other people filed about you, reports
+            you filed (kept without your identity), and the audit trail of operator decisions already
+            made.</p>
+        </details>
+      </div>
+    </div>
+  </section>
+
+</main>
+
+<footer>
+  <div class="wrap">
+    <div class="foot-grid">
+      <div>
+        <h2>Where things stand</h2>
+        <p>Hey is at version 8.0. Written and tested; not yet run with real users. Before it is, the
+          identity thresholds need re-measuring on real documents and real phone cameras, and platform
+          attestation needs adding. Both are named in our own documentation as conditions, not wishes.</p>
+        <p>Honest status, so nobody has to find it out: no external audit, no double ratchet, no metadata
+          protection, no chat backup, no federation between servers, and no licence file in the repository
+          yet.</p>
+      </div>
+      <div>
+        <h2>Read before you install</h2>
+        <ul>
+          <li><a href="/PROTOCOL.md">The encryption specification</a> — what the bytes actually are</li>
+          <li><a href="https://github.com/hey809/heyapp/blob/main/docs/trust/WHAT-WE-CANNOT-SEE.md">What the server can and cannot see</a> — the full inventory</li>
+          <li><a href="https://github.com/hey809/heyapp/blob/main/docs/trust/VERIFY-IT-YOURSELF.md">Verify it yourself</a> — ten seconds, or a full audit</li>
+          <li><a href="/legal/privacy">Privacy policy</a> — what is stored, for how long, and who receives it</li>
+          <li><a href="/legal/terms">Terms of use</a></li>
+          <li><a href="/legal/delete-account">How to delete your account</a></li>
+          <li><a href="https://github.com/hey809/heyapp">The source, in public</a></li>
+        </ul>
+        <p><span class="ph">[Operator legal name]</span> · <span class="ph">[address]</span> ·
+          <span class="ph">[contact email]</span></p>
+      </div>
+    </div>
+
+    <div class="editor-note">
+      <p><b>Before publishing this page.</b> The bracketed items above are the only things on it that
+        cannot be filled in from the code: the operator's legal name, address and contact email (the same
+        values as <code>LEGAL_COMPANY</code>, <code>LEGAL_ADDRESS</code> and <code>CONTACT_EMAIL</code> in
+        the server's <code>.env</code>), plus store links once the apps are live.</p>
+      <p>They are left visibly blank on purpose rather than filled with something invented. Everything else
+        on this page is asserted against the code as it stands at version 8.0 — see
+        <code>docs/marketing/CLAIMS.md</code> for each claim and where it was checked.</p>
+    </div>
+  </div>
+</footer>
+
+<script>
+  // The only script on the page: the tab pair on narrow screens, where the two
+  // views of a message cannot sit side by side. Wide screens show both and the
+  // tablist is hidden by CSS. Without JS, both panes are shown at every width.
+  (function () {
+    var tabs = Array.prototype.slice.call(document.querySelectorAll('[role="tab"]'));
+    if (!tabs.length) return;
+
+    function select(tab, moveFocus) {
+      tabs.forEach(function (t) {
+        var pane = document.getElementById(t.getAttribute('aria-controls'));
+        var on = t === tab;
+        t.setAttribute('aria-selected', on ? 'true' : 'false');
+        t.tabIndex = on ? 0 : -1;
+        if (pane) pane.setAttribute('data-active', on ? 'true' : 'false');
+      });
+      if (moveFocus) tab.focus();
+    }
+
+    tabs.forEach(function (tab, i) {
+      tab.addEventListener('click', function () { select(tab, false); });
+      tab.addEventListener('keydown', function (e) {
+        var next = null;
+        if (e.key === 'ArrowRight' || e.key === 'ArrowDown') next = tabs[(i + 1) % tabs.length];
+        else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') next = tabs[(i - 1 + tabs.length) % tabs.length];
+        else if (e.key === 'Home') next = tabs[0];
+        else if (e.key === 'End') next = tabs[tabs.length - 1];
+        if (next) { e.preventDefault(); select(next, true); }
+      });
+    });
+  })();
+</script>
+
+</body>
+</html>

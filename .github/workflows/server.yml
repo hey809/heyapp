@@ -11,9 +11,24 @@ name: Server
 on:
   push:
     branches: [main]
-    paths: ['server/**', '.github/workflows/server.yml']
+    # The vectors-match job below compares the server's PROTOCOL-vectors.json against the iOS and Android
+    # copies, so this workflow must also wake up when one of THOSE copies is edited. Listing the two files
+    # by name rather than 'ios/**' and 'android/**' keeps that check honest without running the whole
+    # server suite on every UI change.
+    # (GitHub's workflow parser does not support YAML anchors, so this list is written out twice.)
+    paths:
+      - 'server/**'
+      - 'tools/**'
+      - 'ios/HeyTests/Resources/PROTOCOL-vectors.json'
+      - 'android/app/src/sharedTest/resources/PROTOCOL-vectors.json'
+      - '.github/workflows/server.yml'
   pull_request:
-    paths: ['server/**', '.github/workflows/server.yml']
+    paths:
+      - 'server/**'
+      - 'tools/**'
+      - 'ios/HeyTests/Resources/PROTOCOL-vectors.json'
+      - 'android/app/src/sharedTest/resources/PROTOCOL-vectors.json'
+      - '.github/workflows/server.yml'
   workflow_dispatch:
 
 concurrency:
@@ -40,9 +55,39 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
-          pip install pytest pytest-asyncio aiosqlite
+          # pytest is PINNED. requirements.txt pins everything the server imports, but the test runner was
+          # unpinned, so a pytest major released after tonight would change collection or reporting under
+          # the owner's feet and turn a green suite red with nothing in the diff to explain it.
+          # 9.2.0 is the version the 750 tests are known green under. aiosqlite and asyncpg come from
+          # requirements.txt already.
+          pip install 'pytest==9.2.0'
       - name: Tests
-        run: python -m pytest -q tests -p no:cacheprovider
+        run: |
+          set -o pipefail
+          python -m pytest -q tests -p no:cacheprovider -rf --tb=short 2>&1 | tee pytest.log
+      - name: What failed
+        if: failure()
+        run: |
+          {
+            echo "### Server tests failed (SQLite)"
+            echo ""
+            echo "The short failure list:"
+            echo '```'
+            grep -E '^(FAILED|ERROR)' pytest.log | head -40 || echo "(no FAILED/ERROR lines — read the full log artifact)"
+            echo '```'
+            echo "Reproduce it on your laptop from the \`server\` folder:"
+            echo '```'
+            echo '.venv\Scripts\python.exe -m pytest -q tests'
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Keep the log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: server-pytest-log-sqlite
+          path: server/pytest.log
+          if-no-files-found: ignore
+          retention-days: 14
 
   postgres:
     name: Tests (PostgreSQL)
@@ -73,11 +118,36 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
-          pip install pytest pytest-asyncio
+          pip install 'pytest==9.2.0'   # pinned for the same reason as the SQLite job
       - name: Tests
         env:
+          # Not a secret: this password only ever exists inside this job's throwaway postgres service.
           TEST_DATABASE_URL: postgresql+asyncpg://postgres:postgres@localhost:5432/hey_test
-        run: python -m pytest -q tests -p no:cacheprovider
+        run: |
+          set -o pipefail
+          python -m pytest -q tests -p no:cacheprovider -rf --tb=short 2>&1 | tee pytest.log
+      - name: What failed
+        if: failure()
+        run: |
+          {
+            echo "### Server tests failed on PostgreSQL"
+            echo ""
+            echo "This is the job that must be green before a release. If the SQLite job passed and this"
+            echo "one did not, the cause is almost always something SQLite does not enforce: a column that"
+            echo "is too short for real data, an index over a too-long column, or a stricter type."
+            echo ""
+            echo '```'
+            grep -E '^(FAILED|ERROR)' pytest.log | head -40 || echo "(no FAILED/ERROR lines — read the full log artifact)"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Keep the log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: server-pytest-log-postgres
+          path: server/pytest.log
+          if-no-files-found: ignore
+          retention-days: 14
 
   vectors-match:
     name: Protocol vectors identical on all three platforms
@@ -89,4 +159,20 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Compare the copies
-        run: ./tools/check-vectors.sh
+        run: |
+          set -o pipefail
+          ./tools/check-vectors.sh 2>&1 | tee vectors.log
+      - name: What a failure here means
+        if: failure()
+        run: |
+          {
+            echo "### The three copies of PROTOCOL-vectors.json are not identical"
+            echo ""
+            echo "A message sealed by one platform would not open on the other two. The server's copy is the"
+            echo "canonical one. Work out which copy was edited BEFORE overwriting anything — if the protocol"
+            echo "itself did not change, the edit is the bug."
+            echo ""
+            echo '```'
+            cat vectors.log
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

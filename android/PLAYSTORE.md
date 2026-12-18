@@ -1,11 +1,21 @@
 # Hey on Google Play — everything the Console asks for
 
 Android **8.0** (`versionCode 18`, `versionName "8.0"`), package `co.peacehaven.hey`, minSdk 26, targetSdk 36.
-Written against what this app and `hey-server` actually do, in December 2026. Where an answer is a judgement call it
+Written against what this app and the `server/` codebase actually do, in December 2026. Where an answer is a judgement call it
 says so and recommends one; where something is still missing it is in **[Blockers](#blockers)**, not buried.
 
-Companion documents: `hey-ios/APPSTORE.md` (the same product for the App Store), `prod/VERIFY-CONTRACT.md` §8.0
-(what 8.0 had to add), `hey-server/app/routers/legal.py` (the privacy policy and terms the listing links to).
+Companion documents: `ios/APPSTORE.md` (the same product for the App Store), `docs/VERIFY-CONTRACT.md` §8.0
+(what 8.0 had to add), `server/app/routers/legal.py` (the privacy policy and terms the listing links to).
+
+> **The listing itself now lives in [`docs/store/`](../docs/store/README.md).** The copy, the screenshot plan, the
+> Data safety answers, the content rating and the reviewer notes were rewritten there, counted against each field's
+> limit and checked line by line against the code. This file keeps what it is for: the blockers, the Android 16
+> audit, the Console declarations, and the Android-specific release checklist. Where a section below was superseded
+> it says so and links across, rather than keeping a second copy that will drift.
+>
+> Three things in this file were found to be wrong while that was done, and are corrected in place below: the 512
+> icon's alpha channel, the claim that Play Console has a screenshot caption editor, and the review-account phone
+> numbers. The reasoning for each is in [`docs/store/CONFLICTS.md`](../docs/store/CONFLICTS.md).
 
 ---
 
@@ -65,7 +75,8 @@ all is new, and it is one button:
 - The 17 checks are not a copy of the JVM test: both runners drive the same
   `app/src/sharedTest/.../ProtocolVectorChecks.kt`, and each asserts that it drives **every** check, so the two
   legs cannot drift apart or quietly lose coverage.
-- `PROTOCOL-vectors.json` is byte-identical in `hey-app3`, `hey-server` and `hey-ios`, and all three assert it. So
+- `PROTOCOL-vectors.json` is byte-identical in all three codebases — `android/app/src/sharedTest/resources/`,
+  `server/` and `ios/HeyTests/Resources/` — and all three assert it. So
   a pass is evidence that a message sealed by this build can still be opened by the web app and the iPhone app —
   interop, not just internal consistency.
 - Independently of all that, every value in the vectors file was re-derived from libsodium directly (through
@@ -81,21 +92,19 @@ all is new, and it is one button:
 Hey asks for a server address on its first screen. A Play reviewer with no address sees a dead end and the app is
 rejected as broken. You must give them one, under **App content → App access → All functionality is restricted**:
 
-```
-Hey connects to a Hey server that you run. For review, use:
+**The text to paste is in [`docs/store/REVIEW-NOTES.md`](../docs/store/REVIEW-NOTES.md) §1**, written out in full with
+the sign-in steps, where Report / Block / Delete account are, and the two behaviours a reviewer would otherwise file as
+bugs (no push, and calls that end on backgrounding).
 
-  Server address:  https://review.<your-domain>            (keep this running through review)
-  Phone number:    +91 90000 00001
-  Code:            <the fixed code from REVIEW_ACCOUNTS in the server's .env>
-  A second account, to test chatting: +91 90000 00002, same code.
+Do **not** use the `+91 90000 0000X` numbers this file used to print here. They are inside a live Indian mobile range,
+and `server/app/config.py` says in as many words to "use numbers that can't belong to a real person, e.g.
+`+10000000001`". `ios/APPSTORE.md` §8 drafted a different pair again. Use one pair in both stores —
+`REVIEW-NOTES.md` §0 settles it on `+1 000 000 0001` / `+1 000 000 0002`, which `normalise_phone()` in
+`server/app/security.py` accepts (8–15 digits).
 
-Both accounts are already connected to each other and already verified, so the reviewer can open a chat straight
-away. Face and ID verification can be skipped with "Verify later" on both steps.
-```
-
-The server already supports exactly this (`settings.review_accounts()` in `hey-server/app/config.py`: a phone
-number with a fixed code, no SMS). The review server must stay up for the whole review and every update review —
-a `trycloudflare.com` tunnel changes address when it restarts, so use a stable hostname.
+The server already supports exactly this (`settings.review_accounts()` in `server/app/config.py`: a phone number with
+a fixed code, no SMS, even with `DEMO_OTP=false`). The review server must stay up for the whole review and every
+update review — a `trycloudflare.com` tunnel changes address when it restarts, so use a stable hostname.
 
 ### 3. The three legal pages must be reachable and finished
 
@@ -104,7 +113,7 @@ The listing links to them and the Data safety form is checked against them:
 | What Play asks for | URL | State |
 |---|---|---|
 | Privacy policy (required) | `https://<server>/legal/privacy` | Written, but shows `[Company legal name]`, `[Address]`, `[Contact email]`, `[Jurisdiction]` as highlighted placeholders until `.env` is filled in |
-| Account deletion (required) | `https://<server>/legal/delete-account` | Being added by the server engineer for 8.0 — confirm it is live before you submit |
+| Account deletion (required) | `https://<server>/legal/delete-account` | **The route now exists** — `@router.get("/delete-account")` in `server/app/routers/legal.py`, with a page body and a nav link. Existing in the code is not the same as reachable on the production host: load it over https before you submit |
 | Terms of use | `https://<server>/legal/terms` | Same placeholders |
 
 Fill `LEGAL_COMPANY`, `LEGAL_ADDRESS`, `CONTACT_EMAIL`, `LEGAL_JURISDICTION` and `LEGAL_UPDATED` in the server's
@@ -167,7 +176,7 @@ read in full rather than recalled.
 Two things that are commonly mistaken for Android 16 changes and are **not** on that page: foreground-service
 restrictions (Hey has no foreground service — see [Declarations](#declarations-play-demands)) and the 16 KB page
 size requirement, which is a **Play submission** rule, not an OS behaviour change, and is
-[blocker 1](#1-16-kb-page-size--the-native-libraries-almost-certainly-need-updating).
+[blocker 1](#1-16-kb-page-size--the-four-native-libraries-were-raised-confirm-them-in-the-console).
 
 Also note: `res/values/themes.xml` still sets `android:statusBarColor` and `android:navigationBarColor`. Those are
 no-ops at API 35+ and lint will say so — they stay deliberately, because minSdk is 26 and Android 8 to 14 still
@@ -177,233 +186,103 @@ honour them. Do not "clean them up"; it would regress every device below Android
 
 ## Store listing
 
-### Identity
+**Superseded by [`docs/store/LISTING-COPY.md`](../docs/store/LISTING-COPY.md) and
+[`docs/store/SCREENSHOTS.md`](../docs/store/SCREENSHOTS.md).** Every field is written out there, final, with its limit
+and the measured character count beside it, plus a table of every claim in the copy and the file it was checked
+against. The drafts that used to sit here have been removed rather than left to drift out of step with it.
 
-| Field | Value |
-|---|---|
-| App name (30 max) | `Hey: Private Messenger` (22) |
-| Short description (80 max) | `End-to-end encrypted chat with verified people. No ads, no tracking, no data.` (77) |
-| Category | Communication |
-| Tags | Messaging, Privacy |
-| Contact email | the same address as `CONTACT_EMAIL` on the server |
-| Website | `https://<server>/legal/support` |
-| Privacy policy | `https://<server>/legal/privacy` |
+What has changed from the draft, and why, in short:
 
-### Full description (4000 max)
+- The lead is now "Most messengers ask you to trust them. Hey lets you check." The old copy led with encryption,
+  which every messenger listing leads with.
+- The description now says, in the listing, that **this build has no push**, that **calls end when you leave Hey**,
+  that **there are no backups**, and that **the server address is typed in by hand**. All four are true of the
+  bundle being uploaded, and all four arrive as one-star reviews in week one if the listing does not say them.
+- "Notifications say New message and never the text" gained the clause it needed: *and not the sender either unless
+  you switch that on*. There is a `notifyMode` setting with a `.sender` mode, so the unqualified sentence was false
+  for anyone who turns it on.
+- The **first release note** is a first-release note, not an 8.0 changelog. This app has never shipped, so no user
+  has ever had 7.x.
 
-> **Hey is a messenger built for people who want to know who they are talking to.**
->
-> Every message, photo, file, voice note and video is end-to-end encrypted on your phone before it leaves it. The
-> Hey server stores them as sealed envelopes it cannot open. Not us, not your network, not anyone who takes the
-> server — only the people in the chat.
->
-> **Verified people.** Hey can check that an account belongs to a real person whose name matches their ID. The
-> check is optional and runs on your own Hey server — your face and your ID are never sent to another company.
->
-> **You decide what reaches you.** Per-person permissions: let someone message you but not call you, send photos
-> but not files. Change it and it applies instantly. Turn off read receipts. Hide from search. Block and report.
->
-> **Things that disappear.** Disappearing messages from five minutes to seven days. View-once photos that your
-> phone's own camera protects: it checks that a person is looking and that no camera is pointed at the screen, and
-> if one is, the photo is destroyed and the sender is told. Send a message later. Clear a chat on this phone only.
->
-> **Private by default, not by setting.** Notifications say "New message" and never the text. Voice notes and calls
-> can go out through a voice mask. Lock a chat to a place, so it only opens where you chose. Lock Hey itself behind
-> a PIN or your fingerprint. Turn your phone face down to hide it.
->
-> **Your server, your rules.** Hey runs on a server you control. There are no ads, no trackers, no analytics, no
-> advertising ID, and nothing is sold or shared. Hey never reads your phone's contact list — you connect by sharing
-> a code or a QR.
->
-> You must be 13 or older to use Hey.
->
-> Encryption: X25519 + Ed25519 + XChaCha20-Poly1305 (libsodium), one sealed envelope per device, with a safety
-> code you can compare in person.
-
-Do not write "military-grade", "unbreakable" or "nobody can ever read it". Play's Misrepresentation policy covers
-security claims, and an overstated one on a messenger listing is a removal risk.
+The warning that was here stands and is repeated there: **do not write "military-grade", "unbreakable" or "nobody can
+ever read it".** Play's Misrepresentation policy covers security claims, and an overstated one on a messenger listing
+is a removal risk. Nor "perfect forward secrecy" — Hey does not have it, and the app's own Line page says so.
 
 ### Graphics
 
 | Asset | Spec | Note |
 |---|---|---|
-| App icon | 512 × 512 PNG, 32-bit, no alpha | from `res/mipmap-xxxhdpi/ic_launcher.png` — must have **no transparency** |
-| Feature graphic | 1024 × 500 PNG/JPG, no alpha | Ink background, the cipher field, the Hey mark and "Private by design." |
-| Phone screenshots | 2–8, 16:9 or 9:16, ≥ 1080 px on the short side | see below |
-| 7-inch tablet | optional | skip unless you list as tablet-compatible |
+| App icon | 512 x 512 PNG, **32-bit with alpha**, max 1,024 KB | from `res/mipmap-xxxhdpi/ic_launcher.png`. **Corrected:** this file used to say "no alpha / must have no transparency". Google's spec is "32-bit PNG with alpha" — the alpha channel is part of the format. What is true is the design advice: the artwork must **fill the square**, because Play applies its own shaping and transparent padding comes out as a visibly small icon. ("No alpha" is the feature graphic's rule, below.) |
+| Feature graphic | 1024 x 500 PNG/JPG, **no alpha** | Ink background, the cipher field, the Hey mark and a one-line claim |
+| Phone screenshots | 2-8; PNG/JPEG, <= 8 MB; each side 320-3,840 px; 9:16 or 16:9; longer side at most 2.3x the shorter | **4 or more at 1080 px minimum, true 9:16 (1080 x 1920)** to stay eligible for Play's recommendation formats. A raw 1080 x 2400 capture is 9:20 and does not qualify - compose onto a 1080 x 1920 canvas. See `docs/store/SCREENSHOTS.md` |
+| 7-inch / 10-inch tablet | skip | and do not list for tablets, Chromebooks or large screens at all - see Known limitations 7 |
 | Promo video | optional | skip |
 
-### Screenshots (take these eight, in this order)
+### Screenshots
 
-Shoot on a 1080 × 2400 device, in light mode, with the two review accounts and a seeded chat. Add a one-line
-caption to each in the Console's editor.
+**Superseded by [`docs/store/SCREENSHOTS.md`](../docs/store/SCREENSHOTS.md)**, which gives the eight screens in order,
+what each one has to communicate, the caption for each, and the exact canvas to compose them on.
 
-1. **Chats list** — four conversations, one unread badge, one pinned, one with "Photo · view once". Caption:
-   "Everything end-to-end encrypted."
-2. **A chat** — ink bubbles, the lock line under the composer, a sealed-line pair alias at the top. Caption:
-   "Only the two of you can open it."
-3. **View-once photo** — the viewer with the countdown and "View once · gone when you close it". Caption:
-   "Your camera checks the room before it opens."
-4. **Per-person permissions** — the Permissions screen with some switches off. Caption:
-   "Decide what each person can send you."
-5. **Verification** — Settings → Verification showing the face and ID steps. Caption:
-   "Verified people, checked on your own server."
-6. **Privacy settings** — disappearing messages, voice mask, private notifications. Caption:
-   "Private by default, not by setting."
-7. **Sealed line** — the Line page with the safety code and both devices. Caption:
-   "Compare codes. Seal the line."
-8. **Sign-in** — the server address, Log in / Create account, and the Terms checkbox. Caption:
-   "Your server. Your rules."
+One correction worth carrying here, because it changes the work: this file used to say "add a one-line caption to each
+in the Console's editor". **Play Console has no screenshot caption field**, and neither does App Store Connect.
+Captions have to be composited into the images before upload. Shooting eight clean captures and planning to caption
+them in the Console means doing all eight again.
 
-Do not screenshot real people, real phone numbers or a real ID document. Use the review accounts, and for the
-verification shots use the "Verify later" state rather than a real face.
-
+Still true, and still the most important line in this section: **do not screenshot real people, real phone numbers or a
+real ID document.** Use the review accounts, and for the verification shots use the "Verify later" state rather than a
+real face. And shoot against a server with `DEMO_OTP` **off**, or the sign-in screenshot will show the code and a
+"Skip for now" button.
 ---
 
-## Data safety
+## Data safety and content rating
 
-Play's definition of **collected** is "transmitted off the user's device", and **shared** is "transferred to a
-third party". Both are used strictly below. Everything here was checked against `hey-server/app/models.py` and
-`hey-server/app/routers/legal.py` — if the server changes, change this with it.
+**Both forms are answered, question by question, in
+[`docs/store/DATA-SAFETY.md`](../docs/store/DATA-SAFETY.md) and
+[`docs/store/CONTENT-RATING.md`](../docs/store/CONTENT-RATING.md)** - Play's Data safety form and Apple's privacy
+label side by side, each answer with the reason and the file that proves it, and the IARC questionnaire with the
+free-text box for the moderation question written out. The answers that used to be in this file are all there, plus
+the ones Apple asks for, so that the two stores can be kept in step from one place. A false Data safety answer gets an
+app removed, not warned, which is reason enough not to maintain two copies of it.
 
-### Overview answers
+The conclusions are unchanged from what was here: **collect yes, share nothing, encrypted in transit yes, deletion
+both in-app and on the web, contacts no, location no, advertising ID no, analytics no.** Two things were added:
+Apple's label needs **Audio Data = Yes** (voice notes; this file's Play answer already said yes and the iOS document's
+said no), and the policy's location sentence contradicts the app -
+[`docs/store/CONFLICTS.md`](../docs/store/CONFLICTS.md) #1 and #3.
 
-| Question | Answer | Why |
-|---|---|---|
-| Does your app collect or share any of the required user data types? | **Yes** | |
-| Is all of the user data collected by your app encrypted in transit? | **Yes** | the release build permits no cleartext at all — see below |
-| Do you provide a way for users to request that their data be deleted? | **Yes** | in-app (Settings → Delete account, deletes immediately and permanently) and at `https://<server>/legal/delete-account` |
-| Does your app have a data-deletion URL? | **Yes** | `https://<server>/legal/delete-account` (Play requires a WEB page, not only an in-app button) |
+Under **App content -> Target audience and content**, choose **13 and over**, and do NOT opt into the Designed for
+Families programme: Hey's terms set 13 as the minimum and the server refuses a date of birth under 13.
 
-**Encrypted in transit — Yes, and it is true of the transport, not only of the messages.** The release build's
-`app/src/main/res/xml/network_security_config.xml` sets `cleartextTrafficPermitted="false"`, so a store build can
-only ever open an https connection, and only against the system trust store (a certificate authority installed on
-the phone cannot intercept it). Messages, photos, files and voice notes are additionally end-to-end encrypted
-before they reach the transport at all, so the server itself cannot read them either.
+### What "encrypted in transit = Yes" rests on, and how to break it
+
+This part is Android build behaviour, so it stays here.
+
+The release build's `app/src/main/res/xml/network_security_config.xml` sets `cleartextTrafficPermitted="false"` with
+`<certificates src="system" />`, so a store build can only ever open an https connection, and only against the system
+trust store - a certificate authority installed on the phone cannot intercept it. Messages, photos, files and voice
+notes are additionally end-to-end encrypted before they reach the transport at all, so the server itself cannot read
+them either.
 
 What this costs, and how to get it back:
 
-- A plain `http://` address — in practice a Hey server on a laptop on the same Wi-Fi — **cannot be used by a
-  release build**. Hey says so in words before it tries ("This build of Hey only connects over https. Use the
-  https:// address shown on the laptop.") rather than letting it fail as an unexplained timeout.
+- A plain `http://` address - in practice a Hey server on a laptop on the same Wi-Fi - **cannot be used by a release
+  build**. Hey says so in words before it tries ("This build of Hey only connects over https. Use the https:// address
+  shown on the laptop.") rather than letting it fail as an unexplained timeout.
 - Every `trycloudflare.com` tunnel address is already https, so normal use and normal testing are unaffected.
-- **Debug builds still allow plain http**, through `app/src/debug/res/xml/network_security_config.xml`, so LAN
-  testing from Android Studio works exactly as before.
-- **If you ever need a release build to reach a plain-http server** (a demo on a laptop with no tunnel): change
-  the one attribute in `app/src/main/res/xml/network_security_config.xml` from `"false"` to `"true"`, rebuild,
-  and change it back before you upload. While it is `"true"` the honest Data safety answer is **No**, so do not
-  upload a build in that state.
+- **Debug builds still allow plain http**, through `app/src/debug/res/xml/network_security_config.xml`, so LAN testing
+  from Android Studio works exactly as before.
+- **If you ever need a release build to reach a plain-http server** (a demo on a laptop with no tunnel): change the one
+  attribute in `app/src/main/res/xml/network_security_config.xml` from `"false"` to `"true"`, rebuild, and change it
+  back before you upload. While it is `"true"` the honest Data safety answer is **No**, so do not upload a build in
+  that state.
 
-### Data types
-
-**Personal info**
-
-| Type | Collected | Shared | Optional | Purposes |
-|---|---|---|---|---|
-| Name | Yes | No | Required | App functionality, Account management |
-| Phone number | Yes | No | Required | Account management (sign-in code); never shown to other users and not searchable |
-| User IDs | Yes | No | Required | App functionality (account id, @username, invite code) |
-| Other info | Yes | No | Partly optional | Date of birth (required, 13+ check and the ID comparison — never shown to anyone else); headline, bio, company, job title, location text, website (all optional free text you type); the encrypted face template and ID check result (optional, consent-gated — see below) |
-| Email address | No | | | the app has no email field |
-| Address, Race/ethnicity, Political or religious beliefs, Sexual orientation | No | | | |
-
-**Financial info** — none. **Health and fitness** — none. **Calendar** — none.
-
-**Contacts — NO.** This is worth stating on the form and in the listing: Hey never reads the phone's contact list
-and holds no `READ_CONTACTS` permission. You connect by sharing a code or scanning a QR.
-
-**Messages**
-
-| Type | Collected | Shared | Optional | Purposes |
-|---|---|---|---|---|
-| Other in-app messages | Yes | No | Required | App functionality — stored only as sealed envelopes the server cannot open; the `text` column is always NULL |
-| Emails, SMS or MMS | No | | | |
-
-**Photos and videos**
-
-| Type | Collected | Shared | Optional | Purposes |
-|---|---|---|---|---|
-| Photos | Yes | No | Required | App functionality. Two different things: chat photos are encrypted blobs the server cannot open; your **profile photo and group photo are stored unencrypted** so other users can see them (you control who with Settings → Privacy → Profile photo) |
-| Videos | Yes | No | Required | App functionality — encrypted blobs only |
-
-**Audio**
-
-| Type | Collected | Shared | Optional | Purposes |
-|---|---|---|---|---|
-| Voice or sound recordings | Yes | No | Required | App functionality — voice notes, as encrypted blobs. **Calls are never recorded**; audio and video go directly between the two devices |
-| Music files, other audio files | No | | | |
-
-**Files and docs** — Yes, collected, not shared, App functionality; encrypted blobs with no real filename, type or
-length on the server (the name travels inside the sealed message).
-
-**App activity**
-
-| Type | Collected | Shared | Optional | Purposes |
-|---|---|---|---|---|
-| Other user-generated content | Yes | No | Required | group names and descriptions, "joined"/"left" notices — these are **not** end-to-end encrypted |
-| Other actions | Yes | No | Required | who messaged whom and when, message type and size, read/opened/pinned/scheduled/deleted, the call log, connections and requests, group membership, blocks, last seen, and reports you file |
-| App interactions, in-app search history, installed apps | No | | | the decoy-app picker reads the launcher list **on the phone only** and sends nothing |
-
-**Location — NOT collected.** The app reads your location for one feature (locking a chat to a place) and the
-coordinates are written to an encrypted file on the phone and **never transmitted**
-(`security/LocationLock.kt` — `PlaceLocks` uses `EncryptedSharedPreferences`; nothing posts a position). Play's
-form is about data that leaves the device, so both Approximate and Precise location are **No**.
-One caveat to be aware of and honest about: `GET /api/geo` lets the server guess your **country from your IP
-address** to pre-select the dial code. That is the server seeing an IP, like any web server, not the app sending a
-location.
-
-**Device or other IDs — No.** No advertising ID, no device identifier. The "device" rows on the server are
-app-generated ids and public keys for one install, created by Hey, not read from the phone.
-
-**App info and performance — No.** There is no crash-reporting, analytics or attribution SDK in the app. Verify
-before each release with `./gradlew :app:dependencies` — if Firebase, Crashlytics or an analytics library ever
-appears, this answer changes.
-
-### Face and ID verification — say this in the form's description fields
-
-Optional, and nothing happens until the person taps "I agree" on the consent screen (consent version `2026-11`,
-recorded with the acceptance). What the server keeps: the face template **encrypted** with a key kept apart from
-the database, the name on the ID, document type, issuing country, expiry, the scores, at most the last four
-characters of the document number, a keyed HMAC fingerprint of the document number (so one ID can verify one
-account; it cannot be turned back into the number), and whether the ID's date of birth agreed with the profile.
-What it never keeps: camera frames, ID photos (except encrypted for at most 7 days while a human review is
-pending), the full document number, or the date of birth read from the ID. Purpose: **Fraud prevention, security
-and compliance** — never advertising, profiling or model training. Deleted with the account.
+### The one legal item Play does not ask about
 
 Some regions treat a face template as sensitive biometric data with its own rules (BIPA in Illinois, the GDPR's
 Article 9, India's DPDP Act). Play does not ask about it directly, but the launch countries do. Have a lawyer read
-`/legal/privacy` for the countries you list in.
-
----
-
-## Content rating (IARC questionnaire)
-
-Category: **Social networking / communication**. Answers for Hey:
-
-| Question | Answer |
-|---|---|
-| Violence — realistic, cartoon, or any depiction | No |
-| Sexuality or nudity | No |
-| Profanity or crude humour | No |
-| Controlled substances — drugs, alcohol, tobacco | No |
-| Gambling, simulated gambling, or real-money contests | No |
-| Horror or fear themes | No |
-| Does the app allow users to interact or communicate with each other? | **Yes** — one-to-one and group chat, voice and video calls |
-| Can users exchange user-generated content (text, photos, video, files)? | **Yes** |
-| Is that content moderated? | **Partly** — the server cannot read end-to-end encrypted content. Users can block and report; a report discloses only the messages the reporter chooses, and the operator can suspend an account (`python -m app.tools.reports`). Say exactly this in the free-text box — do not claim pre-moderation you do not have |
-| Can users share their current location with other users? | **No** — location never leaves the phone |
-| Does the app let users purchase digital goods? | No |
-| Does the app share the user's personal information with third parties? | No |
-| Does the app contain or link to any content that is unsuitable for children? | No |
-| Is the app a "news" app? | No |
-| Minimum age stated in your terms | 13 |
-
-Expected outcome: **ESRB Teen / PEGI 12 / USK 12 / IARC 12+** with the "Users Interact" interactive element,
-because of unmoderated user-to-user content. That is normal for a messenger and matches WhatsApp and Signal.
-
-Under **App content → Target audience and content**, choose **13 and over**. Do NOT opt into the Designed for
-Families programme: Hey's terms set 13 as the minimum and the server refuses a date of birth under 13.
-
+`/legal/privacy` **and the in-app biometric consent text** for the countries you list in - `docs/VERIFICATION.md` §6
+is the brief to hand them, and it flags that the consent text (version `2026-11`) was never updated when 7.1 added
+cross-account face comparison as a new purpose.
 ---
 
 ## Declarations Play demands
@@ -474,12 +353,18 @@ refused.
 ## Push notifications — not in this build
 
 Android ships **without push**. Notifications appear only while Hey is running with its WebSocket connected: close
-the app and messages wait silently until you open it again. The server's push support was APNs-only (iOS); the
-server engineer is adding FCM now.
+the app and messages wait silently until you open it again.
+
+**Update: the server half is done, the app half is not.** `server/app/fcm.py` exists — FCM HTTP v1, data-only
+messages that mirror the APNs payloads one for one — and `POST /api/push/register` now accepts
+`platform: Literal["ios", "android"]` (`server/app/schemas.py`). But there is still **no Firebase dependency in
+`app/build.gradle.kts`, no `google-services.json`, and nothing anywhere in `android/` that calls `push/register`**.
+So the conclusion below is unchanged; only the amount of work left has changed.
 
 Consequences for the store, today:
 
-- Do not promise notifications in the listing. The copy above does not.
+- Do not promise notifications in the listing. The copy in `docs/store/LISTING-COPY.md` does not — it states the
+  limitation outright, in the description, under "GOOD TO KNOW BEFORE YOU INSTALL".
 - `google-services.json` is **not needed to build** and the app does not have one. There is no
   `com.google.gms.google-services` plugin in `build.gradle.kts` and no Firebase dependency anywhere — verified
   for 8.0. Keep it that way until push is actually wired up, and keep the file out of git (`.gitignore` now lists
@@ -499,6 +384,10 @@ Consequences for the store, today:
 
 Work down this list. Do not skip the device tests: everything below the line was checked by reading the code and
 compiling what could be compiled without an Android SDK, never by running the app.
+
+> For the order to do this in **alongside** the server work, the legal pages, the App Store side and the listing
+> itself, see [`docs/store/PRE-SUBMIT.md`](../docs/store/PRE-SUBMIT.md). It sequences both stores and flags what must
+> be true before Submit; this list stays the Android-specific detail inside it.
 
 **Build**
 
@@ -536,18 +425,25 @@ compiling what could be compiled without an Android SDK, never by running the ap
 
 **Console**
 
-- [ ] Data safety form filled in from [above](#data-safety) — "encrypted in transit" is **Yes**, which is only
-      true while `network_security_config.xml` says `cleartextTrafficPermitted="false"`
-- [ ] Content rating questionnaire answered and the certificate issued
+- [ ] Data safety form filled in from [`docs/store/DATA-SAFETY.md`](../docs/store/DATA-SAFETY.md) Part 1 —
+      "encrypted in transit" is **Yes**, which is only true while `network_security_config.xml` says
+      `cleartextTrafficPermitted="false"`
+- [ ] Content rating questionnaire answered from
+      [`docs/store/CONTENT-RATING.md`](../docs/store/CONTENT-RATING.md) Part 1, and the certificate issued
 - [ ] Target audience: 13 and over; not in Designed for Families
-- [ ] App access: the review server and both review accounts ([blocker 2](#2-the-reviewer-cannot-use-the-app-without-a-server))
+- [ ] App access: the review server and both review accounts
+      ([blocker 2](#2-the-reviewer-cannot-use-the-app-without-a-server), and the text to paste is in
+      [`docs/store/REVIEW-NOTES.md`](../docs/store/REVIEW-NOTES.md) §1)
 - [ ] Privacy policy URL and account-deletion URL both load, with no `[placeholder]` left
       ([blocker 3](#3-the-three-legal-pages-must-be-reachable-and-finished))
 - [ ] Full-screen intent declaration answered
 - [ ] Foreground services: "does not use"
 - [ ] Ads: none. Advertising ID: not used
-- [ ] Listing text, 512 icon (no alpha), feature graphic, 8 screenshots
-- [ ] Countries chosen — and `/legal/privacy` read by a lawyer for each of them, because of the face template
+- [ ] Listing text from [`docs/store/LISTING-COPY.md`](../docs/store/LISTING-COPY.md); 512 icon (32-bit PNG **with**
+      alpha, artwork filling the square); feature graphic (no alpha); 4–8 screenshots composed at 1080 × 1920 with
+      their captions baked in
+- [ ] Countries chosen — and `/legal/privacy` **and the in-app biometric consent text** read by a lawyer for each of
+      them, because of the face template
 
 **On a real phone, release build, before you promote it**
 
@@ -585,9 +481,15 @@ compiling what could be compiled without an Android SDK, never by running the ap
 
 ---
 
-## Known limitations to keep out of the listing
+## Known limitations
 
-Honest list, so nobody writes a claim the app cannot keep:
+Honest list, so nobody writes a claim the app cannot keep.
+
+**Some of these are now stated in the listing itself** rather than merely kept out of it — items 1, 2, 6 and 9 below,
+plus the fact that on Android the person types the server address by hand. A user who discovers any of them after
+installing leaves a one-star review, and saying them out loud is on-brand for a privacy app. See
+`docs/store/LISTING-COPY.md`, "GOOD TO KNOW BEFORE YOU INSTALL". The rest stay out of the listing because they are
+implementation detail rather than expectation-setting.
 
 1. **No push.** Notifications only while the app is running (see above).
 2. **Calls do not survive backgrounding.** No foreground service (see above).
@@ -604,3 +506,10 @@ Honest list, so nobody writes a claim the app cannot keep:
    or Play for large screens until the screens have been laid out and tested in landscape.
 8. **A release build needs an https server.** Plain http is refused (that is what makes "encrypted in transit"
    true). A laptop server on a LAN therefore needs a tunnel, or a debug build.
+9. **No backups, and no forward secrecy yet.** Two things the app states plainly on its own Line page, and the
+   listing must therefore never contradict. *No backups:* "Your keys never leave this phone. If you uninstall Hey or
+   lose the phone, old messages can't be opened again, and a newly linked browser only sees messages from the moment
+   it was linked." *No double ratchet:* "Each message uses a fresh key, and the keys that receive messages change
+   every week. Someone who stole this phone's current keys could open up to the last two weeks of messages sent to
+   it. Hey doesn't use a double ratchet yet." Never write "perfect forward secrecy" or anything like it in a listing,
+   a press line or an investor deck while that sentence is in the app.

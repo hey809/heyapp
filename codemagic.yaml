@@ -20,7 +20,12 @@ workflows:
       - name: Install XcodeGen
         script: brew install xcodegen
       - name: Generate the Xcode project
-        script: xcodegen
+        script: |
+          set -e
+          xcodegen
+          # Everything after this assumes Hey.xcodeproj exists. If xcodegen fails quietly, the next step's
+          # error is "project not found", which reads like the repository is broken rather than this step.
+          test -d Hey.xcodeproj || { echo "xcodegen did not produce Hey.xcodeproj — check ios/project.yml"; exit 1; }
       - name: Compile (Simulator, no signing)
         script: |
           set -o pipefail
@@ -31,12 +36,22 @@ workflows:
       - name: Run the unit tests (Simulator)
         script: |
           set -o pipefail
+          # The simulator is chosen at run time, not pinned. A hard-coded 'iPhone 16' is what makes a working
+          # config fail months later with "Unable to find a device matching" the first time Codemagic updates
+          # its image — and the error arrives looking like a code problem. .github/workflows/ios.yml picks the
+          # device the same way; the two should stay in step.
+          NAME=$(xcrun simctl list devices available -j \
+            | jq -r 'first(.devices[][] | select(.isAvailable and (.name | test("^iPhone"))) | .name) // empty')
+          if [ -z "$NAME" ]; then
+            echo "No iPhone simulator on this Codemagic image. Available devices:"
+            xcrun simctl list devices available
+            exit 1
+          fi
+          echo "Using simulator: $NAME"
           xcodebuild -project Hey.xcodeproj -scheme Hey -configuration Debug \
-            -sdk iphonesimulator -destination 'platform=iOS Simulator,name=iPhone 16' \
+            -sdk iphonesimulator -destination "platform=iOS Simulator,name=$NAME" \
             CODE_SIGNING_ALLOWED=NO test 2>&1 | tee test.log | grep -E "error:|Test Suite|failed|BUILD (SUCCEEDED|FAILED)" || true
           grep -q "TEST SUCCEEDED" test.log
-          # If the log says "Unable to find a device matching", change the simulator name above to one the
-          # Codemagic image has (the build log lists them).
     artifacts:
       - ios/build.log
       - ios/test.log
@@ -75,6 +90,12 @@ workflows:
           set -e
           # 8.0 is build 19: App Store Connect refuses a build number that does not increase, so the offset must stay
           # at or above the last uploaded build. Bump it with every release.
+          #
+          # WARNING — do not upload from both Codemagic and GitHub Actions to the same App Store Connect
+          # record. Codemagic's BUILD_NUMBER and Actions' GITHUB_RUN_NUMBER are independent counters that
+          # both start at 1, and both add the same offset of 19. Codemagic build 1 and Actions run 1 would
+          # therefore both compute build 20, and App Store Connect rejects the second as a duplicate.
+          # Pick ONE upload path and stay on it. docs/RELEASE.md says why this matters and how to recover.
           sed -i '' "s|CURRENT_PROJECT_VERSION: \"[0-9]*\"|CURRENT_PROJECT_VERSION: \"$((BUILD_NUMBER + 19))\"|" project.yml
           # Written into the spec before xcodegen, so the built app really carries it (Info.plist HeyServerURL).
           sed -i '' "s|HEY_SERVER_URL: \"\"|HEY_SERVER_URL: \"$HEY_SERVER_URL\"|" project.yml

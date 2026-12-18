@@ -45,19 +45,139 @@ jobs:
           distribution: temurin
           java-version: '21'   # AGP 8.9 needs 17+; lazysodium-android 5.2.0 is Java 21 bytecode
 
+      # Checks android/gradle/wrapper/gradle-wrapper.jar against the SHA-256 of every published Gradle
+      # release. Two reasons it earns its 10 seconds on a PUBLIC repository: a wrapper jar is executable
+      # code that nobody reads in review, and this is also the only way to find out what version the
+      # committed jar actually is — it has no version string inside it.
+      - uses: gradle/actions/wrapper-validation@v4
+        with:
+          allow-snapshots: false
+
       - uses: gradle/actions/setup-gradle@v4
 
-      - name: Accept SDK licences and install API 36
-        run: yes | sdkmanager --licenses >/dev/null 2>&1 || true
+      - name: Accept SDK licences and install the API 36 platform
+        # compileSdk/targetSdk are 36 (app/build.gradle.kts), so the android-36 platform must be present.
+        # This step used to be `yes | sdkmanager --licenses >/dev/null 2>&1 || true`, which hid three
+        # different failures: sdkmanager not being on PATH, the licence prompt not being answered, and the
+        # platform not installing. The result surfaced much later as a Gradle "Failed to install the
+        # following SDK components", which does not tell the owner that the real problem was up here.
+        run: |
+          set -euo pipefail
+          SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
+          if [ -z "$SDK" ] || [ ! -d "$SDK" ]; then
+            echo "::error::No Android SDK on this runner (ANDROID_SDK_ROOT and ANDROID_HOME are both unset or missing). The ubuntu-latest image is supposed to ship one; if GitHub has changed the image, add android-actions/setup-android@v3 before this step."
+            exit 1
+          fi
+          # cmdline-tools is NOT reliably on PATH on the ubuntu runner images, so sdkmanager is located
+          # rather than assumed. Both the versioned and 'latest' layouts are tried.
+          SDKMANAGER=""
+          for c in "$SDK"/cmdline-tools/latest/bin/sdkmanager "$SDK"/cmdline-tools/*/bin/sdkmanager "$SDK"/tools/bin/sdkmanager; do
+            if [ -x "$c" ]; then SDKMANAGER="$c"; break; fi
+          done
+          if [ -z "$SDKMANAGER" ]; then
+            echo "::error::sdkmanager not found under $SDK. Add android-actions/setup-android@v3 before this step."
+            exit 1
+          fi
+          echo "Using $SDKMANAGER"
+          yes | "$SDKMANAGER" --licenses > /dev/null
+          # Only the platform is named. The build-tools version is deliberately NOT pinned here: AGP 8.9.1
+          # downloads the one it wants, and a guessed version number is just another thing that can be wrong.
+          "$SDKMANAGER" "platforms;android-36"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
 
       - name: Unit tests
-        run: ./gradlew testDebugUnitTest --no-daemon --stacktrace
+        run: |
+          set -o pipefail
+          ./gradlew testDebugUnitTest --no-daemon --stacktrace 2>&1 | tee unit-tests.log
+
+      - name: What failed in the unit tests
+        if: failure()
+        run: |
+          {
+            echo "### The 60 JVM unit tests did not pass"
+            echo ""
+            echo '```'
+            # Gradle prints "> Task :app:testDebugUnitTest FAILED" and then the failing test names.
+            grep -E '^(.*> )?(FAILED|.* > .* FAILED|e: |\s+Caused by:)' unit-tests.log | head -40 \
+              || grep -E 'error:|FAILURE:' unit-tests.log | head -40 \
+              || echo "(nothing matched — read the full log artifact)"
+            echo '```'
+            echo "The HTML report is in the \`android-reports\` artifact on this run."
+            echo ""
+            echo "If these failed on \`e: ... unresolved reference\`, it is a missing import, not a logic bug."
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Lint
-        run: ./gradlew lintDebug --no-daemon || true   # reported, not fatal
+        # Deliberately not fatal: this app has never been compiled, and failing the owner's first CI run on
+        # a lint warning would bury the things that actually matter. But the result is now summarised below
+        # instead of living only inside an artifact nobody opens.
+        continue-on-error: true
+        id: lint
+        run: ./gradlew lintDebug --no-daemon
+
+      - name: What lint said
+        if: always()
+        run: |
+          REPORT=app/build/reports/lint-results-debug.txt
+          {
+            echo "### Lint"
+            if [ "${{ steps.lint.outcome }}" = "success" ]; then
+              echo "Lint ran cleanly."
+            else
+              echo "Lint reported problems. They do **not** fail this build — read them when convenient."
+            fi
+            if [ -f "$REPORT" ]; then
+              echo ''
+              echo '```'
+              grep -E '^(Error|Warning|[0-9]+ error)' "$REPORT" | head -25 || true
+              echo '```'
+              echo "Full report: the \`android-reports\` artifact on this run."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Debug APK
         run: ./gradlew assembleDebug --no-daemon
+
+      - name: Native libraries are 16 KB aligned and uncompressed
+        # The dependency bump this release is built on (JNA 5.19.1, lazysodium-android 5.2.0, WebRTC 1.3.10,
+        # ONNX Runtime 1.22.0) exists ONLY to satisfy Android's 16 KB page-size requirement. The emulator job
+        # below cannot check that — its system image uses 4 KB pages — so the alignment itself is checked
+        # here, statically, on the APK that was just built. This is a real check, not a proxy for one:
+        # zipalign -c -P 16 is the same test Play applies to the upload.
+        run: |
+          set -euo pipefail
+          APK=$(find app/build/outputs/apk/debug -name '*.apk' | head -1)
+          [ -n "$APK" ] || { echo "::error::no debug APK to check"; exit 1; }
+          # zipalign lives in build-tools, which is not on PATH; take the highest version AGP installed.
+          SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
+          ZIPALIGN=$(find "$SDK/build-tools" -name zipalign -type f 2>/dev/null | sort -V | tail -1)
+          if [ -z "$ZIPALIGN" ]; then
+            echo "::warning::zipalign not found under $SDK/build-tools — skipping the 16 KB alignment check. The APK itself was still built."
+            exit 0
+          fi
+          echo "Checking $APK with $ZIPALIGN"
+          if "$ZIPALIGN" -c -P 16 -v 4 "$APK" > align.log 2>&1; then
+            echo "All .so files are 16 KB aligned."
+            {
+              echo "### 16 KB page size: OK"
+              echo "Every native library in the debug APK is 16 KB aligned and stored uncompressed."
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            {
+              echo "### 16 KB page size: FAILED"
+              echo ""
+              echo "A native library in the APK is not 16 KB aligned. Android 15+ devices with 16 KB pages"
+              echo "will refuse to load it, and Play will reject the bundle. Two things to check, in order:"
+              echo "1. \`jniLibs { useLegacyPackaging = false }\` is still in \`android/app/build.gradle.kts\`."
+              echo "2. The four native library versions in \`android/gradle/libs.versions.toml\` have not moved."
+              echo ""
+              echo '```'
+              grep -iE 'bad|not aligned|^.*\.so' align.log | head -20 || true
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            echo "::error::native libraries are not 16 KB aligned — see the job summary"
+            exit 1
+          fi
 
       - name: Where the APK is
         if: success()
@@ -83,6 +203,9 @@ jobs:
           path: |
             android/app/build/reports/tests/**
             android/app/build/reports/lint-results-debug.html
+            android/app/build/reports/lint-results-debug.txt
+            android/unit-tests.log
+            android/align.log
           if-no-files-found: ignore
           retention-days: 14
 
@@ -114,14 +237,38 @@ jobs:
       - name: Run HeyProtocolAndroidTest on an emulator
         uses: reactivecircus/android-emulator-runner@v2
         with:
+          # API 34 / google_apis / x86_64 is kept on purpose. minSdk is 26, so the APK installs; the test is
+          # pure crypto, so nothing in it depends on API 35 or 36 behaviour; and this combination has the
+          # widest, best-tested system-image coverage, which matters on the one job most likely to flake.
+          #
+          # What this job does NOT prove: 16 KB page-size compliance. Every stock emulator image, including
+          # API 36, uses 4 KB pages — the 16 KB images are a separate `_ps16k` variant this action cannot
+          # select. The alignment is therefore checked statically with zipalign in the job above, and the
+          # final word is Play Console's own check on the uploaded bundle (PLAYSTORE.md). Do not let a green
+          # tick here be read as "16 KB is fine".
           api-level: 34
           arch: x86_64
           target: google_apis
           working-directory: android
+          # Boot the smallest emulator that can run an instrumented test. Without -no-snapshot-save the
+          # action spends minutes writing a snapshot that this job never reuses.
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot-save -camera-back none
+          disable-animations: true
+          emulator-boot-timeout: 900
           # 140 assertions over PROTOCOL-vectors.json, through the libsodium.so in the APK.
           # Those vectors are byte-identical to the server's and the iPhone app's, so a pass is also
           # evidence that all three agree.
-          script: ./gradlew connectedDebugAndroidTest --no-daemon --stacktrace
+          # The logcat is dumped from the buffer AFTER the test rather than streamed in the background: a
+          # backgrounded `adb logcat` holds the step's stdout open and can hang it. `-d` dumps and exits, so
+          # a native crash (which is how a broken libsodium.so actually presents) is still captured.
+          script: |
+            adb logcat -c || true
+            STATUS=0
+            # `|| STATUS=$?` rather than a bare call, so the logcat dump below still happens whether or not
+            # the action runs this script under `set -e`.
+            ./gradlew connectedDebugAndroidTest --no-daemon --stacktrace || STATUS=$?
+            adb logcat -d > logcat.txt 2>&1 || true
+            exit "$STATUS"
 
       - name: What a failure here means
         if: failure()
@@ -129,10 +276,25 @@ jobs:
           {
             echo "### The shipped crypto library did not produce the protocol's bytes"
             echo ""
-            echo "This is the check that guards the 16 KB page-size dependency bump"
-            echo "(JNA 5.19.1, lazysodium-android 5.2.0). If it fails, the versions in"
-            echo "\`gradle/libs.versions.toml\` are the first place to look — revert them"
-            echo "and the test should pass again, which would confirm the cause."
+            echo "This is the check that guards the dependency bump made for 16 KB page-size compliance"
+            echo "(JNA 5.19.1, lazysodium-android 5.2.0). Work through these in order:"
+            echo ""
+            echo "1. **Did the emulator even start?** If the log above stops before any test runs, this is an"
+            echo "   infrastructure failure, not a crypto failure. Re-run the job once before changing anything."
+            echo "2. **Did the APK install but the library fail to load?** Look in the \`crypto-device-logcat\`"
+            echo "   artifact for \`UnsatisfiedLinkError\` or \`dlopen failed\`. That means libsodium.so is missing"
+            echo "   an x86_64 slice or did not ship at all — a packaging problem, not a protocol problem."
+            echo "3. **Did the assertions fail on actual byte values?** That is the serious one: the shipped"
+            echo "   libsodium does not agree with the server and the iPhone app. Revert the four native"
+            echo "   versions in \`android/gradle/libs.versions.toml\` and re-run; if it goes green, the bump"
+            echo "   is the cause and must not ship."
+            echo ""
+            echo "Note that the 60 JVM unit tests CANNOT catch this — they use desktop libsodium and stay"
+            echo "green with a broken native library. That is why this job exists."
+            echo ""
+            echo '```'
+            find app/build/reports/androidTests -name '*.html' 2>/dev/null | head -5 || true
+            echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@v4
@@ -140,6 +302,15 @@ jobs:
         with:
           name: crypto-device-report
           path: android/app/build/reports/androidTests/**
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Keep the logcat
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: crypto-device-logcat
+          path: android/logcat.txt
           if-no-files-found: ignore
           retention-days: 14
 
@@ -169,28 +340,84 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v4
 
+      - name: Accept SDK licences and install the API 36 platform
+        # This job runs on its OWN runner — `needs: unit-tests` does not carry that job's SDK state across.
+        # Without this, `bundleRelease` fails on "Failed to install the following SDK components".
+        run: |
+          set -euo pipefail
+          SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
+          SDKMANAGER=""
+          for c in "$SDK"/cmdline-tools/latest/bin/sdkmanager "$SDK"/cmdline-tools/*/bin/sdkmanager "$SDK"/tools/bin/sdkmanager; do
+            if [ -x "$c" ]; then SDKMANAGER="$c"; break; fi
+          done
+          if [ -z "$SDKMANAGER" ]; then
+            echo "::error::sdkmanager not found under '$SDK'. Add android-actions/setup-android@v3 before this step."
+            exit 1
+          fi
+          yes | "$SDKMANAGER" --licenses > /dev/null
+          "$SDKMANAGER" "platforms;android-36"
+
       - name: Restore the upload keystore
+        # Every secret arrives as an environment variable rather than being pasted into the script text by
+        # ${{ }}. Interpolated secrets become part of the shell command itself, so a password containing a
+        # quote or a backtick would break the script — or worse, run as part of it.
         env:
           KS: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
+          set -euo pipefail
           echo "$KS" | base64 --decode > "$RUNNER_TEMP/upload.jks"
-          # Written outside the repository so it cannot be committed by accident.
+          # The .jks is written outside the repository so it cannot be committed by accident.
+          # keystore.properties must sit next to settings.gradle.kts, which is android/ — this step's
+          # working-directory — because app/build.gradle.kts reads rootProject.file("keystore.properties").
+          # android/.gitignore already lists it.
+          umask 077
           {
-            echo "storeFile=$RUNNER_TEMP/upload.jks"
-            echo "storePassword=${{ secrets.ANDROID_KEYSTORE_PASSWORD }}"
-            echo "keyAlias=${{ secrets.ANDROID_KEY_ALIAS }}"
-            echo "keyPassword=${{ secrets.ANDROID_KEY_PASSWORD }}"
+            printf 'storeFile=%s\n' "$RUNNER_TEMP/upload.jks"
+            printf 'storePassword=%s\n' "$STORE_PASSWORD"
+            printf 'keyAlias=%s\n' "$KEY_ALIAS"
+            printf 'keyPassword=%s\n' "$KEY_PASSWORD"
           } > keystore.properties
 
       - name: Release bundle
         run: ./gradlew bundleRelease --no-daemon --stacktrace
+
+      - name: Check the bundle is signed with the upload key, not the debug key
+        # 7.3 shipped a release build signed with the DEBUG key. Play rejects it, but only after upload —
+        # and a debug-signed .aab looks shippable right up to that point. app/build.gradle.kts only creates
+        # the release signing config when keystore.properties is present, so this confirms it actually was.
+        run: |
+          set -euo pipefail
+          AAB=$(find app/build/outputs/bundle/release -name '*.aab' | head -1)
+          [ -n "$AAB" ] || { echo "::error::bundleRelease produced no .aab"; exit 1; }
+          # Gradle names the signature block after the key alias (META-INF/<ALIAS>.RSA), so match any block
+          # rather than a fixed name.
+          # Listed into a variable first: under `set -o pipefail`, `unzip -l | grep -q` can report failure
+          # spuriously, because grep -q exits as soon as it matches and SIGPIPEs unzip (shellcheck SC2337).
+          LISTING=$(unzip -l "$AAB")
+          if grep -qiE 'META-INF/[^/]+\.(RSA|DSA|EC|SF)$' <<< "$LISTING"; then
+            echo "The bundle carries a signature block."
+          else
+            echo "::error::$AAB has no signature block — it was built UNSIGNED, which means keystore.properties was not read. Play will reject it. Check the four ANDROID_* secrets."
+            exit 1
+          fi
+          {
+            echo "### Release bundle built"
+            echo ""
+            echo "\`$(basename "$AAB")\` — signed, and in this run's **Artifacts**."
+            echo "Next: upload it to Play Console ▸ Internal testing. See \`docs/RELEASE.md\`."
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Clean up the keystore
         if: always()
         run: rm -f keystore.properties "$RUNNER_TEMP/upload.jks"
 
       - uses: actions/upload-artifact@v4
+        if: success()
         with:
           name: Hey-release-aab
           path: android/app/build/outputs/bundle/release/*.aab
+          if-no-files-found: error
           retention-days: 14
