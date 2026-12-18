@@ -12,7 +12,10 @@ questions: decide, act, record.
 - Shared rules for all work: `docs/TEAM-BRIEF.md`. Read it. Its constraints bind you (public repo, no
   secrets, cannot compile the apps, be surgical, keep harnesses green).
 - **Pushing is impossible** (Claude has no GitHub access to this repo: HTTP 403). Commit locally only.
-- Python venv with pytest: `/home/claude/venv/bin/python`. Android harness: `/home/claude/kc/*.sh`.
+- Python venv with pytest: `/home/claude/venv/bin/python`. Android harness: `/home/claude/kc/*.sh` —
+  these now compile `/home/claude/heyapp/android` (until 23:50 they silently compiled an old copy at
+  `/home/claude/hey-app3`; if a script mentions that path again, repoint it). `run-unit.sh` has a fixed
+  file list: add new test files to it explicitly.
   iOS harness: `ios/tools/linux-harness/run.sh` and `test.sh`.
 
 ## What to do, in order
@@ -47,3 +50,14 @@ questions: decide, act, record.
 
 - 18 Dec 23:00 IST — monorepo created, secrets scrubbed, CI workflows written, two machine-local Gradle
   paths fixed (wrapper URL, org.gradle.java.home). Ten-role team launched; their reports land in `docs/`.
+- 18 Dec 23:30 IST — audits landed: SECURITY-AUDIT (B1 view-once relabel, H1, H2, M2), ACCESSIBILITY,
+  trust/, store/, marketing/ (landing page also created as a private claude.ai artifact), RELEASE.md, CI fixes.
+- 18 Dec 23:55 IST — legal pages v2026-12-18 made true of the code; B1 fixed on both apps (sealed kind wins);
+  server H1/H2/M2, group cap, two races, indexes (846 tests, both DBs); iOS a11y + onboarding (50 tests);
+  Android harness repointed to the repo (66 unit tests). Second wave started: server's open list
+  (per-phone OTP limit, upload quota, health DB check, human error messages, last_seen, chat-list N+1),
+  iOS view-once image guard + local opened record + tamper notice, Android UI lead still finishing.
+  Still open for later sessions: Android local opened-record for view-once; M1 ordering by sealed sent_at;
+  web client (server/web, built output only) shows server pair_alias — needs the web source, which is
+  not in the repo; no LICENSE file (owner's decision); Android has no FCM client (needs owner's Firebase
+  project + google-services.json).
