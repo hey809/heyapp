@@ -368,7 +368,11 @@ def test_a_7_0_database_gets_the_new_columns(tmp_path):
 def test_privacy_page_says_what_7_1_collects(client):
     t = " ".join(client.get("/legal/privacy").text.split())
     for needle in ("Date of birth", "never shown to other people", "at least 13", "compare the date of birth on it with the date of birth on your profile",
-                   "keyed fingerprint", "cannot be turned back into the number", "only one account",
+                   # 8.0 legal review: the page no longer says the fingerprint "cannot be turned back into the
+                   # number" with no qualification — HMAC over a 12-digit Aadhaar number is one-way only while
+                   # VERIFY_KEY stays secret, so the page now says "without that secret key" and explains that the
+                   # key is the protection. tests/test_legal_pages.py guards the retreat from the absolute claim.
+                   "keyed fingerprint", "without that secret key", "only one account",
                    "compare your face template with the templates of other accounts", "never store your Aadhaar number"):
         assert needle in t, needle
     # two 7.0 sentences that are no longer true

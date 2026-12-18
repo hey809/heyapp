@@ -30,8 +30,28 @@ from app.routers import legal
 # CHANGING A PAGE: give it a NEW dated version in app/routers/legal.py and ADD a line here. Never re-point a
 # version that is already out in the world — an app that recorded "2026-12-16" recorded the wording below.
 PUBLISHED: dict[str, dict[str, str]] = {
-    "privacy": {"2026-12-16": "67dfa5c2471a1c02"},  # 8.0
-    "terms": {"2026-12-16": "249a7b762f7adc4d"},  # 8.0
+    "privacy": {
+        "2026-12-16": "67dfa5c2471a1c02",  # 8.0
+        # 8.0 legal review: the wording now matches the code it describes, and three claims that were absolute
+        # became honest (a face template can yield a rough likeness; the document fingerprint is only as one-way as
+        # the key; a call's encryption cannot be checked by comparing safety numbers). Added: profile photos are not
+        # end-to-end encrypted, the limits of forward secrecy, a linked browser's weaker key storage, Twilio by
+        # name, what a call notification really carries, and how to withdraw biometric consent without losing the
+        # account. See docs/legal/REVIEW-NOTES.md.
+        # Plus the three the security audit (docs/SECURITY-AUDIT.md) asked for: view-once is not a lock (B1), what
+        # a deletion does about a file it cannot remove at that moment (H2), and the photo-visibility setting the
+        # image endpoint now really enforces (H1). Plus the trust review: place locks use location on the phone
+        # only, Notification previews, Android push not yet through Google, what Cloudflare sees, message length,
+        # and honest server-log retention.
+        # This digest was re-pointed several times on 18 Dec 2026 while the version was being written, BEFORE any
+        # server served it. Once a server has served 2026-12-18, it is frozen like 2026-12-16 above.
+        "2026-12-18": "b71c408008b35da4",
+    },
+    "terms": {
+        "2026-12-16": "249a7b762f7adc4d",  # 8.0
+        # 8.0 legal review: withdrawing biometric consent, the age constant, Notification previews.
+        "2026-12-18": "e68b38a7111cbda6",
+    },
 }
 
 
@@ -180,15 +200,26 @@ def test_a_7_3_database_gains_the_consent_columns(tmp_path):
     from sqlalchemy import text
     from sqlalchemy.ext.asyncio import create_async_engine
 
-    from app import db
+    from app import db, models  # noqa: F401  (importing models registers the tables on Base.metadata)
+    from app.db import Base
 
     async def run():
         eng = create_async_engine(f"sqlite+aiosqlite:///{tmp_path}/old.db")
         async with eng.begin() as conn:
-            await conn.execute(text("CREATE TABLE users (id VARCHAR(32) PRIMARY KEY, name VARCHAR(80))"))
+            # The three tables an upgrading database already has, each missing the columns 8.0 adds. `username` and
+            # `alias_code` are on `users` because a real 7.3 table has them, and since v8.0 `add_missing_columns`
+            # creates their unique indexes on EVERY dialect, not just SQLite.
+            await conn.execute(text(
+                "CREATE TABLE users (id VARCHAR(32) PRIMARY KEY, name VARCHAR(80), username VARCHAR(32), "
+                "alias_code VARCHAR(16))"
+            ))
             await conn.execute(text("CREATE TABLE verify_state (user_id VARCHAR(32) PRIMARY KEY)"))
             await conn.execute(text("CREATE TABLE verify_sessions (id VARCHAR(32) PRIMARY KEY)"))
             await conn.execute(text("INSERT INTO users (id, name) VALUES ('u1', 'Old Person')"))
+            # Exactly the order `init_db` uses, and since v8.0 the order MATTERS: `add_missing_columns` now creates
+            # indexes on `connections`, `messages`, `group_messages` and `devices`, so every table has to exist
+            # before it runs. `create_all` skips the three tables above, so they stay as an old database left them.
+            await conn.run_sync(Base.metadata.create_all)
             await db.add_missing_columns(conn)
             await db.add_missing_columns(conn)  # running it again changes nothing
             cols = {r[1] for r in (await conn.execute(text("PRAGMA table_info(users)"))).all()}
@@ -327,13 +358,17 @@ PRIVACY_DECLARES = [
     ("server logs", "Server logs"),
     # verification
     ("face template", "face template"),
-    ("face template is not a photo", "cannot be turned back into a photograph"),
+    # The page used to say the template "cannot be turned back into a photograph". It now says what is true: Hey
+    # never does it, the template is encrypted, and a rough likeness can be rebuilt from numbers of this kind by
+    # someone with the tools. tests/test_legal_pages.py guards the retreat from the absolute claim.
+    ("face template is not a photo", "It is not a photograph"),
     ("encrypted template", "encrypted with a key that is kept apart from the database"),
     ("id images retention", "at most 7 days"),
     ("name from the ID", "the name on your ID"),
     ("dob from the ID", "compare the date of birth on it with the date of birth on your profile"),
     ("document fingerprint", "keyed fingerprint"),
-    ("fingerprint is one-way", "cannot be turned back into the number"),
+    # Likewise: HMAC over a 12-digit Aadhaar number is one-way only while the key is secret.
+    ("fingerprint is one-way while the key is secret", "without that secret key"),
     ("one ID one account", "only one account"),
     ("duplicate face check", "compare your face template with the templates of other accounts"),
     ("no automatic block", "never blocked automatically"),
@@ -370,8 +405,10 @@ def test_the_privacy_page_declares_what_8_0_collects(client, what, needle):
 def test_the_privacy_page_has_a_what_hey_cannot_see_section(client):
     t = " ".join(client.get("/legal/privacy").text.split())
     assert "What Hey cannot see" in t
-    for needle in ("the contents of your messages", "what is said or shown in a call",
-                   "your face from the face template"):
+    # The headings of the section's bullets. The intro used to repeat them in a sentence; it now says where the
+    # limits of each promise are instead, and each promise is made (and bounded) in its own bullet.
+    for needle in ("The contents of your messages.", "What is said or shown in a call.",
+                   "Your face, from the face template."):
         assert needle in t, needle
 
 

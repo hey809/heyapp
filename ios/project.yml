@@ -93,6 +93,9 @@ targets:
         # Every top bar is Ink (DESIGN.md): light status-bar content everywhere.
         UIViewControllerBasedStatusBarAppearance: false
         UIStatusBarStyle: UIStatusBarStyleLightContent
+        # The app draws a light theme only (HeyApp forces it). Without this, the launch screen, photo picker
+        # and share sheets still switch to dark around it.
+        UIUserInterfaceStyle: Light
         # Fonts copied from the Android app (Hey/Resources/Fonts), registered here.
         UIAppFonts:
           - BricolageGrotesque-Bold.ttf
@@ -112,7 +115,7 @@ targets:
           - CFBundleURLName: co.peacehaven.hey
             CFBundleURLSchemes:
               - hey
-        NSCameraUsageDescription: Hey uses the camera for video calls, photos you send, scanning codes, the view-once room check and identity verification — a face check and photos of your ID, which your Hey server checks and then deletes.
+        NSCameraUsageDescription: Hey uses the camera for video calls, photos and videos you send, scanning invite codes, checking the room before a view-once photo opens, and the optional identity check — a face check and photos of your ID, which your Hey server checks and then deletes.
         NSMicrophoneUsageDescription: Hey uses the microphone for calls and voice notes.
         NSPhotoLibraryAddUsageDescription: Hey saves photos and videos you choose to keep to your library.
         NSLocationWhenInUseUsageDescription: Hey checks where you are only to open chats you locked to a place. Your location never leaves this phone.
