@@ -23,6 +23,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.BiasAbsoluteAlignment
@@ -93,7 +94,10 @@ fun CipherField(
     density: Float = 1f,
     interactive: Boolean = true,
 ) {
-    if (preset == CipherPreset.Mini) MiniField(modifier) else StreamField(modifier, preset, density)
+    // 8.1: pure decoration, hidden from screen readers. The first emulator run's accessibility tree began with the
+    // digits themselves ("1 0 0 1 1 0 1 …") — a TalkBack user would have heard them before any content.
+    val hidden = modifier.clearAndSetSemantics { }
+    if (preset == CipherPreset.Mini) MiniField(hidden) else StreamField(hidden, preset, density)
 }
 
 // ---- palette (dark surfaces only) --------------------------------------------------------------------

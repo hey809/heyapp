@@ -34,6 +34,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -146,14 +148,19 @@ fun OnlineDot(avatarSize: Dp, ring: Color = HeyColors.White, modifier: Modifier 
 
 @Composable
 fun Logo(size: Dp = 56.dp, light: Boolean = false) {
+    // 8.1: read as just "Hey". The seal inside it was announced as "Verified" — on the welcome screen, before anyone
+    // has verified anything, which is the wrong thing for this app to say even by accident. And the wordmark is a
+    // logo, not text: Dp.toSp() cancels the font scale, so large text cannot push it out of its square.
+    val wordmark = with(LocalDensity.current) { (size * 0.38f).toSp() }
     Box(
         Modifier
             .size(size)
             .clip(RoundedCornerShape(size * 0.3f))
-            .background(if (light) HeyColors.White else HeyColors.Ink),
+            .background(if (light) HeyColors.White else HeyColors.Ink)
+            .clearAndSetSemantics { contentDescription = "Hey" },
         contentAlignment = Alignment.Center,
     ) {
-        T("hey", size = (size.value * 0.38f).sp, weight = FontWeight.Bold, family = Display, color = if (light) HeyColors.Ink else HeyColors.White)
+        T("hey", size = wordmark, weight = FontWeight.Bold, family = Display, color = if (light) HeyColors.Ink else HeyColors.White)
         Box(Modifier.align(Alignment.TopEnd).padding(size * 0.14f)) { SealBadge(size * 0.2f) }
     }
 }

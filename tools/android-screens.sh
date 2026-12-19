@@ -90,8 +90,10 @@ if [ "${HEY_CI_SERVER:-}" = "1" ]; then
   if tap_text '^create account$'; then
     shot signup-phone
     type_into '^phone number$' 9000000001 && shot signup-number
-    adb shell input keyevent KEYCODE_ESCAPE; sleep 1
-    tap_text 'i agree' && shot signup-terms-ticked
+    # Hide the keyboard only if it is up (BACK with no keyboard would leave the screen), then tick the box by its
+    # own description — tapping the sentence can land on the Terms link and open the browser.
+    adb shell dumpsys input_method | grep -q 'mInputShown=true' && adb shell input keyevent KEYCODE_BACK; sleep 1
+    tap_text '^tick the box' && shot signup-terms-ticked
     if tap_text '^continue$'; then
       shot signup-code 4
       code=$(code_on_screen); log "demo code on screen: ${code:-none}"
@@ -102,7 +104,7 @@ if [ "${HEY_CI_SERVER:-}" = "1" ]; then
         tap_text '^continue$' && shot after-code-continue 5
         type_into '(full name|your name|^name)' Asha%sRao && shot profile-name
         type_into 'username' asha_ci && shot profile-username
-        adb shell input keyevent KEYCODE_ESCAPE; sleep 1
+        adb shell dumpsys input_method | grep -q 'mInputShown=true' && adb shell input keyevent KEYCODE_BACK; sleep 1
         shot profile-filled
         tap_text '^(continue|next|save)$' && shot after-profile 5
         tap_text '^(continue|next|skip|verify later|later|not now)$' && shot next-1 4
