@@ -78,7 +78,31 @@ type_into() {
 # A six-digit code visible on screen (demo sign-in codes are shown in the app), or empty.
 code_on_screen() {
   adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1
-  adb exec-out cat /sdcard/ui.xml 2>/dev/null | grep -oE 'text="[^"]*\b[0-9]{6}\b[^"]*"' | grep -oE '\b[0-9]{6}\b' | head -1
+  # Text values only, and never inside an HTML entity (the India flag is &#127470;&#127475; — "127470" is not a code).
+  adb exec-out cat /sdcard/ui.xml 2>/dev/null | python3 -c '
+import re, sys
+for t in re.findall(r"text=\"([^\"]*)\"", sys.stdin.read()):
+    t = re.sub(r"&#\d+;", " ", t)
+    m = re.search(r"(?<!\d)(\d{6})(?!\d)", t)
+    if m: print(m.group(1)); break
+'
+}
+
+# Tap the first checkable control (a checkbox or switch) on screen.
+tap_checkable() {
+  adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1 || return 1
+  local coords
+  coords=$(adb exec-out cat /sdcard/ui.xml 2>/dev/null | python3 -c '
+import re, sys
+for n in re.findall(r"<node [^>]*>", sys.stdin.read()):
+    if "checkable=\"true\"" in n:
+        b = re.search(r"bounds=\"\[(\d+),(\d+)\]\[(\d+),(\d+)\]\"", n)
+        if b:
+            x1, y1, x2, y2 = map(int, b.groups()); print((x1 + x2) // 2, (y1 + y2) // 2); break
+')
+  [ -n "$coords" ] || { log "no checkable control"; return 1; }
+  log "tap checkable at $coords"
+  adb shell input tap $coords
 }
 
 adb shell am start -W -n "$PKG/.MainActivity" >/dev/null 2>&1
@@ -93,7 +117,7 @@ if [ "${HEY_CI_SERVER:-}" = "1" ]; then
     # Hide the keyboard only if it is up (BACK with no keyboard would leave the screen), then tick the box by its
     # own description — tapping the sentence can land on the Terms link and open the browser.
     adb shell dumpsys input_method | grep -q 'mInputShown=true' && adb shell input keyevent KEYCODE_BACK; sleep 1
-    tap_text '^tick the box' && shot signup-terms-ticked
+    tap_checkable && shot signup-terms-ticked
     if tap_text '^continue$'; then
       shot signup-code 4
       code=$(code_on_screen); log "demo code on screen: ${code:-none}"
