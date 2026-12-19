@@ -122,11 +122,10 @@ if [ "${HEY_CI_SERVER:-}" = "1" ]; then
     if tap_text '^continue$'; then
       shot signup-code 4
       code=$(code_on_screen); log "demo code on screen: ${code:-none}"
-      if [ -n "$code" ]; then
-        # The code field takes focus on this screen; type straight in (a label match hit "country code" before).
-        adb shell input text "$code"
+      # Demo mode offers "Skip for now", which signs in with the demo code (a real server never shows it).
+      if [ -n "$code" ] || tap_text '^skip for now$'; then
+        if [ -n "$code" ]; then adb shell input text "$code"; tap_text '^verify$'; fi
         shot after-code 5
-        tap_text '^continue$' && shot after-code-continue 5
         type_into '(full name|your name|^name)' Asha%sRao && shot profile-name
         type_into 'username' asha_ci && shot profile-username
         adb shell dumpsys input_method | grep -q 'mInputShown=true' && adb shell input keyevent KEYCODE_BACK; sleep 1
