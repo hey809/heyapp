@@ -182,7 +182,7 @@ fun disappearLabel(seconds: Int): String = DisappearOptions.firstOrNull { it.fir
 class HeyViewModel(app: Application) : AndroidViewModel(app) {
 
     private val prefs = app.getSharedPreferences("hey", Context.MODE_PRIVATE)
-    private val api = Api(prefs.getString("server", "") ?: "", prefs.getString("token", null))
+    private val api = Api(savedOrBuiltInServer(), prefs.getString("token", null))
 
     /** True while the app is visible on screen. Used to decide between in-app toast and system notification. */
     var isInForeground = false
@@ -268,7 +268,11 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
     fun changePin(pin: String) { lock.setPin(pin); showToast("PIN changed") }
 
     // ---- sign-in -----------------------------------------------------------------------
-    var server by mutableStateOf(prefs.getString("server", "") ?: "")
+    var server by mutableStateOf(savedOrBuiltInServer())
+
+    /** The address this phone last used, else the one built into this build (`hey.serverUrl`), else blank. */
+    private fun savedOrBuiltInServer(): String =
+        prefs.getString("server", "")?.takeIf { it.isNotBlank() } ?: BuildConfig.SERVER_URL
     var countryCode by mutableStateOf(prefs.getString("cc", "+91") ?: "+91")
     var phone by mutableStateOf("")
     var demoCode by mutableStateOf<String?>(null)

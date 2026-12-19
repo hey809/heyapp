@@ -64,6 +64,11 @@ android {
         buildConfigField("String", "FIREBASE_APP_ID", buildConfigString(firebaseValue("hey.firebase.appId")))
         buildConfigField("String", "FIREBASE_API_KEY", buildConfigString(firebaseValue("hey.firebase.apiKey")))
         buildConfigField("String", "FIREBASE_SENDER_ID", buildConfigString(firebaseValue("hey.firebase.senderId")))
+        // 8.1: the Hey server this build talks to, as iOS does with HEY_SERVER_URL. Set `hey.serverUrl=https://…` in
+        // local.properties, or pass -Phey.serverUrl=… (CI passes the HEY_SERVER_URL secret). With it set, a new user
+        // never sees a "Server address" box — nobody installing a messenger from Play knows what one is. Empty
+        // (the default) keeps the old behaviour: the address is typed on the welcome screen.
+        buildConfigField("String", "SERVER_URL", buildConfigString(firebaseValue("hey.serverUrl")))
     }
 
     signingConfigs {

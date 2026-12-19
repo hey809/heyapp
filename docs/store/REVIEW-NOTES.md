@@ -1,7 +1,8 @@
 # Review notes — what the human reviewer reads
 
-Two reviewers, two different problems. The Play reviewer's first problem is that Hey asks for a **server address** and
-they have none. The App Store reviewer's first problem is the **government ID**: a messenger that photographs an
+Two reviewers, two different problems. *(8.1: both apps now have the server address built in — Android through
+`hey.serverUrl` / the `HEY_SERVER_URL` CI secret, iOS through `HEY_SERVER_URL` — so neither reviewer sees a server
+address box. Build the store bundles with it set; CI refuses to build a release without it.)* The App Store reviewer's first problem is the **government ID**: a messenger that photographs an
 identity document looks, for about ten seconds, exactly like something that should be rejected under 5.1.1(ii). Both
 notes below solve their reader's problem in the first paragraph.
 
@@ -42,22 +43,19 @@ Choose **"All functionality is restricted"** and add one instruction with the fo
 server-address screen first, so the address comes first.
 
 ```
-Hey connects to a Hey server. There is no default server — the person running Hey chooses one, and the app asks for
-its address on the first screen. For review, please use the server we keep running for you:
+This build connects to our Hey server, which we keep running for review. Please sign in with:
 
-  Server address:  https://<server>
   Account 1:       phone <phone 1>, code <code 1>   ("Review One")
   Account 2:       phone <phone 2>, code <code 2>   ("Review Two")
 
 No SMS is sent to those two numbers; the code is fixed and always accepted.
 
 HOW TO SIGN IN
-1. On the first screen, type the server address above and continue.
-2. Choose "Log in" (both accounts already exist).
-3. Pick the country code shown in the number above and type the rest of the digits.
-4. TICK the checkbox "I agree to the Terms and Privacy Policy". Continue stays disabled until it is ticked. Both
+1. On the first screen, choose "Log in" (both accounts already exist).
+2. Pick the country code shown in the number above and type the rest of the digits.
+3. TICK the checkbox "I agree to the Terms and Privacy Policy". Continue stays disabled until it is ticked. Both
    words in that row are links to the pages this listing points at.
-5. Tap Continue, then type the code.
+4. Tap Continue, then type the code.
 
 The two accounts are already connected to each other and already verified, so a chat is open straight away.
 

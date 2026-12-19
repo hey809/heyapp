@@ -1,5 +1,6 @@
 package co.peacehaven.hey.ui.screens
 
+import co.peacehaven.hey.BuildConfig
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -49,6 +50,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalDensity
@@ -288,6 +290,13 @@ fun WelcomeScreen(vm: HeyViewModel) {
     Column(Modifier.fillMaxSize().background(HeyColors.Surface).imePadding()) {
         Box(Modifier.fillMaxWidth().weight(0.5f).background(HeyColors.Ink)) {
             CipherField(Modifier.matchParentSize(), preset = CipherPreset.Full)
+            // 8.1 (first emulator screenshots): the falling digits ran through the headline and subtitle. The lower
+            // part of this panel, where the text sits, fades to solid Ink; the digits stay visible above it.
+            Box(
+                Modifier.matchParentSize().background(
+                    Brush.verticalGradient(0f to Color.Transparent, 0.45f to HeyColors.Ink.copy(alpha = 0.85f), 0.62f to HeyColors.Ink)
+                )
+            )
             Column(Modifier.fillMaxSize().statusBarsPadding().padding(start = 24.dp, end = 24.dp, top = 20.dp, bottom = 24.dp)) {
                 Logo(56.dp, light = true)
                 Spacer(Modifier.weight(1f))
@@ -329,7 +338,7 @@ fun WelcomeScreen(vm: HeyViewModel) {
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Done),
                             modifier = Modifier.fillMaxWidth(),
                         )
-                    } else {
+                    } else if (showServerRow(server)) {
                         ServerRow(server, onChange = { showServerField = true; vm.invalidateServer() })
                     }
                     FieldError(vm.error)
@@ -414,6 +423,11 @@ fun PhoneScreen(vm: HeyViewModel) {
         } else {
             Box(Modifier.fillMaxWidth().weight(0.42f).background(HeyColors.Ink)) {
                 CipherField(Modifier.matchParentSize(), preset = CipherPreset.Full)
+                Box(  // 8.1: the same fade behind the title as on the welcome screen
+                    Modifier.matchParentSize().background(
+                        Brush.verticalGradient(0f to Color.Transparent, 0.45f to HeyColors.Ink.copy(alpha = 0.85f), 0.62f to HeyColors.Ink)
+                    )
+                )
                 Column(Modifier.fillMaxSize().statusBarsPadding()) {
                     Row(Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                         IconBtn(Icons.AutoMirrored.Outlined.ArrowBack, "Back to Log in or Create account", { vm.backToWelcome() }, tint = HeyColors.White)
@@ -471,7 +485,7 @@ fun PhoneScreen(vm: HeyViewModel) {
                             keyboardActions = KeyboardActions(onNext = { /* focus moves to phone field */ }),
                             modifier = Modifier.fillMaxWidth(),
                         )
-                    } else {
+                    } else if (showServerRow(server)) {
                         ServerRow(server, onChange = { showServerField = true; vm.invalidateServer() })
                     }
 
@@ -550,6 +564,12 @@ fun PhoneScreen(vm: HeyViewModel) {
         }
     }
 }
+
+/**
+ * 8.1: a store build with its server built in (`hey.serverUrl`) shows no server row at all — an address means
+ * nothing to the people these screens are for. Debug builds keep it, to point at a laptop while testing.
+ */
+private fun showServerRow(server: String): Boolean = BuildConfig.DEBUG || BuildConfig.SERVER_URL.isBlank() || server != BuildConfig.SERVER_URL
 
 /** The server address, collapsed: "Server · host" and a Change action. */
 @Composable

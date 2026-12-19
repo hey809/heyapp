@@ -87,10 +87,12 @@ all is new, and it is one button:
 
 `./gradlew test` (60 fast JVM tests) stays exactly as useful as it was, and exactly as blind to the native library.
 
-### 2. The reviewer cannot use the app without a server
+### 2. Build the store bundle with the server address built in
 
-Hey asks for a server address on its first screen. A Play reviewer with no address sees a dead end and the app is
-rejected as broken. You must give them one, under **App content → App access → All functionality is restricted**:
+**8.1:** set `hey.serverUrl=https://your-server` in `local.properties` (or the `HEY_SERVER_URL` secret for CI, which
+refuses to build a release without it). With it set, nobody — user or reviewer — sees a "Server address" box; a debug
+build still shows one, for pointing at a laptop. Without it, the first screen is a server address box, a Play
+reviewer with no address sees a dead end, and the app is rejected as broken. You must give them one, under **App content → App access → All functionality is restricted**:
 
 **The text to paste is in [`docs/store/REVIEW-NOTES.md`](../docs/store/REVIEW-NOTES.md) §1**, written out in full with
 the sign-in steps, where Report / Block / Delete account are, and the two behaviours a reviewer would otherwise file as
@@ -498,7 +500,7 @@ compiling what could be compiled without an Android SDK, never by running the ap
 
 **On a real phone, release build, before you promote it**
 
-- [ ] Fresh install → set a PIN → server address → Create account → **Continue is dead until the Terms box is
+- [ ] Fresh install → Create account → **Continue is dead until the Terms box is
       ticked**, and the box is empty when you get there
 - [ ] Tap "Terms" and "Privacy Policy" in that row: both open the server's pages in a browser
 - [ ] Sign in, sign out, sign in **as the other account**: no chats, pins, mutes, cleared chats, avatars or
