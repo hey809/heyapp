@@ -25,6 +25,7 @@ google-services.json
 *service-account*.json
 *credentials*.json
 fcm-*.json
+*-firebase-adminsdk-*.json   # the service-account key Firebase downloads (named <project>-firebase-adminsdk-xxxx.json)
 secrets.properties
 
 # ─────────────────────────────────────────────────────────────────────────────

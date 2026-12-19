@@ -54,6 +54,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
@@ -262,6 +267,10 @@ fun CallScreen(vm: HeyViewModel, call: Call) {
         connected -> if (linkState == "Connected") durationText(seconds * 1000) else linkState
         else -> "Ending…"
     }
+    // What TalkBack says for the status (ACCESSIBILITY.md A11). The same words, except that once the call is
+    // connected it says "Connected" rather than the running time — the time changes every second, and a live region
+    // that changed every second would talk over the call.
+    val spokenStatus = if (connected && linkState == "Connected") "Connected" else status
 
     // In PiP mode, show only the remote video — no controls, no overlays
     if (isInPip) {
@@ -329,7 +338,14 @@ fun CallScreen(vm: HeyViewModel, call: Call) {
                 )
                 if (person?.verified == true) SealBadge(20.dp, Modifier.padding(start = 8.dp), color = HeyColors.BrassBright)
             }
-            T(status, Modifier.padding(top = 6.dp), size = 15.sp, color = HeyColors.OnDarkMuted, maxLines = 1)
+            T(
+                status,
+                Modifier.padding(top = 6.dp).semantics {
+                    contentDescription = spokenStatus
+                    liveRegion = LiveRegionMode.Polite // announced when it changes: ringing → connected → ending
+                },
+                size = 15.sp, color = HeyColors.OnDarkMuted, maxLines = 1,
+            )
             if (maskLine != null && !(ringing && call.incoming)) {
                 // video calls have no room for one more round control: the line itself opens the mask picker
                 Row(
@@ -461,7 +477,8 @@ private fun LabeledCallButton(icon: ImageVector, label: String, bg: Color, onCli
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         RoundCallButton(icon, label, bg, 68.dp, onClick)
         Spacer(Modifier.height(10.dp))
-        T(label, size = HeyType.Secondary, weight = FontWeight.Medium, color = HeyColors.OnDarkMuted)
+        // The button above already says [label]; without this TalkBack reads it twice ("Decline… Decline", A12).
+        T(label, Modifier.clearAndSetSemantics {}, size = HeyType.Secondary, weight = FontWeight.Medium, color = HeyColors.OnDarkMuted)
     }
 }
 

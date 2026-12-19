@@ -7,6 +7,7 @@ import androidx.security.crypto.MasterKey
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import co.peacehaven.hey.net.ViewOnceRecord
 
 /**
  * What this phone keeps for end-to-end encryption (PROTOCOL.md §1), never sent anywhere:
@@ -81,6 +82,7 @@ class KeyStore(context: Context, private val crypto: HeyCrypto) {
             .putLong(SPK_AT, now)
             .commit()
         idxCache = null
+        openedCache = null // the clear() above took the previous account's view-once record with its keys
         return true
     }
 
@@ -193,6 +195,33 @@ class KeyStore(context: Context, private val crypto: HeyCrypto) {
     fun wipe() {
         prefs.edit().clear().commit()
         idxCache = null
+        openedCache = null
+    }
+
+    // ---- view-once photos this account has opened on this phone (net/ViewOnceRecord.kt) ------------------------------
+    //
+    // Kept HERE, beside the keys, on purpose: same lifecycle. A plain sign-out does not touch this store, so signing out
+    // and back in cannot reset it; a different account signing in clears it in ensureKeys; the wipe clears it above.
+
+    /** Decoded once and kept in memory: it is consulted for every message the server sends. */
+    private var openedCache: List<Long>? = null
+
+    /** Ids of the view-once photos [owner] has opened on this phone. */
+    @Synchronized
+    fun openedViewOnce(): Set<Long> = openedList().toSet()
+
+    private fun openedList(): List<Long> =
+        openedCache ?: ViewOnceRecord.decode(prefs.getString(VIEW_ONCE, null)).also { openedCache = it }
+
+    /**
+     * Remembers that view-once photo [messageId] has been shown. Written with commit(), not apply(): this has to
+     * reach the disk even if the app is killed a moment later. Call it off the main thread.
+     */
+    @Synchronized
+    fun recordViewOnceOpened(messageId: Long) {
+        val next = ViewOnceRecord.add(openedList(), messageId)
+        prefs.edit().putString(VIEW_ONCE, ViewOnceRecord.encode(next)).commit()
+        openedCache = next
     }
 
     companion object {
@@ -209,6 +238,7 @@ class KeyStore(context: Context, private val crypto: HeyCrypto) {
         private const val PREV_SPK_UNTIL = "prev_spk_until"
         private const val REGISTERED = "registered"
         private const val TOFU = "tofu:"
+        private const val VIEW_ONCE = "viewonce_opened"
 
         const val ROTATE_MS = 7L * 24 * 3600 * 1000
         const val KEEP_PREVIOUS_MS = 14L * 24 * 3600 * 1000

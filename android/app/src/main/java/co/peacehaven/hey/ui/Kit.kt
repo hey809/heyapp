@@ -205,7 +205,9 @@ fun ListRow(
             .fillMaxWidth()
             .background(if (selected) HeyColors.CobaltSoft else Color.Transparent)
             .then(
-                if (onClick != null || onLongClick != null) Modifier.combinedClickable(role = Role.Button, onClick = { onClick?.invoke() }, onLongClick = onLongClick)
+                // Role.Button only when a tap does something: a long-press-only row was announced as a button whose
+                // tap did nothing (ACCESSIBILITY.md A12).
+                if (onClick != null || onLongClick != null) Modifier.combinedClickable(role = if (onClick != null) Role.Button else null, onClick = { onClick?.invoke() }, onLongClick = onLongClick)
                 else Modifier
             )
             .heightIn(min = HeySpace.RowHeight)
@@ -333,7 +335,7 @@ fun SearchField(value: String, onChange: (String) -> Unit, placeholder: String, 
     ) {
         Icon(Icons.Outlined.Search, contentDescription = null, tint = HeyColors.Slate, modifier = Modifier.size(20.dp))
         Box(Modifier.weight(1f)) {
-            if (value.isEmpty()) T(placeholder, size = HeyType.Body, color = HeyColors.SlateLight, maxLines = 1)
+            if (value.isEmpty()) T(placeholder, size = HeyType.Body, color = HeyColors.Slate, maxLines = 1) // Slate on Ground: 5.41:1 (SlateLight was 4.34:1, A6)
             BasicTextField(
                 value = value, onValueChange = onChange, singleLine = true,
                 textStyle = androidx.compose.ui.text.TextStyle(fontFamily = Body, fontSize = HeyType.Body, color = HeyColors.Ink),

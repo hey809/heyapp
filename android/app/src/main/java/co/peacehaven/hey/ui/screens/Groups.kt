@@ -97,6 +97,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
@@ -262,7 +263,7 @@ private fun GroupField(
             .background(HeyColors.Ground)
             .padding(horizontal = 16.dp, vertical = 15.dp),
     ) {
-        if (value.isEmpty()) T(placeholder, size = HeyType.Body, color = HeyColors.SlateLight, maxLines = 1)
+        if (value.isEmpty()) T(placeholder, size = HeyType.Body, color = HeyColors.Slate, maxLines = 1) // Slate on Ground: 5.41:1 (SlateLight was 4.34:1, A6)
         BasicTextField(
             value = value,
             onValueChange = onChange,
@@ -630,12 +631,15 @@ fun GroupInfoScreen(vm: HeyViewModel, groupId: String) {
                                         .semantics { if (g.isAdmin) contentDescription = "Change group photo" },
                                 ) { GroupAvatar(vm, g, 96.dp) }
                                 if (g.isAdmin) {
+                                    // Decoration only (ACCESSIBILITY.md A10). It was a second, unnamed 26 dp button doing
+                                    // what the named avatar above already does. With no click of its own, a tap on it
+                                    // falls through to the avatar, and TalkBack does not stop on it.
                                     Box(
                                         Modifier
                                             .align(Alignment.BottomEnd)
                                             .size(26.dp)
+                                            .clearAndSetSemantics {}
                                             .clip(CircleShape)
-                                            .clickable(role = Role.Button, onClick = changePhoto)
                                             .background(HeyColors.Surface)
                                             .padding(2.dp)
                                             .clip(CircleShape)
@@ -1111,7 +1115,7 @@ fun GroupChatScreen(vm: HeyViewModel, groupId: String) {
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Box(Modifier.weight(1f).padding(vertical = 13.dp)) {
-                                    if (text.isEmpty()) T("Message", size = HeyType.Body, color = HeyColors.SlateLight, maxLines = 1)
+                                    if (text.isEmpty()) T("Message", size = HeyType.Body, color = HeyColors.Slate, maxLines = 1) // Slate on Ground: 5.41:1 (SlateLight was 4.34:1, A6)
                                     BasicTextField(
                                         value = text,
                                         onValueChange = { text = it.take(8000) },

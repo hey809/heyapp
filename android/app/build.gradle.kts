@@ -25,6 +25,27 @@ val keystoreProps = Properties().apply {
 }
 val hasReleaseKey = keystoreFile.exists() && keystoreProps.getProperty("storeFile") != null
 
+/*
+ * Push (FCM, 8.0 wave 3 — PLAYSTORE.md, "Push notifications (Firebase)"). NO google-services.json and NO
+ * google-services plugin: four values, read from `local.properties` (git-ignored) or from a Gradle property — the
+ * USER-level ~/.gradle/gradle.properties, or -P on the command line (CI). NOT this repo's gradle.properties: that
+ * file is tracked and the repository is public. They become BuildConfig strings that notify/HeyPush.kt hands to Firebase:
+ *
+ *   hey.firebase.projectId=…
+ *   hey.firebase.appId=1:…:android:…
+ *   hey.firebase.apiKey=…
+ *   hey.firebase.senderId=…
+ *
+ * Any missing → the fields are empty strings, the build is the same, and push is simply off in the app.
+ */
+val localProps = Properties().apply {
+    val f = rootProject.file("local.properties")
+    if (f.exists()) f.inputStream().use { load(it) }
+}
+fun firebaseValue(key: String): String =
+    (localProps.getProperty(key) ?: providers.gradleProperty(key).orNull ?: "").trim()
+fun buildConfigString(value: String): String = "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
+
 android {
     namespace = "co.peacehaven.hey"
     compileSdk = 36
@@ -38,6 +59,11 @@ android {
         vectorDrawables.useSupportLibrary = true
         // Runs app/src/androidTest — `./gradlew connectedAndroidTest`, or the green arrow in Android Studio.
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        // Push: empty unless the owner provided the values (see the note above `android {`).
+        buildConfigField("String", "FIREBASE_PROJECT_ID", buildConfigString(firebaseValue("hey.firebase.projectId")))
+        buildConfigField("String", "FIREBASE_APP_ID", buildConfigString(firebaseValue("hey.firebase.appId")))
+        buildConfigField("String", "FIREBASE_API_KEY", buildConfigString(firebaseValue("hey.firebase.apiKey")))
+        buildConfigField("String", "FIREBASE_SENDER_ID", buildConfigString(firebaseValue("hey.firebase.senderId")))
     }
 
     signingConfigs {
@@ -158,6 +184,9 @@ dependencies {
     implementation(variantOf(libs.lazysodium.android) { artifactType("aar") })
     implementation(variantOf(libs.jna) { artifactType("aar") })
     implementation(libs.androidx.security.crypto)
+    // Push (FCM): the messaging library only, through the Firebase BoM. No google-services plugin (see above).
+    implementation(platform(libs.firebase.bom))
+    implementation(libs.firebase.messaging)
     // ./gradlew test: HeyProtocolTest drives ProtocolVectorChecks with the DESKTOP libsodium build
     testImplementation(libs.junit)
     testImplementation(libs.lazysodium.java)

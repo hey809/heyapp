@@ -13,8 +13,8 @@ import co.peacehaven.hey.MainActivity
 import co.peacehaven.hey.R
 
 /**
- * Local Android notifications for messages and calls arriving over the WebSocket.
- * FCM push (for when the app is killed) is a separate future task.
+ * Hey's notifications for messages and calls — the ONE notification path. Fed by the WebSocket while Hey runs, and
+ * by FCM pushes when it does not (HeyMessagingService, 8.0 wave 3).
  */
 object HeyNotifications {
 
@@ -113,6 +113,7 @@ object HeyNotifications {
      */
     fun showCallNotification(context: Context, callerName: String, callId: String, isVideo: Boolean) {
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        ringingCallId = callId
 
         val fullScreenIntent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -162,7 +163,16 @@ object HeyNotifications {
     fun cancelCallNotification(context: Context) {
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         nm.cancel(NOTIFY_ID_CALL)
+        ringingCallId = null
     }
+
+    /**
+     * The call whose notification is up, so a push `call_end` for an OLDER call leaves a newer ringing call alone
+     * (Push.shouldDismiss). In memory: null after the process restarts, and then a `call_end` takes the notification down.
+     */
+    @Volatile
+    var ringingCallId: String? = null
+        private set
 
     /**
      * The launcher badge follows the notifications that are showing, so "nothing unread" has to mean "no message

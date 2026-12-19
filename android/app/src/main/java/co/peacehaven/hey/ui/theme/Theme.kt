@@ -62,11 +62,15 @@ object HeyColors {
     val SuccessBg = Color(0xFFE2F3EB)
     val Warn = Color(0xFF8A5A00)
     val WarnBg = Color(0xFFFFF2D9)
-    val Danger = Color(0xFFC23B30)
+    // 8.0 (ACCESSIBILITY.md A7): was #C23B30, 4.46:1 on DangerBg — the red view-once cards ("Camera detected", "Photo
+    // destroyed") missed AA. #B5362C: 5.01:1 on DangerBg, 5.95:1 on white. iOS shares this value — change both.
+    val Danger = Color(0xFFB5362C)
     val DangerBg = Color(0xFFFBE7E5)
     val Online = Color(0xFF1E9E62)
     val OnDarkMuted = Color(0xFFB7C0D4)
-    val Alert = Color(0xFFFF8F85)
+    // 8.0 (A7): was #FF8F85, 3.96:1 as the view-once "Room check" pill text on its tinted navy. #FFB3AC: 5.12:1.
+    // Alert is only ever used on dark surfaces, so lighter is better everywhere it appears. iOS shares it too.
+    val Alert = Color(0xFFFFB3AC)
     val Ok = Color(0xFF5CD6A0)
     val Stage = Color(0xFF060B16)
 }

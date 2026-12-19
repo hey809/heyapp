@@ -188,7 +188,12 @@ fun ViewOnceScreen(vm: HeyViewModel, userId: String, messageId: Long) {
     // ten-second countdown, and when that went it had to come with it, or the photo would have stayed openable
     // for ever. It is deliberately latched: it is never set back to false once the photo has been seen.
     LaunchedEffect(clear) {
-        if (clear) seen = true
+        if (clear && !seen) {
+            seen = true
+            // The phone's own record, written the moment the photo is first on screen (net/ViewOnceRecord.kt): from
+            // here on, nothing the server says can get this photo shown again on this phone.
+            vm.viewOnceShown(messageId)
+        }
     }
 
     // Once seen, it's gone for good when this screen closes.

@@ -174,6 +174,14 @@ class Api(var base: String, var token: String?) {
     suspend fun verify(body: VerifyIn): AuthOut = post("/api/auth/verify", body)
     suspend fun logout() = postIgnore("/api/auth/logout")
 
+    // ---- push (8.0 wave 3; server/app/routers/notifications.py) --------------------------------------------------
+
+    /** Gives the server this phone's FCM token. The answer says whether the server can actually push to Android. */
+    suspend fun registerPush(token: String): PushRegisterOut = post("/api/push/register", PushRegisterIn(platform = "android", token = token))
+
+    /** Stops pushes to this phone (sign-out). */
+    suspend fun unregisterPush() { delete("/api/push/register") }
+
     // my profile
     suspend fun me(): Me = get("/api/me")
     suspend fun patchMe(patch: MePatch): Me =

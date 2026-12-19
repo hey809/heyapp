@@ -181,7 +181,29 @@ type scale, the face-consent page, the view-once refusal copy and the empty stat
 
 **Left open, on purpose (each is a structural change in a file no harness can type-check)**
 - A refused microphone needs a lasting hint in the composer with a link to the app's settings, not only a toast.
-- Audit items not on the orchestrator's list: A5 small buttons 44 → 48 dp, A6 placeholders on Ground, A7 red
-  view-once cards at 4.46:1, A8 dead Send button, A9 bubble tap that does nothing, A10 group photo badge, A11 call
-  status not announced, A12 smaller items.
+- **A9** — every message bubble claims a tap that does nothing. Fixing it means either a tap opens the message menu
+  (a behaviour change to try on a device first) or hiding the click action from TalkBack only. Not guessed at.
+- **A12, two items:** the "Remove animations" setting is read once per process (`CipherField.kt`), and bottom-nav
+  labels may truncate at the largest font sizes (needs a device to judge).
 - Strings live in Kotlin, not `res/values/strings.xml`; translation needs them moved. Not tonight.
+
+## 8.0 wave 3
+**Accessibility, the rest of the list (docs/ACCESSIBILITY.md)**
+- A5: small buttons are 48 dp (were 44). A6: every placeholder on a `Ground` field uses `Slate` — five sites, three
+  more than the audit named (search, chat composer, group composer, group search, the /-tools composer).
+- A7: **two shared tokens changed** — `Danger` `#B5362C` (5.01:1 on `DangerBg`, 5.95:1 on white) and `Alert`
+  `#FFB3AC` (5.12:1 on the view-once pill; Alert only ever sits on dark). iOS uses the same values; keep them equal.
+- A8: `IconBtn(enabled = false)` for a control drawn but not usable — TalkBack says "disabled". Used for the dimmed Send.
+- A10: decoration on top of a button gets `clearAndSetSemantics {}` and no click of its own (taps fall through).
+- A11: live status text that ticks (a call's running time) gets a FIXED spoken description ("Connected") as its
+  live region, so it is announced when the state changes and never once a second.
+- A12: a label under a button that already carries it is hidden from TalkBack; `ListRow` is a button only when a
+  tap does something.
+
+**View-once, the phone's own record** — see `net/ViewOnceRecord.kt`. A photo shown on this phone stays "opened" on
+this phone whatever the server later says. The viewer: if the camera fails mid-view, the screen drops the photo and
+it cannot be fetched again — strict, and correct for "once".
+
+**Push** — `notify/` (Push.kt, HeyPush.kt, HeyMessagingService.kt, HeyApplication.kt). A push uses the notifications
+Hey already has; a message push always reads "Hey · New message". Off until the build has the Firebase values
+(PLAYSTORE.md, "Push notifications (Firebase)"). The permission is still asked by the in-app primer after sign-in.

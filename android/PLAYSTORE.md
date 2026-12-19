@@ -350,33 +350,84 @@ refused.
 
 ---
 
-## Push notifications — not in this build
+## Push notifications (Firebase)
 
-Android ships **without push**. Notifications appear only while Hey is running with its WebSocket connected: close
-the app and messages wait silently until you open it again.
+**The app half is now built (8.0 wave 3) and is OFF until you give the build four values.** Without them the build is
+exactly as before and Hey behaves as before: notifications only while it is open. Nothing crashes, nothing is
+logged, and no Firebase code runs (Firebase's own start-up provider is removed from the manifest).
 
-**Update: the server half is done, the app half is not.** `server/app/fcm.py` exists — FCM HTTP v1, data-only
-messages that mirror the APNs payloads one for one — and `POST /api/push/register` now accepts
-`platform: Literal["ios", "android"]` (`server/app/schemas.py`). But there is still **no Firebase dependency in
-`app/build.gradle.kts`, no `google-services.json`, and nothing anywhere in `android/` that calls `push/register`**.
-So the conclusion below is unchanged; only the amount of work left has changed.
+There is still **no `google-services.json` and no google-services Gradle plugin** — on purpose, so the build never
+depends on a Firebase project existing. The app reads four values and starts Firebase itself (`notify/HeyPush.kt`).
 
-Consequences for the store, today:
+### Turning it on — about 15 minutes
 
-- Do not promise notifications in the listing. The copy in `docs/store/LISTING-COPY.md` does not — it states the
-  limitation outright, in the description, under "GOOD TO KNOW BEFORE YOU INSTALL".
-- `google-services.json` is **not needed to build** and the app does not have one. There is no
-  `com.google.gms.google-services` plugin in `build.gradle.kts` and no Firebase dependency anywhere — verified
-  for 8.0. Keep it that way until push is actually wired up, and keep the file out of git (`.gitignore` now lists
-  it).
-- When you do wire FCM up, note what the server engineer flagged: **FCM registration tokens are mixed-case
-  `[A-Za-z0-9_:-]` strings of up to about 4096 characters, not hex.** Send the token to
-  `POST /api/push/register {"platform":"android","token":"<exactly as Firebase gave it>"}` with no lowercasing, no
-  trimming and no truncation. (The server's current schema still says `platform: Literal["ios"]` with a hex
-  pattern; it is being widened.) Call pushes arrive as high-priority data messages
-  `{type:"call",call_id,from,name,kind}` and `{type:"call_end",call_id}`; message pushes carry no content.
-- Adding the `google-services` plugin makes `google-services.json` **mandatory at build time**. Before you add it,
-  decide whether the owner's build should depend on a Firebase project existing.
+1. **Create the project.** <https://console.firebase.google.com> → Add project (Google Analytics: not needed, turn it
+   off). Note the **Project ID**.
+2. **Add the Android app.** Project settings → General → Add app → Android. Package name **`co.peacehaven.hey`**
+   (it must be exactly this). Skip "Download google-services.json" — Hey does not use the file — but you may
+   download it once just to copy the values out of it.
+3. **Copy four values** from Project settings → General (or from that JSON):
+
+   | Put this in the build | Where Firebase shows it | In google-services.json |
+   |---|---|---|
+   | `hey.firebase.projectId` | Project ID | `project_info.project_id` |
+   | `hey.firebase.appId` | the Android app's **App ID**, `1:<number>:android:<hex>` | `client[].client_info.mobilesdk_app_id` |
+   | `hey.firebase.apiKey` | Web API key | `client[].api_key[].current_key` |
+   | `hey.firebase.senderId` | Cloud Messaging → **Sender ID** (the project number) | `project_info.project_number` |
+
+4. **Put them in `android/local.properties`** (git-ignored — never in `android/gradle.properties`, which is tracked,
+   and this repository is public):
+
+   ```properties
+   hey.firebase.projectId=your-project-id
+   hey.firebase.appId=1:123456789012:android:0123456789abcdef
+   hey.firebase.apiKey=your-web-api-key
+   hey.firebase.senderId=123456789012
+   ```
+
+   For CI (Codemagic) pass them on the command line instead, from secret environment variables:
+   `./gradlew bundleRelease -Phey.firebase.projectId=$FIREBASE_PROJECT_ID -Phey.firebase.appId=$FIREBASE_APP_ID
+   -Phey.firebase.apiKey=$FIREBASE_API_KEY -Phey.firebase.senderId=$FIREBASE_SENDER_ID`.
+   Your user-level `~/.gradle/gradle.properties` also works.
+
+   The app checks them at start-up. A partial or wrong set (an iOS app id, a sender id that is not the number inside
+   the app id) leaves push off and writes **one** Logcat line, tag `HeyPush`, naming the value to fix.
+
+5. **Give the server a service account.** Firebase console → Project settings → **Service accounts** → Generate new
+   private key. This file is a **private key**: keep it on the server machine only, **outside this repository**,
+   e.g. `~/hey-secrets/fcm-credentials.json`. Do not leave it in the repo folder under the name Firebase gives it
+   (`<project>-firebase-adminsdk-….json`): that name is not covered by `.gitignore`, and this repository is public.
+   Then in `server/.env`:
+
+   ```
+   FCM_CREDENTIALS_PATH=/home/you/hey-secrets/fcm-credentials.json
+   FCM_PROJECT_ID=your-project-id
+   ```
+
+   Restart the server. Either value empty and the server silently skips Android pushes (`server/app/fcm.py`).
+6. **Check it.** Install, sign in, allow notifications when Hey asks (the in-app explanation comes first, then
+   Android's own dialog — never on launch). Swipe Hey away, send it a message from another account: "Hey · New
+   message" should appear. Call it: it should ring full-screen with Answer / Decline.
+
+### What it does, and does not, show
+
+- A message push carries **no content, no sender and no user id** — only an opaque per-chat id. The notification is
+  always **"Hey · New message"**, whatever the server puts in the push (`notify/Push.kt` never reads its `title` or
+  `body`). Tapping it opens Hey on the chat list.
+- A call push carries the caller's name and rings like a call arriving over the WebSocket does.
+- A phone that is signed out shows nothing, even if the server still has its token; signing out also unregisters it.
+- The token is sent exactly as Firebase gave it (mixed-case, up to ~4096 characters): no lowercasing or trimming.
+
+### Before you change the store listing
+
+The listing (`docs/store/LISTING-COPY.md`, `docs/store/REVIEW-NOTES.md`) still says this build has **no push** — and
+for a bundle built without the four values that is still true. **Change that copy only for a bundle built with
+them**, after step 6 works on a real phone.
+
+**Not verified here:** no build has been run with Firebase — there is no network to Google's Maven or to FCM in the
+environment this was written in. The BoM version (35.3.0, `gradle/libs.versions.toml`) was checked against Firebase's
+release notes; the code was type-checked against stubs and its behaviour exercised with and without values. The first
+real check is your build, then step 6.
 
 ---
 
@@ -491,7 +542,7 @@ installing leaves a one-star review, and saying them out loud is on-brand for a 
 `docs/store/LISTING-COPY.md`, "GOOD TO KNOW BEFORE YOU INSTALL". The rest stay out of the listing because they are
 implementation detail rather than expectation-setting.
 
-1. **No push.** Notifications only while the app is running (see above).
+1. **No push unless the build has the Firebase values.** Without them, notifications only while the app is running (see "Push notifications (Firebase)").
 2. **Calls do not survive backgrounding.** No foreground service (see above).
 3. **Screenshots of a view-once photo** are blocked on Android with `FLAG_SECURE`, so Android never has to report
    one. An iPhone viewer can screenshot, and then Hey destroys the photo and tells the sender — which is why

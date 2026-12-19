@@ -513,7 +513,7 @@ fun ChatScreen(vm: HeyViewModel, userId: String) {
                                 verticalAlignment = Alignment.Bottom,
                             ) {
                                 Box(Modifier.weight(1f).padding(vertical = 13.dp)) {
-                                    if (text.isEmpty()) T("Message", size = HeyType.Body, color = HeyColors.SlateLight, maxLines = 1)
+                                    if (text.isEmpty()) T("Message", size = HeyType.Body, color = HeyColors.Slate, maxLines = 1) // Slate on Ground: 5.41:1 (SlateLight was 4.34:1, A6)
                                     BasicTextField(
                                         value = text,
                                         onValueChange = {
@@ -547,7 +547,9 @@ fun ChatScreen(vm: HeyViewModel, userId: String) {
                                     )
                                     if (vm.voiceStyle != VoiceStyle.OFF) MaskBadge(Modifier.align(Alignment.BottomEnd))
                                 }
-                                else -> IconBtn(Icons.AutoMirrored.Outlined.Send, "Send", {}, tint = Color.White, size = 48.dp, background = HeyColors.Ink.copy(alpha = 0.3f))
+                                // Nothing to send and voice notes not allowed: a dimmed Send that TalkBack calls disabled, not a live
+                                // button that does nothing (A8).
+                                else -> IconBtn(Icons.AutoMirrored.Outlined.Send, "Send", {}, tint = Color.White, size = 48.dp, background = HeyColors.Ink.copy(alpha = 0.3f), enabled = false)
                             }
                         }
                     }

@@ -622,3 +622,11 @@ fun sizeText(bytes: Long): String = when {
     bytes >= 1024 -> "${bytes / 1024} KB"
     else -> "$bytes B"
 }
+
+/** POST /api/push/register on Android: exactly these two fields — the server's model is strict. */
+@Serializable
+data class PushRegisterIn(val platform: String, val token: String)
+
+/** [push] false: the server has no FCM credentials yet, so it accepted the token but will not push. */
+@Serializable
+data class PushRegisterOut(val ok: Boolean = false, val push: Boolean = false)

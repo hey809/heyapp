@@ -203,10 +203,10 @@ fun HeyButton(
         Variant.WHITE -> Triple(HeyColors.White, HeyColors.Navy900, HeyColors.White)
         Variant.GHOST_LIGHT -> Triple(Color.Transparent, HeyColors.White, Color(0x4DFFFFFF))
     }
-    // 8.0: a "small" button was 36 dp tall, and small buttons are the main action in a list row ("Connect",
-    // "Accept", "Unblock", "Confirm"). 44 dp is the smallest target that is not a miss waiting to happen; the
-    // list rows are 72 dp, so nothing moves.
-    val h = if (small) 44.dp else 50.dp
+    // 8.0: small buttons are the main action in a list row ("Connect", "Accept", "Unblock", "Confirm"). They were
+    // 36 dp, then 44 dp (the iOS minimum); Android's minimum is 48 dp (ACCESSIBILITY.md A5). List rows are 72 dp, so
+    // nothing moves.
+    val h = if (small) 48.dp else 50.dp
     Row(
         modifier
             .height(h)
@@ -235,13 +235,15 @@ fun IconBtn(
     tint: Color = HeyColors.Slate,
     size: Dp = 48.dp,
     background: Color = Color.Transparent,
+    /** False: drawn as it is, but announced as a disabled button and not tappable (ACCESSIBILITY.md A8). */
+    enabled: Boolean = true,
 ) {
     Box(
         Modifier
             .size(size)
             .clip(CircleShape)
             .background(background)
-            .clickable(role = Role.Button, onClick = onClick),
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(22.dp))

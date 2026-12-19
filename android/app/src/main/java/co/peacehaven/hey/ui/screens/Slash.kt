@@ -596,7 +596,7 @@ fun ScheduleSheet(initialText: String, initialTime: LocalTime?, onSchedule: (Str
                 Modifier.padding(horizontal = HeySpace.Gutter).fillMaxWidth().heightIn(min = 52.dp).clip(RoundedCornerShape(14.dp))
                     .background(HeyColors.Ground).padding(horizontal = 16.dp, vertical = 14.dp),
             ) {
-                if (text.isEmpty()) T("Message", size = HeyType.Body, color = HeyColors.SlateLight, maxLines = 1)
+                if (text.isEmpty()) T("Message", size = HeyType.Body, color = HeyColors.Slate, maxLines = 1) // Slate on Ground: 5.41:1 (SlateLight was 4.34:1, A6)
                 BasicTextField(
                     value = text,
                     onValueChange = { text = it.take(8000) },
