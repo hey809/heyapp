@@ -57,8 +57,51 @@ for m in re.finditer(r"<node [^>]*>", xml):
   adb shell input tap $coords
 }
 
+# Type into the field whose label/hint/text matches the regex: tap it, then send the text.
+type_into() {
+  tap_text "$1" || return 1
+  sleep 1
+  adb shell input text "$2"
+  sleep 1
+}
+
+# A six-digit code visible on screen (demo sign-in codes are shown in the app), or empty.
+code_on_screen() {
+  adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1
+  adb exec-out cat /sdcard/ui.xml 2>/dev/null | grep -oE 'text="[^"]*\b[0-9]{6}\b[^"]*"' | grep -oE '\b[0-9]{6}\b' | head -1
+}
+
 adb shell am start -W -n "$PKG/.MainActivity" >/dev/null 2>&1
 shot launch 6
+
+# With a server reachable (CI runs one, HEY_CI_SERVER=1), walk the real sign-up as far as it goes.
+if [ "${HEY_CI_SERVER:-}" = "1" ]; then
+  log "server available: walking sign-up"
+  if tap_text '^create account$'; then
+    shot signup-phone
+    type_into '(phone|number|mobile)' 9000000001 && shot signup-number
+    adb shell input keyevent KEYCODE_ESCAPE; sleep 1
+    tap_text 'i agree' && shot signup-terms-ticked
+    if tap_text '^continue$'; then
+      shot signup-code 4
+      code=$(code_on_screen); log "demo code on screen: ${code:-none}"
+      if [ -n "$code" ]; then
+        type_into '(code|digit)' "$code" || adb shell input text "$code"
+        shot after-code 5
+        tap_text '^continue$' && shot after-code-continue 5
+        type_into '(full name|your name|^name)' Asha%sRao && shot profile-name
+        type_into 'username' asha_ci && shot profile-username
+        adb shell input keyevent KEYCODE_ESCAPE; sleep 1
+        shot profile-filled
+        tap_text '^(continue|next|save)$' && shot after-profile 5
+        tap_text '^(continue|next|skip|verify later|later|not now)$' && shot next-1 4
+        tap_text '^(continue|next|skip|verify later|later|not now)$' && shot next-2 4
+      fi
+    fi
+  fi
+  log "sign-up walk finished"
+  exit 0
+fi
 
 # The first-run flow. Each step is tried; a missing button just ends the walk.
 if tap_text '^(sign up|create (an )?account|get started|new to hey)'; then
