@@ -50,6 +50,7 @@ import co.peacehaven.hey.net.Message
 import co.peacehaven.hey.net.ViewOnceRecord
 import co.peacehaven.hey.notify.HeyPush
 import co.peacehaven.hey.net.MessageIn
+import co.peacehaven.hey.net.MessageOrder
 import co.peacehaven.hey.net.Permissions
 import co.peacehaven.hey.net.Person
 import co.peacehaven.hey.net.PolicyPatch
@@ -1364,7 +1365,8 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
      * yourself" just mine), sends it, and shows it. A changed device list (400 "Missing a device") is fetched again
      * and the message sealed and sent once more (§5.2). There is no `text` in the request: the server never sees it.
      */
-    private suspend fun sendSealed(userId: String, kind: String, attachmentId: String?, plain: Plain, deliverAt: String? = null): Message {
+    private suspend fun sendSealed(userId: String, kind: String, attachmentId: String?, unsealed: Plain, deliverAt: String? = null): Message {
+        val plain = withDeliverAt(unsealed, deliverAt)
         ensureDevice()
         val my = me?.id ?: throw ApiError("Sign in again to send messages.")
         var retry = false
@@ -1803,7 +1805,8 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
             if (expired(m.expiresAt, now)) return@filter false
             val sentAt = (opened["m:${m.id}"] as? Opened.Ok)?.plain?.sentAt ?: return@filter true
             seen.add("${m.senderId}|$sentAt")
-        }.partition { it.scheduled }
+        }.let { kept -> MessageOrder.sorted(kept, { it.id }) { orderKey((opened["m:${it.id}"] as? Opened.Ok)?.plain, it.scheduled, it.deliverAt, it.createdAt) } }
+            .partition { it.scheduled }
         return sent + pending
     }
 
@@ -1816,13 +1819,28 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
             if (expired(m.expiresAt, now)) return@filter false
             val sentAt = (opened["g:${m.id}"] as? Opened.Ok)?.plain?.sentAt ?: return@filter true
             seen.add("${m.senderId}|$sentAt")
-        }.partition { it.scheduled }
+        }.let { kept -> MessageOrder.sorted(kept, { it.id }) { orderKey((opened["g:${it.id}"] as? Opened.Ok)?.plain, it.scheduled, it.deliverAt, it.createdAt) } }
+            .partition { it.scheduled }
         return sent + pending
     }
 
     private fun millisOf(iso: String?): Long = parseTime(iso)?.toEpochMilli() ?: 0L
 
-    /** Messages in the order they were delivered (scheduled ones keep their earlier id, 5.1 §7). */
+    /**
+     * M1: where a message goes on screen (net/MessageOrder.kt) — its sealed time once it is open, the server's until
+     * then. One still waiting to be delivered (mine, scheduled) is placed by when it is due.
+     */
+    private fun orderKey(plain: Plain?, scheduled: Boolean, deliverAt: String?, createdAt: String): Long =
+        MessageOrder.key(plain?.sentAt, plain?.deliverAt) { millisOf(if (scheduled) deliverAt ?: createdAt else createdAt) }
+
+    /** M1: a scheduled message seals the time it is due, so it can keep its delivery position (net/MessageOrder.kt). */
+    private fun withDeliverAt(plain: Plain, deliverAt: String?): Plain =
+        parseTime(deliverAt)?.toEpochMilli()?.let { plain.copy(deliverAt = it) } ?: plain
+
+    /**
+     * The order threads are STORED in: the server's (delivery time, then id). The order SHOWN is `visible` /
+     * `visibleGroup`, which re-sorts by the sealed time as messages open (M1, net/MessageOrder.kt).
+     */
     private val byTime: Comparator<Message> = compareBy<Message>({ millisOf(it.createdAt) }, { it.id })
     private val byTimeGroup: Comparator<GroupMessage> = compareBy<GroupMessage>({ millisOf(it.createdAt) }, { it.id })
 
@@ -2332,7 +2350,8 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** §3: one envelope per certified device of every current member (mine included), fetched fresh for each send. */
-    private suspend fun sendGroupSealed(groupId: String, kind: String, attachmentId: String?, plain: Plain, deliverAt: String? = null): GroupMessage {
+    private suspend fun sendGroupSealed(groupId: String, kind: String, attachmentId: String?, unsealed: Plain, deliverAt: String? = null): GroupMessage {
+        val plain = withDeliverAt(unsealed, deliverAt)
         ensureDevice()
         var retry = false
         while (true) {

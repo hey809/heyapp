@@ -78,20 +78,23 @@ struct Plain: Codable, Equatable {
     var voice: String? = nil
     /// 5.1 §3: sent with /silent — the recipient gets no sound or pop-up. nil = false.
     var silent: Bool? = nil
+    /// 8.1 (SECURITY-AUDIT.md M1): a scheduled message (5.1 §7) seals the time it is due, unix ms. Lets it keep its
+    /// delivery position in the chat without trusting the server's clock (Core/MessageOrder.swift). nil = not scheduled.
+    var deliverAt: Int64? = nil
 
     var isText: Bool { t == "text" }
     var isFile: Bool { t == "file" }
 
     init(v: Int = 1, t: String, text: String? = nil, kind: String? = nil, key: String? = nil, nonce: String? = nil,
          hash: String? = nil, name: String? = nil, mime: String? = nil, size: Int64? = nil, durationMs: Int64? = nil,
-         sentAt: Int64 = 0, voice: String? = nil, silent: Bool? = nil) {
+         sentAt: Int64 = 0, voice: String? = nil, silent: Bool? = nil, deliverAt: Int64? = nil) {
         self.v = v; self.t = t; self.text = text; self.kind = kind; self.key = key; self.nonce = nonce
         self.hash = hash; self.name = name; self.mime = mime; self.size = size; self.durationMs = durationMs
-        self.sentAt = sentAt; self.voice = voice; self.silent = silent
+        self.sentAt = sentAt; self.voice = voice; self.silent = silent; self.deliverAt = deliverAt
     }
 
     private enum CodingKeys: String, CodingKey {
-        case v, t, text, kind, key, nonce, hash, name, mime, size, durationMs, sentAt, voice, silent
+        case v, t, text, kind, key, nonce, hash, name, mime, size, durationMs, sentAt, voice, silent, deliverAt
     }
 
     init(from decoder: Decoder) throws {
@@ -110,6 +113,7 @@ struct Plain: Codable, Equatable {
         sentAt = try c.decodeIfPresent(Int64.self, forKey: .sentAt) ?? 0
         voice = try c.decodeIfPresent(String.self, forKey: .voice)
         silent = try c.decodeIfPresent(Bool.self, forKey: .silent)
+        deliverAt = try c.decodeIfPresent(Int64.self, forKey: .deliverAt)
     }
 
     // Synthesised-style encode: encodeIfPresent leaves nil fields out.
@@ -129,6 +133,7 @@ struct Plain: Codable, Equatable {
         try c.encode(sentAt, forKey: .sentAt)
         try c.encodeIfPresent(voice, forKey: .voice)
         try c.encodeIfPresent(silent, forKey: .silent)
+        try c.encodeIfPresent(deliverAt, forKey: .deliverAt)
     }
 
     /// §2.1 JSON coders: snake_case keys (`sent_at`, `duration_ms`), no escaped slashes.

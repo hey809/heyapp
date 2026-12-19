@@ -171,7 +171,10 @@ fun HeyApp(vm: HeyViewModel) {
 
     Box(Modifier.fillMaxSize().background(HeyColors.Surface)) {
         when {
-            vm.needsPinSetup -> SetPinScreen(vm)
+            // 8.1: the PIN is chosen once the account exists, as on iPhone — not as the very first thing a new
+            // person sees before they know what Hey is (first emulator screenshots). Keys are protected by the
+            // Android Keystore, not the PIN, so nothing before sign-in depends on it.
+            vm.needsPinSetup && vm.stage == Stage.APP -> SetPinScreen(vm)
             vm.locked -> LockScreen(vm)
             // 8.0 §A: the Terms changed since this account accepted them. One screen, the same checkbox, and no way
             // past it but agreeing or signing out — what both stores ask for on a material change.

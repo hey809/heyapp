@@ -1425,6 +1425,8 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// The order threads are STORED in: the server's (delivery time, then id) — page merges and ids rely on it. The order
+    /// SHOWN is `visible` / `visibleGroup`, which re-sort by the sealed time as messages open (M1, Core/MessageOrder.swift).
     private static func byTime(_ a: Message, _ b: Message) -> Bool {
         a.createdAt == b.createdAt ? a.id < b.id : a.createdAt < b.createdAt
     }
@@ -1453,7 +1455,8 @@ final class AppModel: ObservableObject {
      * `text` in the request: the server never sees it (§5.2). Retries once on "Missing a device" (inside E2ee).
      */
     @discardableResult
-    private func sendSealed(_ userId: String, kind: String, attachmentId: String?, plain: Plain, deliverAt: Date? = nil) async throws -> Message {
+    private func sendSealed(_ userId: String, kind: String, attachmentId: String?, plain unsealed: Plain, deliverAt: Date? = nil) async throws -> Message {
+        let plain = withDeliverAt(unsealed, deliverAt)
         try await ensureDevice()
         guard me != nil else { throw ApiError("Sign in again to send messages.") }
         do {
@@ -1647,7 +1650,7 @@ final class AppModel: ObservableObject {
             if let sentAt = opened["m:\(m.id)"]?.plain?.sentAt, !seen.insert("\(m.senderId)|\(sentAt)").inserted { continue }
             if m.scheduled { pending.append(m) } else { sent.append(m) }
         }
-        return sent + pending
+        return inOrder(sent) + inOrder(pending)
     }
 
     /// Group version of `visible`.
@@ -1662,7 +1665,35 @@ final class AppModel: ObservableObject {
             if let sentAt = opened["g:\(m.id)"]?.plain?.sentAt, !seen.insert("\(m.senderId ?? "")|\(sentAt)").inserted { continue }
             if m.scheduled { pending.append(m) } else { sent.append(m) }
         }
-        return sent + pending
+        return inOrder(sent) + inOrder(pending)
+    }
+
+    /// M1: the order shown (Core/MessageOrder.swift) — each message's sealed time once it is open, the server's until
+    /// then. `threads` stay stored in the server's order; this runs on every read, so it follows `opened` as it fills.
+    private func inOrder(_ list: [Message]) -> [Message] {
+        MessageOrder.sorted(list, id: { $0.id }) { m in
+            orderKey(opened["m:\(m.id)"]?.plain, scheduled: m.scheduled, deliverAt: m.deliverAt, createdAt: m.createdAt)
+        }
+    }
+
+    private func inOrder(_ list: [GroupMessage]) -> [GroupMessage] {
+        MessageOrder.sorted(list, id: { $0.id }) { m in
+            orderKey(opened["g:\(m.id)"]?.plain, scheduled: m.scheduled, deliverAt: m.deliverAt, createdAt: m.createdAt)
+        }
+    }
+
+    /// One still waiting to be delivered (mine, scheduled) is placed by when it is due.
+    private func orderKey(_ plain: Plain?, scheduled: Bool, deliverAt: Date?, createdAt: Date) -> Int64 {
+        let server: Date = scheduled ? (deliverAt ?? createdAt) : createdAt
+        return MessageOrder.key(sentAt: plain?.sentAt, deliverAt: plain?.deliverAt) { MessageOrder.millis(server) }
+    }
+
+    /// M1: a scheduled message seals the time it is due, so it can keep its delivery position (Core/MessageOrder.swift).
+    private func withDeliverAt(_ plain: Plain, _ deliverAt: Date?) -> Plain {
+        guard let d = deliverAt else { return plain }
+        var sealed = plain
+        sealed.deliverAt = MessageOrder.millis(d)
+        return sealed
     }
 
     /// One line of text for a message (chat list, notifications): the decrypted text, or what the message is.
@@ -2147,7 +2178,8 @@ final class AppModel: ObservableObject {
 
     /// §3: one envelope per certified device of every current member (mine included), fetched fresh for each send.
     @discardableResult
-    private func sendGroupSealed(_ groupId: String, kind: String, attachmentId: String?, plain: Plain, deliverAt: Date? = nil) async throws -> GroupMessage {
+    private func sendGroupSealed(_ groupId: String, kind: String, attachmentId: String?, plain unsealed: Plain, deliverAt: Date? = nil) async throws -> GroupMessage {
+        let plain = withDeliverAt(unsealed, deliverAt)
         try await ensureDevice()
         let m = try await e2ee.sendGroup(groupId: groupId, kind: kind, attachmentId: attachmentId, plain: plain, deliverAt: deliverAt)
         opened["g:\(m.id)"] = .ok(plain)

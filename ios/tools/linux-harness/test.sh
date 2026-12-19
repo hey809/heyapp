@@ -33,6 +33,7 @@ FILES=(Hey/Core/Net/Api.swift Hey/Core/Net/Models.swift Hey/Core/Net/JSONValue.s
   Hey/Core/Security/AppLock.swift
   Hey/Core/Security/LocalStores.swift
   Hey/Core/Onboarding.swift Hey/Core/Legal.swift Hey/Media/ViewOnceGuard.swift
+  Hey/Core/MessageOrder.swift
   Hey/App/AppTypes.swift)
 ARGS=()
 for f in "${FILES[@]}"; do
@@ -42,7 +43,7 @@ for f in "${FILES[@]}"; do
 done
 
 # Each test file becomes one XCTMain entry; `@testable import Hey` goes (everything is one module here).
-SUITES=(CoreTests UITests ViewOnceTests)
+SUITES=(CoreTests UITests ViewOnceTests MessageOrderTests)
 {
   echo "import XCTest"
   echo "XCTMain(["

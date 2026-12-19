@@ -72,6 +72,11 @@ data class Plain(
     val voice: String? = null,
     /** 5.1 §3: sent with /silent — the recipient gets no sound or pop-up. Absent = false. */
     val silent: Boolean? = null,
+    /**
+     * 8.1 (SECURITY-AUDIT.md M1): a scheduled message (5.1 §7) seals the time it is due, unix ms. Lets it keep its
+     * delivery position in the chat without trusting the server's clock (net/MessageOrder.kt). Absent = not scheduled.
+     */
+    @SerialName("deliver_at") val deliverAt: Long? = null,
 ) {
     val isText: Boolean get() = t == "text"
     val isFile: Boolean get() = t == "file"

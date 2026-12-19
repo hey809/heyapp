@@ -7,9 +7,11 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -43,6 +45,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
@@ -58,6 +61,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -227,6 +231,14 @@ private fun PinShell(
     Box(Modifier.fillMaxSize().background(HeyColors.Ink)) {
         // Quiet, sparse and touch-free so it never competes with the PIN pad.
         CipherField(Modifier.matchParentSize(), preset = CipherPreset.Full, density = 0.45f, interactive = false)
+        // 8.1 (first screenshots from a real emulator): the falling digits ran straight through the title and
+        // subtitle ("open 0 Hey"). The top of the screen now fades to solid Ink behind the text; the keys are
+        // opaque circles and need no scrim.
+        Box(
+            Modifier.fillMaxWidth().fillMaxHeight(0.42f).background(
+                Brush.verticalGradient(0f to HeyColors.Ink, 0.75f to HeyColors.Ink.copy(alpha = 0.92f), 1f to Color.Transparent)
+            )
+        )
         Column(
             Modifier
                 .fillMaxSize()
@@ -235,27 +247,46 @@ private fun PinShell(
                 .padding(horizontal = 24.dp, vertical = 16.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Spacer(Modifier.height(16.dp))
-            Logo(48.dp, light = true)
-            Spacer(Modifier.height(20.dp))
-            T(
-                title, Modifier.semantics { heading() },
-                size = HeyType.Hero, weight = FontWeight.Bold, family = Display, color = HeyColors.White,
-                align = TextAlign.Center, letterSpacing = (-0.3).sp,
-            )
-            if (subtitle != null) {
-                T(subtitle, Modifier.padding(top = 8.dp), size = 14.sp, color = HeyColors.OnDarkMuted, align = TextAlign.Center, lineHeight = 20.sp)
+            // 8.1: on a 640 dp-tall screen the primary button was cut off, and at 1.3x text it was gone entirely —
+            // a person with larger text could not get past the first screen. Now the header and keypad share the
+            // space above the button and scroll if they must; the button is pinned and always on screen; and keys
+            // shrink on short screens (never below 56 dp, above the 48 dp touch-target minimum).
+            BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+                val key = when {
+                    maxHeight < 480.dp -> 56.dp
+                    maxHeight < 560.dp -> 64.dp
+                    else -> 72.dp
+                }
+                val gap = if (key < 72.dp) 8.dp else 12.dp
+                Column(
+                    Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).heightIn(min = maxHeight),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Spacer(Modifier.height(if (key < 72.dp) 4.dp else 16.dp))
+                        Logo(if (key < 72.dp) 40.dp else 48.dp, light = true)
+                        Spacer(Modifier.height(if (key < 72.dp) 12.dp else 20.dp))
+                        T(
+                            title, Modifier.semantics { heading() },
+                            size = HeyType.Hero, weight = FontWeight.Bold, family = Display, color = HeyColors.White,
+                            align = TextAlign.Center, letterSpacing = (-0.3).sp,
+                        )
+                        if (subtitle != null) {
+                            T(subtitle, Modifier.padding(top = 8.dp), size = 14.sp, color = HeyColors.OnDarkMuted, align = TextAlign.Center, lineHeight = 20.sp)
+                        }
+                        Spacer(Modifier.height(if (key < 72.dp) 18.dp else 28.dp))
+                        PinDots(filled = pin.length, error = error != null)
+                        T(
+                            error ?: " ",
+                            Modifier.padding(top = 14.dp).semantics { liveRegion = LiveRegionMode.Polite },
+                            size = 13.sp, color = HeyColors.Alert, align = TextAlign.Center,
+                        )
+                    }
+                    Keypad(onDigit = onDigit, onDelete = onDelete, onBiometric = onBiometric, key = key, gap = gap)
+                }
             }
-            Spacer(Modifier.height(28.dp))
-            PinDots(filled = pin.length, error = error != null)
-            T(
-                error ?: " ",
-                Modifier.padding(top = 14.dp).semantics { liveRegion = LiveRegionMode.Polite },
-                size = 13.sp, color = HeyColors.Alert, align = TextAlign.Center,
-            )
-            Spacer(Modifier.weight(1f))
-            Keypad(onDigit = onDigit, onDelete = onDelete, onBiometric = onBiometric)
-            Spacer(Modifier.height(20.dp))
+            Spacer(Modifier.height(16.dp))
             HeyButton(primary, onClick = onPrimary, enabled = primaryEnabled, variant = Variant.WHITE, modifier = Modifier.fillMaxWidth())
         }
     }
@@ -283,35 +314,35 @@ private fun PinDots(filled: Int, error: Boolean) {
 
 /** 3 × 4 keypad of 72 dp circles. Bottom row: fingerprint (when available) · 0 · delete. */
 @Composable
-private fun Keypad(onDigit: (Char) -> Unit, onDelete: () -> Unit, onBiometric: (() -> Unit)?) {
+private fun Keypad(onDigit: (Char) -> Unit, onDelete: () -> Unit, onBiometric: (() -> Unit)?, key: Dp = 72.dp, gap: Dp = 12.dp) {
     val haptics = LocalHapticFeedback.current
     val press: (Char) -> Unit = { d ->
         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         onDigit(d)
     }
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(gap)) {
         listOf("123", "456", "789").forEach { row ->
             Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
-                row.forEach { d -> Key(d) { press(d) } }
+                row.forEach { d -> Key(d, key) { press(d) } }
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(20.dp), verticalAlignment = Alignment.CenterVertically) {
             if (onBiometric != null) {
-                IconBtn(Icons.Outlined.Fingerprint, "Unlock with fingerprint or face", onBiometric, tint = HeyColors.White, size = 72.dp)
+                IconBtn(Icons.Outlined.Fingerprint, "Unlock with fingerprint or face", onBiometric, tint = HeyColors.White, size = key)
             } else {
-                Spacer(Modifier.size(72.dp))
+                Spacer(Modifier.size(key))
             }
-            Key('0') { press('0') }
-            IconBtn(Icons.AutoMirrored.Outlined.Backspace, "Delete", onDelete, tint = HeyColors.White, size = 72.dp)
+            Key('0', key) { press('0') }
+            IconBtn(Icons.AutoMirrored.Outlined.Backspace, "Delete", onDelete, tint = HeyColors.White, size = key)
         }
     }
 }
 
 @Composable
-private fun Key(digit: Char, onClick: () -> Unit) {
+private fun Key(digit: Char, size: Dp = 72.dp, onClick: () -> Unit) {
     Box(
         Modifier
-            .size(72.dp)
+            .size(size)
             .clip(CircleShape)
             .background(HeyColors.Navy800)
             .clickable(role = Role.Button, onClick = onClick),

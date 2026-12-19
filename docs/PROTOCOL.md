@@ -95,6 +95,14 @@ Forward secrecy in v1: per-envelope ephemeral keys on the sender side, weekly ro
 `sent_at` plus the server's message id make replays visible to clients (a duplicate `sent_at` from the same sender
 within a conversation is dropped).
 
+**Order (8.1, SECURITY-AUDIT.md M1).** Clients order a conversation by the sealed time, not the server's `created_at`:
+an opened message goes at its `sent_at`; one not opened yet (or that failed to open) at `created_at`; ties by the
+server's id. A scheduled message (5.1 §7) also seals `"deliver_at": <unix ms>`, the time it was scheduled for; it goes
+at the server's delivery time held inside [`sent_at`, `deliver_at`], so it keeps its delivery position ("Send now"
+included) and the server cannot place it outside the window the sender sealed. `deliver_at` is optional and older
+clients ignore it. A message without it is placed at its `sent_at` however late the server says it arrived.
+Rule and tests: Android `net/MessageOrder.kt`, iOS `Core/MessageOrder.swift`.
+
 ### 2.2 Attachments
 The file is encrypted **once**: `key = randombytes(32)`, `nonce = randombytes(24)`,
 `blob = aead_encrypt(file_bytes, ad = utf8("HeyFile/v1"), nonce, key)`; upload `blob` with
