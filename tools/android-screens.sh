@@ -133,7 +133,7 @@ if [ "${HEY_CI_SERVER:-}" = "1" ]; then
         adb shell dumpsys input_method | grep -q 'mInputShown=true' && adb shell input keyevent KEYCODE_BACK; sleep 1
         if tap_text '^date of birth$|choose your date of birth'; then
           shot dob-picker 2
-          tap_text '^15$' && sleep 1
+          tap_text ', 15, [0-9]{4}$' && sleep 1
           tap_text '^ok$'
         fi
         shot profile-filled
