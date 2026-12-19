@@ -91,6 +91,14 @@ public struct EnvironmentValues {
     public var openURL: OpenURLAction { fatalError() }
     public var colorScheme: ColorScheme { fatalError() }
     public var isEnabled: Bool { fatalError() }
+    public var dynamicTypeSize: DynamicTypeSize { fatalError() }
+}
+
+/// iOS 15+. The cases the app uses, plus isAccessibilitySize.
+public enum DynamicTypeSize: Hashable, Comparable {
+    case xSmall, small, medium, large, xLarge, xxLarge, xxxLarge
+    case accessibility1, accessibility2, accessibility3, accessibility4, accessibility5
+    public var isAccessibilitySize: Bool { self >= .accessibility1 }
 }
 
 // MARK: - values
@@ -126,6 +134,7 @@ public struct Font: Hashable {
     public enum Design: Hashable { case `default`, serif, rounded, monospaced }
     public static func custom(_ name: String, size: CGFloat, relativeTo textStyle: Font.TextStyle) -> Font { Font() }
     public static func custom(_ name: String, size: CGFloat) -> Font { Font() }
+    public static func custom(_ name: String, fixedSize: CGFloat) -> Font { Font() }
     public static func system(size: CGFloat, weight: Font.Weight = .regular, design: Font.Design = .default) -> Font { Font() }
     public static func system(_ style: Font.TextStyle, design: Font.Design = .default) -> Font { Font() }
     public static let body = Font(), headline = Font(), caption = Font(), title = Font(), largeTitle = Font(), footnote = Font()

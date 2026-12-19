@@ -35,10 +35,15 @@ private struct WelcomeShell<Form: View, Footer: View>: View {
         self.footer = footer()
     }
 
+    @Environment(\.dynamicTypeSize) private var typeSize
+
     var body: some View {
+        // 8.1 (first simulator screenshots): at the accessibility text sizes the header was capped at 300 pt and every
+        // line in it truncated ("Private by desi…"). There, the header takes its compact form and its text wraps.
+        let tight = compact || typeSize.isAccessibilitySize
         VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 10) {
-                if !compact {
+                if !tight {
                     HeyLogo(size: 56, light: true)
                     Spacer(minLength: 12)
                 }
@@ -46,17 +51,20 @@ private struct WelcomeShell<Form: View, Footer: View>: View {
                     .font(HeyFont.display(HeyType.hero, relativeTo: .largeTitle))
                     .tracking(-0.3)
                     .foregroundColor(.white)
-                if !compact {
+                    .minimumScaleFactor(0.6)
+                    .fixedSize(horizontal: false, vertical: true)
+                if !tight {
                     Text("Verified people. Private chats. Nothing you didn't accept.")
                         .font(HeyFont.body(15))
                         .foregroundColor(HeyColors.onDarkMuted)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 24)
             .padding(.top, 20)
             .padding(.bottom, 24)
-            .frame(maxHeight: compact ? nil : 300, alignment: .bottomLeading)
+            .frame(maxHeight: tight ? nil : 300, alignment: .bottomLeading)
 
             VStack(spacing: 0) {
                 ScrollView {
@@ -66,6 +74,8 @@ private struct WelcomeShell<Form: View, Footer: View>: View {
                         .padding(.bottom, 12)
                 }
                 VStack(spacing: 12) { footer }
+                    // The footer (button + helper line) always gets its full height; the form above scrolls instead.
+                    .fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, 24)
                     .padding(.top, 4)
                     .padding(.bottom, 16)

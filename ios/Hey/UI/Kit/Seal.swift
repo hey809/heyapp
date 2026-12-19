@@ -89,8 +89,10 @@ struct HeyLogo: View {
                 .fill(light ? Color.white : HeyColors.ink)
                 .frame(width: size, height: size)
                 .overlay(
+                    // A logo, not text to read: fixed size, so Dynamic Type can't grow it past its square and
+                    // truncate it to "…" (8.1, first simulator screenshot at the largest text size).
                     Text("hey")
-                        .font(HeyFont.display(size * 0.38))
+                        .font(.custom("BricolageGrotesque-Bold", fixedSize: size * 0.38))
                         .foregroundColor(light ? HeyColors.ink : .white)
                 )
             SealBadge(size: size * 0.2, accessibilityText: "")
