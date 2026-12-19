@@ -209,8 +209,11 @@ fun HeyApp(vm: HeyViewModel) {
                 Stage.APP -> AppContent(vm)
             }
         }
-        // POST_NOTIFICATIONS permission prompt (Android 13+): shown once after sign-in, before the chat list.
-        if (vm.showNotificationPrompt && Build.VERSION.SDK_INT >= 33) {
+        // POST_NOTIFICATIONS permission prompt (Android 13+): shown once, when sign-up is finished.
+        // 8.1 (emulator walk): it used to appear right after the sign-in code, on top of "Set up your profile" — an
+        // interruption in the middle of onboarding, which is where permission prompts collect refusals. It now waits
+        // for the app itself: profile done, verification done or skipped, PIN chosen, not locked.
+        if (vm.showNotificationPrompt && Build.VERSION.SDK_INT >= 33 && vm.stage == Stage.APP && !vm.needsPinSetup && !vm.locked) {
             val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
                 vm.dismissNotificationPrompt()
             }

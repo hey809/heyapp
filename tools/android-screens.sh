@@ -126,13 +126,32 @@ if [ "${HEY_CI_SERVER:-}" = "1" ]; then
       if [ -n "$code" ] || tap_text '^skip for now$'; then
         if [ -n "$code" ]; then adb shell input text "$code"; tap_text '^verify$'; fi
         shot after-code 5
-        type_into '(full name|your name|^name)' Asha%sRao && shot profile-name
-        type_into 'username' asha_ci && shot profile-username
+        # The notification prompt (if it still shows here) is dismissed, then the profile is filled.
+        tap_text '^not now$' && sleep 1
+        type_into '^full name$' Asha%sRao
+        type_into '^username$' asha_ci
         adb shell dumpsys input_method | grep -q 'mInputShown=true' && adb shell input keyevent KEYCODE_BACK; sleep 1
+        if tap_text '^date of birth$|choose your date of birth'; then
+          shot dob-picker 2
+          tap_text '^15$' && sleep 1
+          tap_text '^ok$'
+        fi
         shot profile-filled
-        tap_text '^(continue|next|save)$' && shot after-profile 5
-        tap_text '^(continue|next|skip|verify later|later|not now)$' && shot next-1 4
-        tap_text '^(continue|next|skip|verify later|later|not now)$' && shot next-2 4
+        tap_text '^continue$' && shot after-profile 5
+        # Verification (face, then ID) — everything offered is optional; walk past it to the app.
+        for i in 1 2 3 4; do
+          tap_text '^(verify later|later|not now|skip|skip for now|maybe later|i.ll do it later)$' || tap_text '^continue$' || break
+          shot "onward-$i" 4
+        done
+        # The PIN comes after sign-up. Choose 1357 twice, then the app.
+        if tap_text '^1$'; then
+          for d in 3 5 7; do tap_text "^$d\$"; done
+          shot pin-typed 1
+          tap_text '^continue$' && sleep 2
+          for d in 1 3 5 7; do tap_text "^$d\$"; done
+          tap_text '^(save pin|continue)$' && shot app 6
+          tap_text '^not now$' && shot app-after-prompt 3
+        fi
       fi
     fi
   fi
