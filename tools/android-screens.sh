@@ -151,6 +151,13 @@ if [ "${HEY_CI_SERVER:-}" = "1" ]; then
           for d in 1 3 5 7; do tap_text "^$d\$"; done
           tap_text '^(save pin|continue)$' && shot app 6
           tap_text '^not now$' && shot app-after-prompt 3
+          # A tour of the app itself.
+          for tab in Groups People Calls; do tap_text "^$tab\$" && shot "tab-$(echo $tab | tr '[:upper:]' '[:lower:]')" 3; done
+          tap_text '^chats$' && sleep 1
+          tap_text '^more options$' && shot menu 2 && adb shell input keyevent KEYCODE_BACK && sleep 1
+          tap_text '^find people$' && shot find-people 3 && adb shell input keyevent KEYCODE_BACK && sleep 1
+          tap_text '^new chat$' && shot new-chat 3 && adb shell input keyevent KEYCODE_BACK && sleep 1
+          if tap_text '^more options$'; then sleep 1; tap_text '^settings$' && shot settings 3; fi
         fi
       fi
     fi
