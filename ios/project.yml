@@ -140,6 +140,11 @@ targets:
         DEVELOPMENT_TEAM: ""        # set your team in Xcode ▸ Hey target ▸ Signing & Capabilities
         ENABLE_PREVIEWS: YES
         SUPPORTS_MACCATALYST: NO
+        # Xcode generates a Swift class for every Core ML model, named after it: PhoneDetector.mlpackage would get a
+        # generated PhoneDetector.swift and class PhoneDetector, colliding with Hey/Media/PhoneDetector.swift
+        # (first real build: 'filename "PhoneDetector.swift" used twice'). Hey loads the compiled model by URL
+        # (MLModel(contentsOf:) + VNCoreMLModel) and never uses the generated class, so generation is off.
+        COREML_CODEGEN_LANGUAGE: None
     dependencies:
       - package: Sodium
         product: Clibsodium

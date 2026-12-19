@@ -79,7 +79,10 @@ jobs:
             exit 1
           fi
           echo "Using $SDKMANAGER"
-          yes | "$SDKMANAGER" --licenses > /dev/null
+          # Exit status ignored on purpose, and only here: on the ubuntu-latest image this command exits 1 even after
+          # accepting (first CI run, 19 Dec: "yes: standard output: Broken pipe", exit 1). The next line is the
+          # real check — installing a platform fails loudly if any licence is still unaccepted.
+          yes 2>/dev/null | "$SDKMANAGER" --licenses > /dev/null || echo "sdkmanager --licenses exited $? (ignored; the install below is the check)"
           # Only the platform is named. The build-tools version is deliberately NOT pinned here: AGP 8.9.1
           # downloads the one it wants, and a guessed version number is just another thing that can be wrong.
           "$SDKMANAGER" "platforms;android-36"
@@ -354,7 +357,10 @@ jobs:
             echo "::error::sdkmanager not found under '$SDK'. Add android-actions/setup-android@v3 before this step."
             exit 1
           fi
-          yes | "$SDKMANAGER" --licenses > /dev/null
+          # Exit status ignored on purpose, and only here: on the ubuntu-latest image this command exits 1 even after
+          # accepting (first CI run, 19 Dec: "yes: standard output: Broken pipe", exit 1). The next line is the
+          # real check — installing a platform fails loudly if any licence is still unaccepted.
+          yes 2>/dev/null | "$SDKMANAGER" --licenses > /dev/null || echo "sdkmanager --licenses exited $? (ignored; the install below is the check)"
           "$SDKMANAGER" "platforms;android-36"
 
       - name: Restore the upload keystore
