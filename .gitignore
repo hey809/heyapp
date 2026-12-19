@@ -86,3 +86,4 @@ Thumbs.db
 
 # CI screenshots (tools/android-screens.sh)
 android/screens/
+ios/screens/

@@ -129,6 +129,22 @@ jobs:
             test 2>&1 | tee test.log | grep -E "error:|Test Case .* (passed|failed)|Executed .* tests|TEST (SUCCEEDED|FAILED)" || true
           grep -q "TEST SUCCEEDED" test.log
 
+      - name: Screenshots in the simulator
+        # tools/ios-screens.sh: install the simulator build, launch it, capture the screen at the default and
+        # the largest text size. Printed into the log too (base64 between markers). Never fails the job.
+        if: success()
+        run: |
+          bash ../tools/ios-screens.sh "${{ steps.sim.outputs.name }}" || true
+          for f in screens/*.png; do [ -f "$f" ] || continue; echo "=====SHOT $(basename "$f")====="; base64 -i "$f" | tr -d "\n"; echo; echo "=====END====="; done
+
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: ios-screenshots
+          path: ios/screens/
+          if-no-files-found: ignore
+          retention-days: 14
+
       - name: Show the errors plainly
         if: failure()
         run: |
