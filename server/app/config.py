@@ -68,6 +68,13 @@ class Settings:
         self.attachments_dir.mkdir(parents=True, exist_ok=True)
 
         self.max_upload_mb = int(os.getenv("MAX_UPLOAD_MB", "60"))
+        # v8.0 storage limits per account (chat files only: profile and group photos are not counted).
+        # PENDING = uploaded but not yet sent in any message. That is the disk-filling abuse — upload 60 MB to
+        # "Message yourself" over and over, never send — so it gets a tight ceiling; a real person waiting to send a
+        # few videos is far below it. TOTAL = everything the account has sent and not deleted; generous, and deleting
+        # a message for everyone frees its space. 0 switches a limit off.
+        self.max_pending_upload_bytes = int(os.getenv("MAX_PENDING_UPLOAD_MB", "500")) * 1024 * 1024
+        self.max_account_storage_bytes = int(os.getenv("MAX_ACCOUNT_STORAGE_MB", "5120")) * 1024 * 1024
         # JSON list of ICE servers for calls, e.g. [{"urls":["turn:turn.example.com:3478"],"username":"u","credential":"p"}]
         self.ice_servers = os.getenv("ICE_SERVERS", "")
         self.token_days = int(os.getenv("TOKEN_DAYS", "30"))

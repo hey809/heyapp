@@ -25,7 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from fastapi.testclient import TestClient  # noqa: E402
 
 from app.main import app  # noqa: E402
-from app.security import auth_limit, recover_limit, report_limit  # noqa: E402
+from app.security import auth_limit, phone_code_limit, phone_verify_limit, recover_limit, report_limit  # noqa: E402
 
 
 @pytest.fixture(scope="session")
@@ -39,4 +39,9 @@ def _no_rate_limit():
     auth_limit.hits.clear()
     report_limit.hits.clear()
     recover_limit.hits.clear()
+    phone_code_limit.hits.clear()  # v8.0: sign-in limits per phone number
+    phone_verify_limit.hits.clear()
+    from app.routers.attachments import upload_limit  # noqa: PLC0415  (v8.0: chat uploads per account)
+
+    upload_limit.hits.clear()
     yield

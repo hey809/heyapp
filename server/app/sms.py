@@ -20,6 +20,23 @@ log = logging.getLogger("hey.sms")
 _client = None
 
 
+def mask_phone(phone: str) -> str:
+    """v8.0: how a phone number may appear in the log — its last 4 digits ("…3210"), never more. The old form,
+    "+91987654****", kept 9 of 13 characters, which is enough to identify a person."""
+    digits = "".join(ch for ch in phone or "" if ch.isdigit())
+    return "…" + digits[-4:]
+
+
+def _scrub(text: object, phone: str) -> str:
+    """Twilio's error text usually quotes the whole number ("The 'To' number +91… is not valid"): mask it out,
+    with and without its +, before the text goes anywhere near a log line."""
+    out = str(text)
+    digits = "".join(ch for ch in phone or "" if ch.isdigit())
+    if digits:
+        out = out.replace("+" + digits, mask_phone(phone)).replace(digits, mask_phone(phone))
+    return out
+
+
 def _twilio_client():
     """Lazy singleton: the Twilio client is created on first use."""
     global _client
@@ -52,12 +69,14 @@ async def send_verification(phone: str) -> tuple[bool, str]:
         verification = client.verify.v2.services(
             settings.twilio_verify_sid
         ).verifications.create(to=phone, channel="sms")
-        log.info("Twilio verification sent to %s****, status=%s", phone[:-4], verification.status)
+        log.info("Twilio verification sent to %s, status=%s", mask_phone(phone), verification.status)
         clear_last_failure()
         return True, verification.status
     except Exception as e:
-        remember_failure(e)
-        return False, str(e)
+        log.warning("Twilio could not send a code to %s: %s", mask_phone(phone), _scrub(e, phone))
+        # diagnose() keys on ImportError by type; that one never carries a number, so it keeps its type.
+        remember_failure(e if isinstance(e, ImportError) else _scrub(e, phone))
+        return False, _scrub(e, phone)
 
 
 async def check_verification(phone: str, code: str) -> tuple[bool, str]:
@@ -69,13 +88,13 @@ async def check_verification(phone: str, code: str) -> tuple[bool, str]:
         ).verification_checks.create(to=phone, code=code)
         approved = check.status == "approved"
         if approved:
-            log.info("Twilio verification approved for %s****", phone[:-4])
+            log.info("Twilio verification approved for %s", mask_phone(phone))
         else:
-            log.info("Twilio verification NOT approved for %s**** (status=%s)", phone[:-4], check.status)
+            log.info("Twilio verification NOT approved for %s (status=%s)", mask_phone(phone), check.status)
         return approved, check.status
     except Exception as e:
-        log.warning("Twilio check for %s**** failed: %s", phone[:-4], e)
-        return False, str(e)
+        log.warning("Twilio check for %s failed: %s", mask_phone(phone), _scrub(e, phone))
+        return False, _scrub(e, phone)
 
 # ---------------------------------------------------------------- diagnosis
 # When Twilio refuses, the owner needs a sentence they can act on, not a stack trace.

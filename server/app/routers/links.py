@@ -1,38 +1,19 @@
 """v5.1 §9 — POST /api/links/resolve: "Reveal real destination" for the on-device link analyser (see app/links.py
 for the SSRF rules). The apps tell the user: "Your Hey server will visit this link to see where it leads."""
 
-import time
-from collections import defaultdict, deque
-
 from fastapi import APIRouter, Depends, HTTPException, status
 
 from ..links import Refused, resolve_link
 from ..models import User
 from ..schemas import LinkResolveIn, LinkResolveOut
-from ..security import current_user
+from ..security import UserRateLimiter, current_user
 
 router = APIRouter(prefix="/api/links", tags=["links"])
 
 
-class UserRateLimiter:
-    """Per account (not per IP: everyone behind one tunnel shares an address)."""
-
-    def __init__(self, limit: int, window_seconds: int) -> None:
-        self.limit = limit
-        self.window = window_seconds
-        self.hits: dict[str, deque] = defaultdict(deque)
-
-    def check(self, key: str) -> None:
-        now = time.monotonic()
-        q = self.hits[key]
-        while q and now - q[0] > self.window:
-            q.popleft()
-        if len(q) >= self.limit:
-            raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "Too many link checks. Wait a minute and try again.")
-        q.append(now)
-
-
-link_limit = UserRateLimiter(limit=10, window_seconds=60)
+# Per account (not per IP: everyone behind one tunnel shares an address). v8.0: the shared limiter from
+# app/security.py, which forgets idle accounts; this module used to carry its own copy that never did.
+link_limit = UserRateLimiter(limit=10, window_seconds=60, message="Too many link checks. Wait a minute and try again.")
 
 
 @router.post("/resolve", response_model=LinkResolveOut)

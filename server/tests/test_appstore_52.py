@@ -472,8 +472,15 @@ def test_reports_and_operator_ban(client):
     # suspended: every authed request, sign-in and the socket are refused; hidden from search and profiles
     r = client.get("/api/me", headers=a)
     assert r.status_code == 403 and r.json()["detail"] == "This account has been suspended."
-    assert client.post("/api/auth/start", json={"phone": "+919000052201"}).status_code == 403
-    assert client.post("/api/auth/verify", json={"phone": "+919000052201", "code": "123456"}).status_code == 403
+    # v8.0: sign-in no longer gives a ban away to someone who merely types the number. /auth/start answers as for any
+    # number and a wrong code is just a wrong code; the right code (only the phone's holder has it) gets the 403.
+    # tests/test_signin_limits_80.py covers this in full.
+    start = client.post("/api/auth/start", json={"phone": "+919000052201"})
+    assert start.status_code == 200
+    wrong = "000000" if start.json()["demo_code"] != "000000" else "111111"
+    assert client.post("/api/auth/verify", json={"phone": "+919000052201", "code": wrong}).status_code == 400
+    r = client.post("/api/auth/verify", json={"phone": "+919000052201", "code": start.json()["demo_code"]})
+    assert r.status_code == 403 and r.json()["detail"] == "This account has been suspended."
     from starlette.websockets import WebSocketDisconnect
 
     with pytest.raises(WebSocketDisconnect) as closed:

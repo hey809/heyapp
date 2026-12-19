@@ -1,5 +1,7 @@
 import asyncio
 import logging
+import time
+from collections import deque
 
 import anyio
 
@@ -16,6 +18,31 @@ from .groups import _member
 
 router = APIRouter()
 log = logging.getLogger("hey.world")
+
+# v8.0: events per socket per window (count, seconds). Each `typing` costs two queries and a send to someone else;
+# each Fun Room event costs two queries and a send to everyone in the room — so a client looping on them was free
+# database load and amplified traffic. Well above what the apps send: both throttle `typing` to one per 3 s, and
+# the web Fun Room sends a 10 s heartbeat plus one per tap. The excess is dropped silently; the socket stays open.
+# `world_leave` (clean-up) and call `signal` frames (WebRTC sends ICE candidates in bursts) are not budgeted.
+TYPING_BUDGET = (5, 10.0)
+WORLD_BUDGET = (20, 10.0)
+
+
+class _Budget:
+    """A sliding window for one socket. Lives and dies with the connection, so there is nothing to clean up."""
+
+    def __init__(self, limit_window: tuple[int, float]) -> None:
+        self.limit, self.window = limit_window
+        self.times: deque[float] = deque()
+
+    def allow(self) -> bool:
+        now = time.monotonic()
+        while self.times and now - self.times[0] > self.window:
+            self.times.popleft()
+        if len(self.times) >= self.limit:
+            return False
+        self.times.append(now)
+        return True
 
 
 async def _world_event(user_id: str, event: dict) -> None:
@@ -81,6 +108,7 @@ async def websocket(ws: WebSocket, token: str = ""):
             if vis != "nobody":
                 await hub.send_many(await contact_ids(session, user_id), {"type": "presence", "user": user_id, "online": True})
 
+    typing_budget, world_budget = _Budget(TYPING_BUDGET), _Budget(WORLD_BUDGET)
     try:
         while True:
             try:
@@ -94,6 +122,8 @@ async def websocket(ws: WebSocket, token: str = ""):
             if kind == "ping":
                 await ws.send_json({"type": "pong"})
             elif kind == "typing" and isinstance(event.get("to"), str):
+                if not typing_budget.allow():
+                    continue
                 async with SessionLocal() as session:
                     if await is_connected(session, user_id, event["to"]):
                         u = await session.get(User, user_id)
@@ -103,6 +133,8 @@ async def websocket(ws: WebSocket, token: str = ""):
                 async with SessionLocal() as session:
                     await relay_signal(session, user_id, event)
             elif kind in ("world_join", "world_move", "world_leave"):
+                if kind != "world_leave" and not world_budget.allow():
+                    continue
                 await _world_event(user_id, event)
     except (WebSocketDisconnect, RuntimeError, ValueError):
         pass

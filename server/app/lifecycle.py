@@ -75,6 +75,31 @@ def delete_blobs(att_ids) -> list[str]:
     return failed
 
 
+UNSENT_UPLOAD_AGE = timedelta(hours=24)
+
+
+async def purge_unsent_uploads(session: AsyncSession, now: datetime, age: timedelta = UNSENT_UPLOAD_AGE) -> int:
+    """v8.0 — remove chat uploads that were never sent in any message, a day after they were uploaded (row + bytes).
+
+    An upload is step one of sending a file; step two (POST /api/messages, or the group version) marks it `used`.
+    An app that crashed, lost signal or was closed in between leaves an upload nobody will ever send, and before
+    8.0 nothing removed it — which, with "Message yourself" always allowed, was also a way to fill the disk on
+    purpose. A scheduled message marks its file used when it is scheduled, so it is never collected here."""
+    stale = [a for (a,) in (await session.execute(
+        select(Attachment.id).where(
+            Attachment.used.is_(False), Attachment.purpose.in_(("message", "group")), Attachment.created_at < now - age,
+        )
+    )).all()]
+    if not stale:
+        return 0
+    for part in _chunks(stale):
+        await session.execute(delete(Attachment).where(Attachment.id.in_(part)))
+    await session.commit()
+    delete_blobs(stale)
+    log.info("cleared %d upload(s) that were never sent", len(stale))
+    return len(stale)
+
+
 async def purge_orphan_blobs(session: AsyncSession, now: datetime, grace: timedelta = timedelta(hours=1)) -> int:
     """v8.0 (SECURITY-AUDIT.md H2) — delete files in the attachments folder that no `Attachment` row points at.
 
@@ -395,7 +420,7 @@ async def sweep_once(now: datetime | None = None) -> dict:
     """One pass: deliver due scheduled messages, delete expired ones, run SOS warnings / wipes."""
     now = to_utc(now) if now else utcnow()
     stats = {"delivered": 0, "group_delivered": 0, "expired": 0, "group_expired": 0, "sos_warned": 0, "sos_wiped": 0,
-             "suspended": 0, "orphan_blobs": 0}
+             "suspended": 0, "unsent_uploads": 0, "orphan_blobs": 0}
     async with _sweep_lock:
         async with SessionLocal() as session:
             due = [i for (i,) in (await session.execute(select(Message.id).where(Message.deliver_at.is_not(None), Message.deliver_at <= now).order_by(Message.deliver_at, Message.id))).all()]
@@ -411,6 +436,7 @@ async def sweep_once(now: datetime | None = None) -> dict:
             stats["suspended"] = await close_suspended(session)
             # v8.0 (SECURITY-AUDIT.md H2): collect blobs whose rows are gone — a failed unlink after a deletion,
             # or a crash between the commit and the unlink. Nothing else can ever find them.
+            stats["unsent_uploads"] = await purge_unsent_uploads(session, now)
             stats["orphan_blobs"] = await purge_orphan_blobs(session, now)
             from .routers.verify import purge as verify_purge  # noqa: PLC0415  (v6.0: review images <= 7 days)
 
@@ -418,11 +444,20 @@ async def sweep_once(now: datetime | None = None) -> dict:
     return stats
 
 
+# v8.0: when the last sweep FINISHED without an error (time.monotonic()), for GET /api/health — the owner can see a
+# sweeper that has died or keeps failing without reading the logs. None until the first pass completes.
+last_sweep_ok: float | None = None
+
+
 async def run_sweeper(interval: float = SWEEP_SECONDS) -> None:
     """Started in the app lifespan; a failing pass is logged and the next one runs as usual."""
+    global last_sweep_ok
+    import time  # noqa: PLC0415
+
     while True:
         try:
             await sweep_once()
+            last_sweep_ok = time.monotonic()
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001

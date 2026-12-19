@@ -2,17 +2,20 @@ import asyncio
 import contextlib
 import logging
 import mimetypes
+import time
 from contextlib import asynccontextmanager
 
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy import text
 
+from . import errors
 from .config import settings
-from .db import init_db
+from .db import SessionLocal, init_db
 from .lifecycle import SWEEP_SECONDS, run_sweeper
 from .fcm import fcm
 from .push import any_configured as push_configured, apns
@@ -73,6 +76,7 @@ async def lifespan(_app: FastAPI):
 # Play requires, and /legal/privacy + /legal/terms describe the product as actually built.
 app = FastAPI(title="Hey API", version="8.0.0", lifespan=lifespan)
 app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origins, allow_credentials=False, allow_methods=["*"], allow_headers=["*"])
+errors.install(app)  # v8.0: every error a client can provoke answers with one sentence (app/errors.py)
 
 app.include_router(auth.router)
 app.include_router(geo.router)
@@ -94,8 +98,34 @@ app.include_router(legal.api_router)  # 8.0 A: GET /api/legal/version (public)
 app.include_router(admin.router)  # v7.2 operator review site; 404 unless ADMIN_PASSWORD is set
 
 
+HEALTH_DB_TIMEOUT = 3.0  # seconds; a database slower than this is reported as down
+HealthSession = SessionLocal  # the health check's own handle on the database (tests point it at a dead one)
+_STARTED = time.monotonic()
+
+
+async def _db_ping() -> None:
+    async with HealthSession() as s:
+        await s.execute(text("SELECT 1"))
+
+
+def _sweeper_state() -> str:
+    """ok | starting | stalled — from the last pass that finished cleanly (app/lifecycle.py)."""
+    from . import lifecycle  # noqa: PLC0415
+
+    late = 3 * SWEEP_SECONDS + 10
+    if lifecycle.last_sweep_ok is None:
+        return "stalled" if time.monotonic() - _STARTED > late else "starting"
+    return "ok" if time.monotonic() - lifecycle.last_sweep_ok <= late else "stalled"
+
+
 @app.get("/api/health")
 async def health():
+    """Is it working? v8.0: the database is actually asked, with a time limit, and the background sweeper's last
+    clean pass is reported.
+
+    Healthy: 200 and the fields the apps read (`ok` = "this is a Hey server") plus `status`, `db`, `sweeper`. Database down or hung: 503 with a `detail` sentence. Deliberately NOT 200 with `ok: false` — both apps
+    read that as "this address isn't a Hey server" and would send the person to retype a correct address; on any
+    non-2xx answer they show `detail`. Public, so nothing about configuration or the connection is included (SEC-001)."""
     from .sms import last_failure, sms_provider  # noqa: PLC0415
 
     out = {"ok": True, "app": "hey", "version": app.version, "e2ee": True, "sms": sms_provider(),
@@ -104,6 +134,17 @@ async def health():
     failed = last_failure()
     if failed:
         out["sms_error"] = {k: failed[k] for k in ("cause", "what", "fix")}
+    out["sweeper"] = _sweeper_state()
+    try:
+        await asyncio.wait_for(_db_ping(), timeout=HEALTH_DB_TIMEOUT)
+    except Exception as exc:  # noqa: BLE001  (any failure to answer is "down"; the reason goes to the log only)
+        logging.getLogger("hey.health").warning("health check: database not answering (%s)", exc.__class__.__name__)
+        out.update(status="degraded", db="down",
+                   detail="The Hey server is running, but its database isn't answering. Try again in a few minutes.")
+        return JSONResponse(out, status_code=503)
+    # No latency figure: the body must not change from one call to the next for nothing (tests/
+    # test_production_safety_80.py compares two answers whole), and the time limit above already covers "slow".
+    out.update(status="ok", db="ok")
     return out
 
 

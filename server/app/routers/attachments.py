@@ -3,18 +3,23 @@ from pathlib import Path
 
 from fastapi import APIRouter, Depends, Form, HTTPException, UploadFile, status
 from fastapi.responses import FileResponse
-from sqlalchemy import select
+from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..config import settings
 from ..db import get_session
 from ..models import Attachment, Message, User
-from ..security import current_user
+from ..security import UserRateLimiter, current_user
 from ..services import KIND_PERMISSION, require_allowed
 
 router = APIRouter(prefix="/api/attachments", tags=["attachments"])
 
 log = logging.getLogger("hey.attachments")
+
+# v8.0: chat uploads per account (1:1 and group). 60 in 10 minutes is a person sending a whole album in one go,
+# twice over; a script filling the disk hits it in seconds.
+upload_limit = UserRateLimiter(limit=60, window_seconds=600,
+                               message="You're sending a lot of files. Wait a few minutes and try again.")
 
 
 def blob_path(att_id: str) -> Path:
@@ -38,6 +43,40 @@ def delete_blob(att_id: str) -> bool:
         return False
 
 
+def _mb(n: int) -> str:
+    return f"{n / (1024 * 1024):.0f} MB" if n >= 1024 * 1024 else f"{n} bytes"
+
+
+async def guard_upload(session: AsyncSession, user_id: str, size: int) -> None:
+    """v8.0: the storage rules for one more chat upload of `size` bytes by `user_id` (1:1 and group alike).
+
+    413 with a sentence when it would put the account over either ceiling in app/config.py:
+      - uploaded-but-not-yet-sent files (the disk-filling abuse: upload, never send), or
+      - everything the account has sent and not deleted.
+    One query: both sums come from the `attachments` rows of this owner (indexed on owner_id since 8.0). Profile and
+    group photos are not counted — they are replaced, not accumulated."""
+    pending_cap, total_cap = settings.max_pending_upload_bytes, settings.max_account_storage_bytes
+    if not pending_cap and not total_cap:
+        return
+    total, pending = (await session.execute(
+        select(
+            func.coalesce(func.sum(Attachment.size), 0),
+            func.coalesce(func.sum(case((Attachment.used.is_(False), Attachment.size), else_=0)), 0),
+        ).where(Attachment.owner_id == user_id, Attachment.deleted.is_(False), Attachment.purpose.in_(("message", "group")))
+    )).one()
+    if pending_cap and int(pending) + size > pending_cap:
+        raise HTTPException(
+            status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            f"You have {_mb(pending_cap)} of files waiting to be sent. Send them, or wait for them to clear, then try again.",
+        )
+    if total_cap and int(total) + size > total_cap:
+        raise HTTPException(
+            status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            f"Your account has used its {_mb(total_cap)} of file space on this server. "
+            "Deleting files you sent (Delete for everyone) frees space.",
+        )
+
+
 ENCRYPTED = "application/octet-stream"  # every chat file is an encrypted blob (PROTOCOL.md §2.2); the real MIME type is inside the message
 
 
@@ -54,6 +93,7 @@ async def upload(
     with its id. The server stores whatever bytes it gets as application/octet-stream and cannot tell what they are;
     `kind` (image | viewonce | file | audio | video) decides which of their permissions must allow it (default: file)."""
     k = kind if kind in KIND_PERMISSION and kind != "text" else "file"
+    upload_limit.check(me.id)  # v8.0
     await require_allowed(session, me.id, to, KIND_PERMISSION[k])
     limit = settings.max_upload_mb * 1024 * 1024
     data = await file.read(limit + 1)
@@ -61,6 +101,7 @@ async def upload(
         raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, f"Files can be up to {settings.max_upload_mb} MB.")
     if not data:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "The file is empty.")
+    await guard_upload(session, me.id, len(data))  # v8.0
     att = Attachment(
         owner_id=me.id, recipient_id=to, size=len(data), content_type=ENCRYPTED,
         filename=(file.filename or "")[:200], duration_ms=max(0, duration_ms), purpose="message",

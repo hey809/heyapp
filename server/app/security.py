@@ -11,12 +11,13 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .config import settings
-from .db import get_session, utcnow
+from .db import as_utc, get_session, utcnow
 from .models import Device, User
 
 _bearer = HTTPBearer(auto_error=False)
 
 SUSPENDED = "This account has been suspended."  # v5.2: every authed request of a banned account, and sign-in
+LAST_SEEN_EVERY = timedelta(minutes=1)  # v8.0: see auth_from_token
 
 
 @dataclass
@@ -69,7 +70,16 @@ async def auth_from_token(token: str, session: AsyncSession) -> Auth | None:
         device = await session.get(Device, dev_id)
         if not device or device.revoked_at is not None or device.user_id != user.id or device.token_version != payload.get("dver"):
             return None
-        device.last_seen = utcnow()
+        # v8.0: at most once a minute, and committed on its own. Before, every request set this: on a read-only
+        # request nothing committed it, so it was never even saved — but autoflush still sent the UPDATE, which
+        # held a row lock on the device for the whole request and made one phone's parallel requests queue behind
+        # each other. Now a request inside the minute leaves the row alone, and a due write is a tiny transaction
+        # of its own whose lock is gone before the endpoint starts.
+        now = utcnow()
+        seen = as_utc(device.last_seen)
+        if seen is None or now - seen >= LAST_SEEN_EVERY:
+            device.last_seen = now
+            await session.commit()
     return Auth(user=user, device=device)
 
 
@@ -114,40 +124,34 @@ async def sending_device(auth: Auth = Depends(current_auth)) -> Device:
     return d
 
 
-class RateLimiter:
-    """Small in-memory limiter for sign-in and invite endpoints (one server process)."""
+class _Window:
+    """A sliding-window counter per key, in memory (one server process).
 
-    def __init__(self, limit: int, window_seconds: int) -> None:
-        self.limit = limit
-        self.window = window_seconds
-        self.hits: dict[str, deque] = defaultdict(deque)
+    v8.0: idle keys are forgotten. Before, every key ever seen — an IP address, an account, a phone number — kept
+    its entry for the life of the process, so months of uptime (or an attacker cycling addresses) grew the dict
+    without bound. Every PRUNE_EVERY seconds, a call sweeps out keys whose newest hit has left the window; a key
+    still inside its window is never dropped, so forgetting can never reset a limit early."""
 
-    def __call__(self, request: Request) -> None:
-        key = f"{request.url.path}:{request.client.host if request.client else 'unknown'}"
-        now = time.monotonic()
-        q = self.hits[key]
-        while q and now - q[0] > self.window:
-            q.popleft()
-        if len(q) >= self.limit:
-            raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "Too many attempts. Wait a few minutes and try again.")
-        q.append(now)
+    PRUNE_EVERY = 60.0
 
-
-auth_limit = RateLimiter(limit=20, window_seconds=300)
-
-
-class UserRateLimiter:
-    """Per-user in-memory limiter (v5.2 reports): `limit` calls per `window_seconds` for each user id."""
-
-    def __init__(self, limit: int, window_seconds: int, message: str = "You've sent a lot of reports. Try again later.") -> None:
+    def __init__(self, limit: int, window_seconds: int, message: str) -> None:
         self.limit = limit
         self.window = window_seconds
         self.message = message
         self.hits: dict[str, deque] = defaultdict(deque)
+        self._pruned = time.monotonic()
 
-    def check(self, user_id: str) -> None:
+    def _prune(self, now: float) -> None:
+        if now - self._pruned < self.PRUNE_EVERY:
+            return
+        self._pruned = now
+        for key in [k for k, q in self.hits.items() if not q or now - q[-1] > self.window]:
+            del self.hits[key]
+
+    def _hit(self, key: str) -> None:
         now = time.monotonic()
-        q = self.hits[user_id]
+        self._prune(now)
+        q = self.hits[key]
         while q and now - q[0] > self.window:
             q.popleft()
         if len(q) >= self.limit:
@@ -155,7 +159,42 @@ class UserRateLimiter:
         q.append(now)
 
 
+class RateLimiter(_Window):
+    """Per IP address and path, for sign-in and the other endpoints that work without an account."""
+
+    def __init__(self, limit: int, window_seconds: int,
+                 message: str = "Too many attempts. Wait a few minutes and try again.") -> None:
+        super().__init__(limit, window_seconds, message)
+
+    def __call__(self, request: Request) -> None:
+        self._hit(f"{request.url.path}:{request.client.host if request.client else 'unknown'}")
+
+
+auth_limit = RateLimiter(limit=20, window_seconds=300)
+
+
+class UserRateLimiter(_Window):
+    """Per key — an account id, or a phone number — `limit` calls per `window_seconds` (v5.2 reports and since)."""
+
+    def __init__(self, limit: int, window_seconds: int, message: str = "You've sent a lot of reports. Try again later.") -> None:
+        super().__init__(limit, window_seconds, message)
+
+    def check(self, key: str) -> None:
+        self._hit(key)
+
+
 report_limit = UserRateLimiter(limit=10, window_seconds=3600)
+# v8.0: sign-in codes, keyed on the PHONE NUMBER. `auth_limit` above is per IP address, and an attacker with a handful
+# of addresses could send one person paid SMS codes without end (a bill for the owner, harassment for the victim).
+# 5 an hour is what a person who mistyped or lost signal needs; Twilio Verify's own default is 5 per 10 minutes.
+# Review accounts are exempt (they send no SMS). Known trade-off, as in every app that does this: someone who
+# triggers 5 codes for YOUR number delays your next code by up to an hour — but cannot sign in as you.
+phone_code_limit = UserRateLimiter(limit=5, window_seconds=3600,
+                                   message="Too many codes have been asked for this number. Wait an hour and try again.")
+# Guesses per number, whoever holds the code. Twilio bounds attempts per verification, but every /auth/start makes a
+# new verification, so without this the number of guesses was bounded only by the code-request limit above.
+phone_verify_limit = UserRateLimiter(limit=10, window_seconds=900,
+                                     message="Too many tries for this number. Wait 15 minutes, then ask for a new code.")
 # v7.3 D: identity recovery deletes an account. Few people ever do it, and nobody needs to try it ten times an hour;
 # a wrong or stale token costs an attempt, so a stolen token cannot be ground against a changing account.
 recover_limit = UserRateLimiter(limit=5, window_seconds=3600, message="Too many attempts. Try again later.")

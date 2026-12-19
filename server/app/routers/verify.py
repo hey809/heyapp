@@ -106,7 +106,17 @@ async def _used(session: AsyncSession, user_id: str, kind: str) -> tuple[int, in
 
 async def _attempt(session: AsyncSession, user_id: str, kind: str) -> VerifyAttempt:
     """Refuses with 429 + Retry-After when today's attempts are used up; otherwise books one (before the work starts,
-    so parallel requests can't slip past the limit)."""
+    so parallel requests can't slip past the limit).
+
+    v8.0: the count and the booking are one step now. They used to be two statements, so requests arriving
+    together all counted the same number and all booked (tests/test_verify_attempts_80.py: three at once with one
+    left booked three). A no-op UPDATE of the person's own row comes first: on PostgreSQL it is a row lock, on
+    SQLite it takes the database's write lock, so a second request waits here until the first has committed its
+    booking — then counts it. Released by the commit below, before any of the slow model work."""
+    await session.execute(
+        update(User).where(User.id == user_id).values(token_version=User.token_version)
+        .execution_options(synchronize_session=False)
+    )
     counted, every, oldest = await _used(session, user_id, kind)
     if counted >= DAILY[kind] or every >= DAILY_UPLOADS + DAILY[kind]:
         wait = max(60, int((oldest + timedelta(hours=24) - utcnow()).total_seconds())) if oldest else 3600

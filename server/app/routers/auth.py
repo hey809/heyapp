@@ -14,7 +14,16 @@ from ..models import Attachment, OtpCode, User
 from ..realtime import hub
 from ..schemas import AliasOut, AliasPatch, AuthOut, DeleteAccountIn, MeOut, MePatch, StartIn, StartOut, UsernameCheck, VerifyIn
 from ..push import clear_push_tokens
-from ..security import SUSPENDED, auth_limit, create_token, current_user, new_otp, normalise_phone
+from ..security import (
+    SUSPENDED,
+    auth_limit,
+    create_token,
+    current_user,
+    new_otp,
+    normalise_phone,
+    phone_code_limit,
+    phone_verify_limit,
+)
 from ..services import _visible, contact_ids, ensure_alias, is_connected, me_out, new_alias, qr_text, record_terms_acceptance
 from ..countries import valid_phone
 from .. import sms as sms_mod
@@ -70,7 +79,9 @@ async def start(body: StartIn, session: AsyncSession = Depends(get_session)):
     # Phone validation: must start with +, 7-15 digits, known country code
     if valid_phone(phone) is None:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Enter a valid phone number with the country code.")
-    await _refuse_banned(session, phone)
+    # v8.0: no suspended-account check here any more. It answered 403 to anyone who typed the number — a free
+    # "is this a banned account?" oracle. A banned number now gets exactly what any number gets; /auth/verify tells
+    # the person once they have typed the right code, which only the holder of the phone can do.
     if body.intent is not None:
         exists = (await session.execute(select(User.id).where(User.phone == phone))).scalar_one_or_none() is not None
         if body.intent == "login" and not exists:
@@ -84,6 +95,10 @@ async def start(body: StartIn, session: AsyncSession = Depends(get_session)):
     # Review accounts: no SMS, no code stored, the fixed code is checked in /auth/verify
     if phone in settings.review_accounts():
         return StartOut(phone=phone, is_new=is_new)
+
+    # v8.0: at most `phone_code_limit` codes per NUMBER per hour, on top of the per-address limit — whatever
+    # addresses the requests come from, one person's phone cannot be sent codes without end.
+    phone_code_limit.check(phone)
 
     if sms_mod.sms_enabled():
         # Twilio Verify: Twilio generates, sends, and stores the code
@@ -130,7 +145,8 @@ async def verify(body: VerifyIn, session: AsyncSession = Depends(get_session)):
     8.0 A: `terms_version` (optional) is the version string the app showed beside its Terms/Privacy checkbox — see
     GET /api/legal/version. It is recorded on the account; `GET /api/me` then reports `terms_current`."""
     phone = normalise_phone(body.phone)
-    await _refuse_banned(session, phone)
+    # v8.0: every try counts against the NUMBER, right or wrong, before anything else — see phone_verify_limit.
+    phone_verify_limit.check(phone)
     review_code = settings.review_accounts().get(phone)
     if review_code is not None:
         # Review account: check against the fixed code
@@ -167,6 +183,9 @@ async def verify(body: VerifyIn, session: AsyncSession = Depends(get_session)):
             raise HTTPException(status.HTTP_400_BAD_REQUEST, "That code is wrong. Check it and try again.")
         await session.delete(otp)
 
+    # v8.0: checked only now that the code was right. Before, it came first, so a wrong code (or any code) on a
+    # banned number answered 403 instead of 400 and gave the ban away. Raising here rolls back the code's deletion.
+    await _refuse_banned(session, phone)
     user = (await session.execute(select(User).where(User.phone == phone))).scalar_one_or_none()
     if user is None:
         user = User(phone=phone)

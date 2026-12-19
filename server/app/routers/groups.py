@@ -5,7 +5,7 @@ from collections.abc import Callable
 
 from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile, status
 from fastapi.responses import FileResponse
-from sqlalchemy import delete, func, or_, select
+from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import push
@@ -42,7 +42,13 @@ async def _room_for(session: AsyncSession, g: Group, adding: int) -> None:
     The lock is held until the caller commits."""
     if adding <= 0:
         return
-    await session.execute(select(Group.id).where(Group.id == g.id).with_for_update())
+    # A no-op UPDATE of the group row, not SELECT ... FOR UPDATE: it row-locks on PostgreSQL just the same, and on
+    # SQLite (no row locks) it is the first write of the transaction, which takes the database write lock before
+    # the count below. A plain SELECT took nothing on SQLite, so two concurrent adds both counted 49 and both went
+    # in; that only appeared to work while every request happened to write device.last_seen first.
+    await session.execute(
+        update(Group).where(Group.id == g.id).values(id=Group.id).execution_options(synchronize_session=False)
+    )
     count = (await session.execute(select(func.count()).select_from(GroupMember).where(GroupMember.group_id == g.id))).scalar_one()
     if count + adding > GROUP_MAX_MEMBERS:
         left = max(0, GROUP_MAX_MEMBERS - count)
@@ -526,6 +532,9 @@ async def upload_group_file(group_id: str, file: UploadFile, kind: str = Query(d
     Stored as application/octet-stream whatever it is (PROTOCOL.md §2.2)."""
     from ..config import settings  # noqa: PLC0415
 
+    from .attachments import guard_upload, upload_limit  # noqa: PLC0415
+
+    upload_limit.check(me.id)  # v8.0: one rate for 1:1 and group uploads together
     await _require_member(session, group_id, me)
     content_type = ENCRYPTED
     limit = settings.max_upload_mb * 1024 * 1024
@@ -534,6 +543,7 @@ async def upload_group_file(group_id: str, file: UploadFile, kind: str = Query(d
         raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, f"Files can be up to {settings.max_upload_mb} MB.")
     if not data:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "The file is empty.")
+    await guard_upload(session, me.id, len(data))  # v8.0
     att = Attachment(owner_id=me.id, recipient_id=me.id, size=len(data), content_type=content_type, filename=(file.filename or "")[:200], duration_ms=max(0, duration_ms), purpose="group", group_id=group_id)
     session.add(att)
     await session.flush()

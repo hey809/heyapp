@@ -1,0 +1,98 @@
+"""v8.0 — every error a client can provoke answers with one sentence a person can read.
+
+The apps (android .../net/Api.kt `call()`, ios/Hey/Core/Net/Api.swift, the web app) show `detail` when it is a
+string, the first `msg` when it is a list, and their own words otherwise. So `detail` is always a string here; the
+shapes they already parse are unchanged, and only fields are ever ADDED:
+
+  - HTTPException (the hundreds of deliberate errors): untouched — they already carry their sentence.
+  - 422 request validation: `detail` becomes a sentence naming the field; the field list stays under `errors`
+    (type, loc, msg only — pydantic's `input` echoed the whole request body back, phone numbers and disclosed
+    message text included, and `ctx` can hold exception objects).
+  - Database errors a request can run into: a sentence that says what kind of trouble it is, nothing more.
+  - Anything else: 500, a generic sentence and a short `request_id` (also sent as X-Request-ID). The traceback, the
+    method, the path and that id go to the server log — never the query string, where the websocket token lives.
+"""
+
+import logging
+import uuid
+
+from fastapi import FastAPI, Request
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from sqlalchemy.exc import DataError, IntegrityError, InterfaceError, OperationalError
+from sqlalchemy.exc import TimeoutError as PoolTimeout
+
+log = logging.getLogger("hey.errors")
+
+UNEXPECTED = "Something went wrong on our side. Try again in a moment."
+CONFLICT = "That changed while you were doing it. Try again."
+BAD_DATA = "Something you sent is too long or in the wrong format. Check it and try again."
+DB_DOWN = "The server is having trouble reaching its database. Try again in a minute."
+BAD_REQUEST = "Something in that request isn't right."
+_SOURCES = {"body", "query", "path", "header", "cookie"}
+
+
+def _label(loc) -> str | None:
+    names = [p for p in (loc or ()) if isinstance(p, str) and p not in _SOURCES]
+    return names[-1].replace("_", " ") if names else None
+
+
+def _end(text: str) -> str:
+    text = text.strip()
+    return text if text[-1:] in ".!?" else text + "."
+
+
+def validation_sentence(errors: list[dict]) -> str:
+    """The first problem, as a sentence. Our own validators already wrote theirs for people, word for word."""
+    if not errors:
+        return BAD_REQUEST
+    e = errors[0]
+    msg, kind, field = str(e.get("msg") or ""), str(e.get("type") or ""), _label(e.get("loc"))
+    for prefix in ("Value error, ", "Assertion failed, "):
+        if msg.startswith(prefix):
+            return _end(msg[len(prefix):])
+    if kind == "json_invalid":
+        return "That request wasn't valid JSON."
+    if not field:
+        return BAD_REQUEST
+    if kind == "missing":
+        return f"{field.capitalize()} is missing."
+    return _end(f"Check {field}: {msg[:1].lower() + msg[1:]}" if msg else f"Check {field}")
+
+
+async def _validation(_request: Request, exc: RequestValidationError) -> JSONResponse:
+    errors = [{k: e.get(k) for k in ("type", "loc", "msg")} for e in exc.errors()]
+    return JSONResponse({"detail": validation_sentence(errors), "errors": jsonable_encoder(errors)}, status_code=422)
+
+
+async def _integrity(_request: Request, _exc: IntegrityError) -> JSONResponse:
+    # Almost always two requests racing for the same unique row; the second one simply needs to try again.
+    log.warning("integrity error on %s %s", _request.method, _request.url.path)
+    return JSONResponse({"detail": CONFLICT}, status_code=409)
+
+
+async def _data(_request: Request, _exc: DataError) -> JSONResponse:
+    # e.g. a value longer than its column — the class of the 8.0 push_token bug.
+    log.warning("data error on %s %s: %s", _request.method, _request.url.path, _exc.__class__.__name__)
+    return JSONResponse({"detail": BAD_DATA}, status_code=400)
+
+
+async def _db_down(_request: Request, exc: Exception) -> JSONResponse:
+    log.error("database unavailable on %s %s: %s", _request.method, _request.url.path, exc.__class__.__name__)
+    return JSONResponse({"detail": DB_DOWN}, status_code=503, headers={"Retry-After": "30"})
+
+
+async def _unexpected(request: Request, exc: Exception) -> JSONResponse:
+    rid = uuid.uuid4().hex[:12]
+    log.error("unexpected error %s on %s %s", rid, request.method, request.url.path, exc_info=exc)
+    return JSONResponse({"detail": UNEXPECTED, "request_id": rid}, status_code=500, headers={"X-Request-ID": rid})
+
+
+def install(app: FastAPI) -> None:
+    app.add_exception_handler(RequestValidationError, _validation)
+    app.add_exception_handler(IntegrityError, _integrity)
+    app.add_exception_handler(DataError, _data)
+    for cls in (OperationalError, InterfaceError, PoolTimeout):
+        app.add_exception_handler(cls, _db_down)
+    app.add_exception_handler(Exception, _unexpected)

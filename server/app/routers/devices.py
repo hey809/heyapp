@@ -92,6 +92,18 @@ async def link_approve(body: LinkApproveIn, me: User = Depends(current_user), se
     req = (await session.execute(select(LinkRequest).where(LinkRequest.secret == secret))).scalar_one_or_none()
     if not req or req.status != "pending" or as_utc(req.expires_at) < utcnow():
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "This QR code has expired. Refresh the page and scan again.")
+    # Claimed with a conditional UPDATE before anything is created, like link_status's token claim. Reading
+    # `pending` above is not enough: two scans of one QR code (a double tap, a retry) both read it and both
+    # created a device. This UPDATE is the first write of the transaction, so it takes the row lock on
+    # PostgreSQL and SQLite's write lock, and the second caller matches nothing once the first commits.
+    claim = await session.execute(
+        update(LinkRequest)
+        .where(LinkRequest.id == req.id, LinkRequest.status == "pending")
+        .values(status="approved")
+    )
+    if claim.rowcount != 1:
+        await session.rollback()
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "This QR code was already used. Refresh the page and scan again.")
     device = Device(
         user_id=me.id, name=req.device_name, kind=req.kind if req.kind != "phone" else "web",
         sign_pk=req.sign_pk, spk_id=req.spk_id, spk_pk=req.spk_pk, spk_sig=req.spk_sig, active=False,

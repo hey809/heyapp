@@ -271,8 +271,12 @@ def me_out(user: User) -> MeOut:
 
 
 async def contact_out(session: AsyncSession, me_id: str, conn: Connection, other: User) -> ContactOut:
-    mine = await policy_for(session, conn, me_id)
-    theirs = await policy_for(session, conn, other.id)
+    return _contact(conn, other, await policy_for(session, conn, me_id), await policy_for(session, conn, other.id))
+
+
+def _contact(conn: Connection, other: User, mine: ConnPolicy | None, theirs: ConnPolicy | None) -> ContactOut:
+    """A contact from rows already loaded. A missing policy row reads as the defaults (policy_out(None)), exactly as
+    the model's column defaults would — the read paths never persisted the rows policy_for creates anyway."""
     # Connections always see everything (connected = True for the _visible check)
     show_photo = _visible(other.profile_photo_visibility, True)
     show_about = _visible(other.about_visibility, True)
@@ -299,21 +303,32 @@ def self_contact(me: User) -> ContactOut:
     )
 
 
-async def contacts_for(session: AsyncSession, me: User) -> list[ContactOut]:
-    conns = await active_connections(session, me.id)
+async def contacts_for(session: AsyncSession, me: User, conns: list[Connection] | None = None) -> list[ContactOut]:
+    """v8.0: a fixed number of queries however many contacts (connections, users, blocks, policies). It used to look
+    both policies of every contact up one by one — two round trips per contact, on the app's busiest screen."""
+    conns = conns if conns is not None else await active_connections(session, me.id)
     if not conns:
         return []
     other_ids = [c.user_high if c.user_low == me.id else c.user_low for c in conns]
     users = {u.id: u for u in (await session.execute(select(User).where(User.id.in_(other_ids)))).scalars()}
     blocked = await blocked_ids(session, me.id)
+    policies: dict[tuple[str, str], ConnPolicy] = {}
+    for part in _chunks([c.id for c in conns]):
+        for p in (await session.execute(select(ConnPolicy).where(ConnPolicy.connection_id.in_(part)))).scalars():
+            policies[(p.connection_id, p.owner_id)] = p
     out = []
     for c in conns:
         other = users.get(c.user_high if c.user_low == me.id else c.user_low)
         if not other or other.id in blocked:
             continue
-        out.append(await contact_out(session, me.id, c, other))
+        out.append(_contact(c, other, policies.get((c.id, me.id)), policies.get((c.id, other.id))))
     out.sort(key=lambda x: x.name.lower())
     return out
+
+
+def _chunks(items: list, size: int = 500):
+    for i in range(0, len(items), size):
+        yield items[i:i + size]
 
 
 async def relation_map(session: AsyncSession, me_id: str, other_ids: list[str]) -> dict[str, tuple[str, str | None]]:

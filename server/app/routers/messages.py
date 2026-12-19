@@ -1,5 +1,5 @@
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import and_, case, delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import push
@@ -105,8 +105,13 @@ async def set_permissions(user_id: str, body: PolicyPatch, me: User = Depends(cu
 
 @router.get("/conversations", response_model=list[ConversationOut])
 async def conversations(me: User = Depends(current_user), device: Device | None = Depends(current_device), session: AsyncSession = Depends(get_session)):
-    """`last_message.envelope` is the copy for the requesting device; previews are decrypted client-side."""
-    contacts = await contacts_for(session, me)
+    """`last_message.envelope` is the copy for the requesting device; previews are decrypted client-side.
+
+    v8.0: a fixed number of queries however many chats. It used to run a "last message" query per chat plus an
+    attachment and an envelope lookup per chat, on top of two policy lookups per contact — about 450 queries at 100
+    contacts (measured on PostgreSQL: 409 queries, median 181 ms). tests/test_chat_list_queries_80.py holds it."""
+    active = await active_connections(session, me.id)
+    contacts = await contacts_for(session, me, active)
     # "Message yourself" shows up once you've sent yourself something.
     if (await session.execute(select(Message.id).where(Message.sender_id == me.id, Message.recipient_id == me.id).limit(1))).first():
         contacts = [self_contact(me)] + contacts
@@ -114,7 +119,7 @@ async def conversations(me: User = Depends(current_user), device: Device | None 
         return []
     ids = [c.id for c in contacts]
     others = {u.id: u for u in (await session.execute(select(User).where(User.id.in_(ids)))).scalars()}
-    conns = {(c.user_high if c.user_low == me.id else c.user_low): c for c in await active_connections(session, me.id)}
+    conns = {(c.user_high if c.user_low == me.id else c.user_low): c for c in active}
     unread = dict(
         (
             await session.execute(
@@ -127,11 +132,29 @@ async def conversations(me: User = Depends(current_user), device: Device | None 
             )
         ).all()
     )
+    # The newest visible message of every chat at once: the highest id per conversation partner. ("Message
+    # yourself" is sender = recipient = me, which the first branch covers with partner = me.)
+    partner = case((Message.sender_id == me.id, Message.recipient_id), else_=Message.sender_id)
+    newest = (
+        select(func.max(Message.id))
+        .where(
+            or_(and_(Message.sender_id == me.id, Message.recipient_id.in_(ids)),
+                and_(Message.recipient_id == me.id, Message.sender_id.in_(ids))),
+            visible_to(me.id),
+        )
+        .group_by(partner)
+    )
+    lasts = list((await session.execute(select(Message).where(Message.id.in_(newest)))).scalars())
+    last_by = {(m.recipient_id if m.sender_id == me.id else m.sender_id): m for m in lasts}
+    att_ids = [m.attachment_id for m in lasts if m.attachment_id]
+    atts = {a.id: a for a in (await session.execute(select(Attachment).where(Attachment.id.in_(att_ids)))).scalars()} if att_ids else {}
+    envs = await envelopes_for_device(session, [m.id for m in lasts], device.id if device else None)
     out = []
     for c in contacts:
-        last = (await session.execute(select(Message).where(between(me.id, c.id), visible_to(me.id)).order_by(Message.id.desc()).limit(1))).scalar_one_or_none()
+        last = last_by.get(c.id)
         receipts = others[c.id].read_receipts if c.id in others else True
-        last_out = (await messages_out(session, [last], me.id, receipts, device.id if device else None))[0] if last else None
+        last_out = (message_out(last, me.id, receipts, atts.get(last.attachment_id) if last.attachment_id else None, envs.get(last.id))
+                    if last else None)
         row = me if c.id == me.id else conns.get(c.id)
         out.append(ConversationOut(contact=c, last_message=last_out, unread=unread.get(c.id, 0),
                                    disappearing_seconds=row_disappearing(row), pinned_message_id=row_pin(row)))
