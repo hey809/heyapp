@@ -273,7 +273,23 @@ jobs:
           # the logcat whatever happened, and exit with the tests' status — all in one shell.
           script: |
             adb logcat -c || true
-            ./gradlew connectedDebugAndroidTest --no-daemon --stacktrace; s=$?; adb logcat -d > logcat.txt 2>&1; exit $s
+            ./gradlew connectedDebugAndroidTest --no-daemon --stacktrace; s=$?; adb logcat -d > logcat.txt 2>&1; bash ../tools/android-screens.sh || true; exit $s
+
+      - name: Screenshots, printed into the log
+        # tools/android-screens.sh ran inside the emulator step. The PNGs are also uploaded below, but are
+        # printed here too (base64, between markers) so they can be read from the log alone.
+        if: always()
+        run: |
+          ls -la screens 2>/dev/null || { echo "no screenshots"; exit 0; }
+          for f in screens/*.png; do echo "=====SHOT $(basename "$f")====="; base64 -w0 "$f"; echo; echo "=====END====="; done
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: android-screenshots
+          path: android/screens/
+          if-no-files-found: ignore
+          retention-days: 14
 
       - name: What a failure here means
         if: failure()

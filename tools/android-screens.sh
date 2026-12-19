@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+# Capture screenshots of the Hey Android app on the CI emulator, so the app can be SEEN without a phone.
+#
+# Run from android/ while an emulator is attached (android.yml calls it inside the emulator step). Writes PNGs
+# and a UI tree dump to android/screens/. It never fails the build: a screenshot is a bonus, not a gate.
+#
+# What it does: install the debug APK, open Hey, capture the first screen, then walk the first-run flow by
+# tapping buttons found by their on-screen text (via uiautomator), capturing after each step. No server is
+# reachable from CI, so screens past "enter your phone number" are not reachable here.
+
+set -u
+OUT=screens
+mkdir -p "$OUT"
+APK=app/build/outputs/apk/debug/app-debug.apk
+PKG=co.peacehaven.hey
+
+log() { echo "[screens] $*"; }
+
+if [ ! -f "$APK" ]; then
+  log "no debug APK at $APK — building it"
+  ./gradlew assembleDebug --no-daemon -q || { log "assembleDebug failed"; exit 0; }
+fi
+
+adb install -r -g "$APK" >/dev/null 2>&1 || { log "install failed"; exit 0; }
+adb shell settings put global window_animation_scale 0 >/dev/null 2>&1
+adb shell settings put global transition_animation_scale 0 >/dev/null 2>&1
+adb shell settings put global animator_duration_scale 0 >/dev/null 2>&1
+
+n=0
+shot() {
+  n=$((n + 1))
+  local name; name=$(printf '%02d-%s' "$n" "$1")
+  sleep "${2:-3}"
+  adb exec-out screencap -p > "$OUT/$name.png" 2>/dev/null && log "captured $name"
+  adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1 && adb pull /sdcard/ui.xml "$OUT/$name.xml" >/dev/null 2>&1
+}
+
+# Tap the first node whose text or content-desc matches the regex (case-insensitive). Returns 1 if none.
+tap_text() {
+  local re="$1" xml
+  adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1 || return 1
+  xml=$(adb exec-out cat /sdcard/ui.xml 2>/dev/null) || return 1
+  local coords
+  coords=$(printf '%s' "$xml" | python3 -c '
+import re, sys
+xml = sys.stdin.read(); pat = re.compile(sys.argv[1], re.I)
+for m in re.finditer(r"<node [^>]*>", xml):
+    n = m.group(0)
+    t = (re.search(r"\btext=\"([^\"]*)\"", n) or [None, ""])[1]
+    d = (re.search(r"content-desc=\"([^\"]*)\"", n) or [None, ""])[1]
+    b = re.search(r"bounds=\"\[(\d+),(\d+)\]\[(\d+),(\d+)\]\"", n)
+    if b and (pat.search(t) or pat.search(d)):
+        x1, y1, x2, y2 = map(int, b.groups()); print((x1 + x2) // 2, (y1 + y2) // 2); break
+' "$re")
+  [ -n "$coords" ] || { log "no element matching /$re/"; return 1; }
+  log "tap /$re/ at $coords"
+  adb shell input tap $coords
+}
+
+adb shell am start -W -n "$PKG/.MainActivity" >/dev/null 2>&1
+shot launch 6
+
+# The first-run flow. Each step is tried; a missing button just ends the walk.
+if tap_text '^(sign up|create (an )?account|get started|new to hey)'; then
+  shot signup
+  if tap_text '^(continue|next|i agree|agree)'; then shot after-continue; fi
+  adb shell input keyevent KEYCODE_BACK; sleep 1; adb shell input keyevent KEYCODE_BACK; sleep 1
+fi
+adb shell am force-stop "$PKG"; adb shell am start -W -n "$PKG/.MainActivity" >/dev/null 2>&1; sleep 3
+if tap_text '^(log ?in|sign in|i have an account)'; then shot login; fi
+if tap_text '(terms|privacy)'; then shot terms; adb shell input keyevent KEYCODE_BACK; fi
+
+# Large text: the accessibility pass claims screens grow with font size. Check the first screen at 1.3x.
+adb shell am force-stop "$PKG"
+adb shell settings put system font_scale 1.3 >/dev/null 2>&1
+adb shell am start -W -n "$PKG/.MainActivity" >/dev/null 2>&1
+shot launch-large-text 5
+adb shell settings put system font_scale 1.0 >/dev/null 2>&1
+
+log "done: $(ls "$OUT"/*.png 2>/dev/null | wc -l) screenshots"
+exit 0
