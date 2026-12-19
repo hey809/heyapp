@@ -61,3 +61,9 @@ questions: decide, act, record.
   web client (server/web, built output only) shows server pair_alias — needs the web source, which is
   not in the repo; no LICENSE file (owner's decision); Android has no FCM client (needs owner's Firebase
   project + google-services.json).
+- 19 Dec 12:00–13:00 IST — overnight scheduled runs did nothing (they start in a separate workspace without
+  this repo). Push access now works. First real CI: server green; iOS compiled + tests + unsigned .ipa;
+  Android compiled + tests + debug APK + 16 KB alignment verified + all 18 crypto checks on an emulator.
+  Fixed on the way: Core ML codegen collision, two @MainActor errors, Intent? null-safety, setTermsAccepted
+  JVM clash, sdkmanager licence step, emulator script exit status, two server races, PostgreSQL test fixture.
+  See docs/STATUS.md.
