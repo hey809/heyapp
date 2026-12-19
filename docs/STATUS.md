@@ -54,6 +54,30 @@ Hey had no location feature, which was false. `docs/legal/REVIEW-NOTES.md` is th
 encryption works, what the server cannot see, how to check it yourself), `docs/marketing/` (positioning,
 launch plan, FAQ, landing page), `docs/SECURITY-AUDIT.md`, `docs/ACCESSIBILITY.md`, `docs/RELEASE.md`.
 
+## Afternoon, 19 Dec — what the real builds and the emulator showed
+
+CI now does more than compile. The Android job runs a real Hey server, installs the app on an emulator, and walks
+sign-up screen by screen, logging both a screenshot and what TalkBack would read. The iPhone job screenshots the
+simulator at normal and largest text. That turned up problems no test could:
+
+**Fixed**
+- **Android lint error**: the Calls notification channel used an invalid importance.
+- **Android 12+ phone-to-phone transfer** would have copied Hey's chats and key store to a new phone
+  (`allowBackup=false` doesn't stop it). Everything is now excluded.
+- **Chat order (security audit M1)**: messages now sort by the sealed send time, so a server can't reorder a chat.
+- **PIN screen**: the Continue button was cut off on a 640 dp screen and gone at larger text. Now always visible.
+- **PIN before anything**: a new Android user's first screen was "Choose a PIN". It now comes after sign-up, as on iPhone.
+- **Server address box**: a new Android user's first screen asked for a server address. Store builds now have it
+  built in (`hey.serverUrl` / the `HEY_SERVER_URL` CI secret), as iPhone does.
+- **Consent row**: on a small phone "Privacy Policy" was orphaned and the checkbox sat beside neither. It's now one
+  sentence, and the box has its own 48 dp target, so a tap aimed at it no longer opens the Privacy Policy.
+- **TalkBack read the background digits** ("1 0 0 1 1 0…") on every dark screen. Hidden.
+- **The logo announced "Verified"** on the welcome screen. It now reads "Hey".
+- **The required date-of-birth field was invisible to TalkBack**, so a blind user couldn't finish signing up. Fixed.
+- **The notification prompt interrupted sign-up**, right after the code. It now waits until sign-up is done.
+- **iPhone at the largest text size**: the headline, subtitle and helper text truncated, and the logo became "…". Fixed.
+- **Android 13+ themed icon** added; the iPhone danger colour now matches Android's contrast-safe value.
+
 ## What only you can do, in order
 
 1. **Rotate the three credentials that were in the old `.env`**: Twilio auth token, PostgreSQL password,
