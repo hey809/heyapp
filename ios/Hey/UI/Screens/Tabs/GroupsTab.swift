@@ -1,6 +1,8 @@
 import SwiftUI
 
 /// One-line preview of a group's last message, from the text this phone decrypted (system lines are server-made).
+/// `@MainActor` because it reads AppModel, which is main-actor isolated (first real Xcode build).
+@MainActor
 func groupPreview(_ model: AppModel, _ m: GroupMessage?) -> String {
     guard let m else { return "No messages yet" }
     if model.clearedBefore("g:\(m.groupId)", m.createdAt) { return "" }

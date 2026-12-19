@@ -61,7 +61,7 @@ class MainActivity : FragmentActivity() {
         val keys = listOf(Tap.OPEN_CHAT, Tap.OPEN_GROUP, Tap.ANSWER_CALL, Tap.DECLINE_CALL, Tap.INCOMING_CALL)
         val map = keys.associateWith { runCatching { extras.getString(it) }.getOrNull() }
         if (map.values.all { it.isNullOrBlank() }) return
-        keys.forEach { intent.removeExtra(it) }
+        keys.forEach { intent?.removeExtra(it) }  // `intent` is nullable; the early return above was on `extras`
         Tap.of(map)?.let { vm.onNotificationTap(it) }
     }
 

@@ -1,6 +1,7 @@
 import SwiftUI
 
 /// One-line preview of a chat's last message, from the text this phone decrypted (never from the server).
+@MainActor  // reads AppModel, which is main-actor isolated
 func chatPreview(_ model: AppModel, _ m: Message?, selfChat: Bool) -> String {
     guard let m else { return selfChat ? "Message yourself" : "Connected. Say hey!" }
     let myId = model.me?.id
