@@ -19,6 +19,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
@@ -63,14 +67,23 @@ internal fun DobField(
             textStyle = fieldText,
             shape = RoundedCornerShape(14.dp),
             colors = heyFieldColors(),
-            modifier = Modifier.fillMaxWidth(),
+            // Hidden from screen readers: the layer above speaks for the whole field (see below).
+            modifier = Modifier.fillMaxWidth().clearAndSetSemantics { },
         )
         // The text field would swallow the tap, so a clear layer on top takes it.
+        // 8.1 (emulator walk): this layer had a role but no name and covered the field, so "Date of birth" was not in
+        // the accessibility tree at all — a TalkBack user could not find a REQUIRED field, and so could not finish
+        // signing up. It now announces the field, its value, and the note or error.
+        val spoken = value?.let { Dob.display(it) } ?: "Not chosen"
         Box(
             Modifier
                 .matchParentSize()
                 .clip(RoundedCornerShape(14.dp))
-                .clickable(enabled = enabled, onClickLabel = "Choose your date of birth", role = Role.Button) { open = true },
+                .clickable(enabled = enabled, onClickLabel = "Choose your date of birth", role = Role.Button) { open = true }
+                .semantics {
+                    contentDescription = "Date of birth"
+                    stateDescription = if (error != null) "$spoken. $error" else "$spoken. $note"
+                },
         )
     }
 
