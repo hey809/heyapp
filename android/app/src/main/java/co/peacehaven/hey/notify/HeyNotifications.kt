@@ -55,7 +55,9 @@ object HeyNotifications {
         nm.createNotificationChannel(messages)
 
         // Calls channel
-        val calls = NotificationChannel(CHANNEL_CALLS, "Calls", NotificationManager.IMPORTANCE_MAX).apply {
+        // IMPORTANCE_HIGH, not IMPORTANCE_MAX: MAX is documented as unused and is not a valid channel importance
+        // (lint WrongConstant). HIGH is the top level a channel can have — heads-up, sound, full-screen call UI.
+        val calls = NotificationChannel(CHANNEL_CALLS, "Calls", NotificationManager.IMPORTANCE_HIGH).apply {
             description = "Incoming call notifications"
             setSound(ringSound, ringAttr)
             enableVibration(true)

@@ -111,6 +111,10 @@ jobs:
             -clonedSourcePackagesDirPath "$SPM_DIR" \
             CODE_SIGNING_ALLOWED=NO \
             build 2>&1 | tee build.log | grep -E "error:|BUILD (SUCCEEDED|FAILED)" || true
+          # Warnings into the log as well, grouped — artifacts may be unreachable for whoever is reading.
+          echo "::group::Compiler warnings ($(grep -c 'warning:' build.log || true) lines)"
+          grep -E "warning:" build.log | sed -E "s#.*/ios/##" | sort -u | head -300 || true
+          echo "::endgroup::"
           grep -q "BUILD SUCCEEDED" build.log
 
       - name: Run the 38 unit tests

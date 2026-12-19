@@ -121,7 +121,10 @@ jobs:
       - name: What lint said
         if: always()
         run: |
-          REPORT=app/build/reports/lint-results-debug.txt
+          # AGP 8.9 writes the text report under intermediates, not reports/ — found rather than assumed.
+          REPORT=$(find app/build -name 'lint-results-debug.txt' 2>/dev/null | head -1)
+          # The whole report into the log too (artifacts may be unreachable for whoever is reading).
+          if [ -n "$REPORT" ]; then echo "::group::Full lint report"; cat "$REPORT"; echo "::endgroup::"; fi
           {
             echo "### Lint"
             if [ "${{ steps.lint.outcome }}" = "success" ]; then
@@ -129,7 +132,7 @@ jobs:
             else
               echo "Lint reported problems. They do **not** fail this build — read them when convenient."
             fi
-            if [ -f "$REPORT" ]; then
+            if [ -n "$REPORT" ] && [ -f "$REPORT" ]; then
               echo ''
               echo '```'
               grep -E '^(Error|Warning|[0-9]+ error)' "$REPORT" | head -25 || true
