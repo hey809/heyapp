@@ -135,7 +135,13 @@ jobs:
         if: success()
         run: |
           bash ../tools/ios-screens.sh "${{ steps.sim.outputs.name }}" || true
-          for f in screens/*.png; do [ -f "$f" ] || continue; echo "=====SHOT $(basename "$f")====="; base64 -i "$f" | tr -d "\n"; echo; echo "=====END====="; done
+          # Shrunk to a 600 px-wide JPEG and wrapped at 76 columns: a full-size PNG as one base64 line is several MB,
+          # and GitHub drops a log line that long (first run, 19 Dec).
+          for f in screens/*.png; do
+            [ -f "$f" ] || continue
+            j="${f%.png}.jpg"; sips -Z 1300 -s format jpeg -s formatOptions 70 "$f" --out "$j" >/dev/null 2>&1 || continue
+            echo "=====SHOT $(basename "$j")====="; base64 -b 76 -i "$j"; echo "=====END====="
+          done
 
       - uses: actions/upload-artifact@v4
         if: success()
