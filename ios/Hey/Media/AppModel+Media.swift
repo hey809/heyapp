@@ -214,8 +214,9 @@ enum MediaExport {
         let asset = AVURLAsset(url: url)
         let duration = (try? await asset.load(.duration)).map { CMTimeGetSeconds($0) } ?? 0
         let ms = duration.isFinite ? Int(duration * 1000) : 0
-        let presets = AVAssetExportSession.exportPresets(compatibleWith: asset)
-        let preset = presets.contains(AVAssetExportPreset1280x720) ? AVAssetExportPreset1280x720 : AVAssetExportPresetMediumQuality
+        // iOS 16+ API (exportPresets(compatibleWith:) is deprecated): ask whether 720p can produce an MP4 here.
+        let can720 = await AVAssetExportSession.compatibility(ofExportPreset: AVAssetExportPreset1280x720, with: asset, outputFileType: .mp4)
+        let preset = can720 ? AVAssetExportPreset1280x720 : AVAssetExportPresetMediumQuality
         guard let session = AVAssetExportSession(asset: asset, presetName: preset) else {
             throw ApiError("Couldn't prepare that video.")
         }

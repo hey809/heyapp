@@ -107,7 +107,7 @@ final class PhoneDetector: @unchecked Sendable {
         } catch {
             return nil
         }
-        let faces = (faceRequest.results as? [VNFaceObservation])?.map(\.boundingBox) ?? []
+        let faces = faceRequest.results?.map(\.boundingBox) ?? []  // already [VNFaceObservation]?; the cast did nothing
         return Result(phone: highestPhoneScore(), faceBox: ViewOnceLimits.faceBox(visionBoxes: faces))
     }
 

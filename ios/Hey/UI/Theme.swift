@@ -84,7 +84,9 @@ enum HeyColors {
     static let warn = Color(hex: 0x8A5A00)
     static let warnBg = Color(hex: 0xFFF2D9)
     /// Destructive text.
-    static let danger = Color(hex: 0xC23B30)
+    /// 8.1 (ACCESSIBILITY.md A7): was 0xC23B30. 0xB5362C is the value Android uses: 5.95:1 on white, 5.16:1 on
+    /// `dangerBg`, and it lifts the red view-once pill the audit measured at 3.96:1. Keep the two apps equal.
+    static let danger = Color(hex: 0xB5362C)
     /// 8.1: was 0xFBE7E5, on which `danger` text is 4.46:1 — just under WCAG AA. This is 4.60:1 and looks the same.
     static let dangerBg = Color(hex: 0xFCEBEA)
     /// The online dot only.
