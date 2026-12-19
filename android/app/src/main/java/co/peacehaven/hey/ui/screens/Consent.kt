@@ -1,12 +1,9 @@
 package co.peacehaven.hey.ui.screens
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -38,6 +35,11 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
@@ -112,39 +114,35 @@ fun TermsConsent(vm: HeyViewModel, modifier: Modifier = Modifier, onDark: Boolea
                     checkmarkColor = Color.White,
                 ),
             )
-            ConsentSentence(labelColor = labelColor, linkColor = linkColor, onTerms = { open(vm.termsUrl(), "Terms") }, onPrivacy = { open(vm.privacyUrl(), "Privacy Policy") })
+            ConsentSentence(labelColor = labelColor, linkColor = linkColor, onTerms = { open(vm.termsUrl(), "Terms") }, onPrivacy = { open(vm.privacyUrl(), "Privacy Policy") }, modifier = Modifier.weight(1f))
         }
     }
 }
 
-/** "I agree to the Terms and Privacy Policy", wrapping onto as many lines as it needs, with two live links. */
-@OptIn(ExperimentalLayoutApi::class)
+/**
+ * "I agree to the Terms and Privacy Policy" — ONE paragraph with two inline links.
+ *
+ * 8.1 (first emulator screenshots): this was a FlowRow of four separate pieces, and the links carried extra
+ * vertical padding, so on a 320 dp phone the pieces wrapped at different heights — "Privacy Policy" orphaned on its
+ * own line and the checkbox floating beside neither. A single Text with LinkAnnotations wraps like a sentence and
+ * keeps both links as real links for TalkBack.
+ */
 @Composable
-private fun ConsentSentence(labelColor: Color, linkColor: Color, onTerms: () -> Unit, onPrivacy: () -> Unit) {
-    FlowRow(Modifier.fillMaxWidth()) {
-        T("I agree to the ", size = HeyType.Secondary, color = labelColor, lineHeight = 22.sp)
-        InlineLink(Terms.TERMS_LINK, linkColor, onTerms)
-        T(" and ", size = HeyType.Secondary, color = labelColor, lineHeight = 22.sp)
-        InlineLink(Terms.PRIVACY_LINK, linkColor, onPrivacy)
+private fun ConsentSentence(labelColor: Color, linkColor: Color, onTerms: () -> Unit, onPrivacy: () -> Unit, modifier: Modifier = Modifier) {
+    val linkStyle = TextLinkStyles(SpanStyle(color = linkColor, fontWeight = FontWeight.SemiBold, textDecoration = TextDecoration.Underline))
+    val sentence = buildAnnotatedString {
+        append("I agree to the ")
+        withLink(LinkAnnotation.Clickable("terms", linkStyle) { onTerms() }) { append(Terms.TERMS_LINK) }
+        append(" and ")
+        withLink(LinkAnnotation.Clickable("privacy", linkStyle) { onPrivacy() }) { append(Terms.PRIVACY_LINK) }
     }
-}
-
-/** One underlined word inside the sentence that opens a page. */
-@Composable
-private fun InlineLink(label: String, color: Color, onClick: () -> Unit) {
     Text(
-        text = label,
-        modifier = Modifier
-            .clip(RoundedCornerShape(6.dp))
-            .clickable(onClickLabel = "Open $label", role = Role.Button, onClick = onClick)
-            .padding(horizontal = 2.dp, vertical = 6.dp)
-            .semantics { contentDescription = "$label, opens in your browser" },
-        color = color,
+        text = sentence,
+        modifier = modifier.padding(vertical = 6.dp),
+        color = labelColor,
         fontSize = HeyType.Secondary,
-        fontWeight = FontWeight.SemiBold,
         fontFamily = Body,
         lineHeight = 22.sp,
-        textDecoration = TextDecoration.Underline,
     )
 }
 

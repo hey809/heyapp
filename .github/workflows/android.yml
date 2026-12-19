@@ -302,7 +302,7 @@ jobs:
         run: |
           echo "::group::CI server log (last 60 lines)"; tail -60 /tmp/heyci/server.log 2>/dev/null; echo "::endgroup::"
           ls -la screens 2>/dev/null || { echo "no screenshots"; exit 0; }
-          for f in screens/*.png; do echo "=====SHOT $(basename "$f")====="; base64 -w0 "$f"; echo; echo "=====END====="; done
+          for f in screens/*.png; do echo "=====SHOT $(basename "$f")====="; base64 -w 76 "$f"; echo "=====END====="; done
 
       - uses: actions/upload-artifact@v4
         if: always()

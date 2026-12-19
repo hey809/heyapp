@@ -33,6 +33,16 @@ shot() {
   sleep "${2:-3}"
   adb exec-out screencap -p > "$OUT/$name.png" 2>/dev/null && log "captured $name"
   adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1 && adb pull /sdcard/ui.xml "$OUT/$name.xml" >/dev/null 2>&1
+  # What is on this screen, in one line: every non-empty text / content-desc, so later steps can target exactly.
+  [ -f "$OUT/$name.xml" ] && python3 - "$OUT/$name.xml" <<'PY' | sed "s/^/[screens]   $name: /"
+import re, sys
+xml = open(sys.argv[1], encoding="utf-8", errors="replace").read()
+seen = []
+for m in re.finditer(r'(?:text|content-desc)="([^"]+)"', xml):
+    t = m.group(1).strip()
+    if t and t not in seen: seen.append(t)
+print(" | ".join(seen)[:900])
+PY
 }
 
 # Tap the first node whose text or content-desc matches the regex (case-insensitive). Returns 1 if none.
@@ -79,14 +89,15 @@ if [ "${HEY_CI_SERVER:-}" = "1" ]; then
   log "server available: walking sign-up"
   if tap_text '^create account$'; then
     shot signup-phone
-    type_into '(phone|number|mobile)' 9000000001 && shot signup-number
+    type_into '^phone number$' 9000000001 && shot signup-number
     adb shell input keyevent KEYCODE_ESCAPE; sleep 1
     tap_text 'i agree' && shot signup-terms-ticked
     if tap_text '^continue$'; then
       shot signup-code 4
       code=$(code_on_screen); log "demo code on screen: ${code:-none}"
       if [ -n "$code" ]; then
-        type_into '(code|digit)' "$code" || adb shell input text "$code"
+        # The code field takes focus on this screen; type straight in (a label match hit "country code" before).
+        adb shell input text "$code"
         shot after-code 5
         tap_text '^continue$' && shot after-code-continue 5
         type_into '(full name|your name|^name)' Asha%sRao && shot profile-name
