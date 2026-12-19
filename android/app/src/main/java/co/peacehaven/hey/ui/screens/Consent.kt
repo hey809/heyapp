@@ -1,6 +1,7 @@
 package co.peacehaven.hey.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -103,6 +104,11 @@ fun TermsConsent(vm: HeyViewModel, modifier: Modifier = Modifier, onDark: Boolea
                 .padding(end = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            // 8.1 (emulator walk): with onCheckedChange = null the box is drawn ~24 dp wide with no touch area of its
+            // own, so the sentence's second line ("Policy") started right beside it and a finger aimed at the box
+            // opened the Privacy Policy instead. The box now sits in its own 48 dp column; the text — and its links
+            // — start clear of it, and any tap in that column toggles the row.
+            Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
             Checkbox(
                 checked = accepted,
                 onCheckedChange = null, // the row owns the toggle, so the box is not a second target
@@ -114,6 +120,8 @@ fun TermsConsent(vm: HeyViewModel, modifier: Modifier = Modifier, onDark: Boolea
                     checkmarkColor = Color.White,
                 ),
             )
+            }
+            Spacer(Modifier.width(4.dp))
             ConsentSentence(labelColor = labelColor, linkColor = linkColor, onTerms = { open(vm.termsUrl(), "Terms") }, onPrivacy = { open(vm.privacyUrl(), "Privacy Policy") }, modifier = Modifier.weight(1f))
         }
     }
