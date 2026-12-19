@@ -95,7 +95,7 @@ fun TermsConsent(vm: HeyViewModel, modifier: Modifier = Modifier, onDark: Boolea
                 .toggleable(
                     value = accepted,
                     role = Role.Checkbox,
-                    onValueChange = { vm.setTermsAccepted(it) },
+                    onValueChange = { vm.tickTerms(it) },
                 )
                 .heightIn(min = 48.dp)
                 .padding(end = 4.dp),

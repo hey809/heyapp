@@ -47,6 +47,8 @@ import co.peacehaven.hey.net.LegalVersion
 import co.peacehaven.hey.net.Me
 import co.peacehaven.hey.net.MePatch
 import co.peacehaven.hey.net.Message
+import co.peacehaven.hey.net.ViewOnceRecord
+import co.peacehaven.hey.notify.HeyPush
 import co.peacehaven.hey.net.MessageIn
 import co.peacehaven.hey.net.Permissions
 import co.peacehaven.hey.net.Person
@@ -321,7 +323,7 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
     var termsAccepted by mutableStateOf(Terms.STARTS_TICKED)
         private set
 
-    fun setTermsAccepted(on: Boolean) {
+    fun tickTerms(on: Boolean) {  // not setTermsAccepted: that is the JVM setter of `termsAccepted` (declaration clash)
         termsAccepted = on
         if (on) error = null
     }
@@ -879,6 +881,11 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
      */
     fun signOut(message: String? = null) {
         val token = api.token
+        // Stop pushes to this phone. Its own Api with the old token: api.token is cleared just below.
+        if (token != null && HeyPush.started) {
+            val base = api.base
+            viewModelScope.launch { runCatching { Api(base, token).unregisterPush() } }
+        }
         if (token != null) viewModelScope.launch { runCatching { api.logout() } }
         endCallLocally()
         stopLive()
@@ -901,6 +908,7 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
         verifyStatus = null; sosNotice = null; isNewAccount = false
         scheduledItems = emptyList(); scheduledLoaded = false
         seenCalls.clear(); typingJobs.values.forEach { it.cancel() }; typingJobs.clear()
+        shownNow.clear() // this session's view-once ids belong to the account signing out (the stored record stays with the keys)
         pinned.clear(); muted.clear(); clearedUpTo.clear()
         termsAccepted = Terms.STARTS_TICKED; termsAcceptedNow = null
         stage = Stage.WELCOME
@@ -1029,7 +1037,17 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
             refreshAll()
             startLive()
             startTicker()
+            registerPush() // after ensureDevice: registering the device can change the session token
         }
+    }
+
+    /**
+     * Gives the server this phone's FCM token (POST /api/push/register), so messages and calls reach it while Hey is
+     * not open. Does nothing at all when push is off in this build (no Firebase values — notify/HeyPush.kt). A
+     * failure is silent: the WebSocket still works, and the next start tries again.
+     */
+    private fun registerPush() {
+        HeyPush.token { t -> viewModelScope.launch { runCatching { api.registerPush(t) } } }
     }
 
     fun refreshAll() {
@@ -1049,7 +1067,9 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun refreshConversations() = launchSafe {
-        val list = api.conversations()
+        val seen = viewOnceOpened()
+        // The phone's own record overrides the server on view-once photos already shown here (ViewOnceRecord).
+        val list = api.conversations().map { ViewOnceRecord.applyConversation(it, seen) }
         list.forEach { known[it.contact.id] = it.contact; online.remove(it.contact.id) }
         conversations = list
         loaded = true
@@ -1261,7 +1281,8 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun loadThread(userId: String) = launchSafe {
-        val list = api.messages(userId).sortedWith(byTime)
+        // The phone's own record overrides the server on view-once photos already shown here (ViewOnceRecord).
+        val list = ViewOnceRecord.applyAll(api.messages(userId), viewOnceOpened()).sortedWith(byTime)
         threads[userId] = list
         markRead(userId)
         openAll(list)
@@ -1287,8 +1308,10 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
         conversations = conversations.map { if (it.contact.id == userId) change(it) else it }
     }
 
-    private fun addMessage(m: Message) {
+    private fun addMessage(raw: Message) {
         val my = me?.id ?: return
+        // The phone's own record overrides the server on view-once photos already shown here (ViewOnceRecord).
+        val m = ViewOnceRecord.apply(raw, viewOnceOpened())
         openAll(listOf(m))
         val other = if (m.senderId == my) m.recipientId else m.senderId
         threads[other]?.let { list ->
@@ -1575,6 +1598,8 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
 
     /** A view-once photo: fetched once, decrypted in memory only, never written anywhere. Throws ApiError with the reason if it's gone. */
     suspend fun viewOncePhoto(m: Message): ImageBitmap {
+        // Already shown on this phone: refused whatever the server now says about it (ViewOnceRecord).
+        if (m.id in viewOnceOpened()) throw ApiError("You've already opened this photo. View-once photos open once.")
         val id = m.attachmentId ?: throw ApiError("This photo is no longer available.")
         val plain = (openNow(m) as? Opened.Ok)?.plain ?: throw ApiError("Couldn't open this photo.")
         val bytes = attachmentBytes(id, plain, persist = false) { api.attachment(id) }
@@ -1946,6 +1971,30 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
 
     /** "What the server holds for this line": the raw record of the last message in the chat, or null. */
     fun lastServerView(userId: String): String? = threads[userId]?.lastOrNull { !it.deleted }?.let { serverView(it) }
+
+    /**
+     * View-once photos this account has opened on this phone (net/ViewOnceRecord.kt, stored with the keys). Empty
+     * until the key store belongs to the signed-in account — just after a sign-in it can still be another account's.
+     */
+    private fun viewOnceOpened(): Set<Long> =
+        if (ViewOnceRecord.belongsTo(keyStore.owner, me?.id)) keyStore.openedViewOnce() + shownNow else emptySet()
+
+    /**
+     * Shown in this session, added on the main thread the instant the photo appears. The disk write below runs on IO
+     * and takes a moment; without this, a server message arriving in that moment would be judged by the old record.
+     */
+    private val shownNow = HashSet<Long>()
+
+    /**
+     * A view-once photo has just gone on screen. Recorded at once — before it is closed and before the server is told
+     * — so a server that later says "not opened" cannot get it shown again. Written off the main thread, synchronously
+     * to disk (KeyStore.recordViewOnceOpened).
+     */
+    fun viewOnceShown(messageId: Long) {
+        if (!ViewOnceRecord.belongsTo(keyStore.owner, me?.id)) return
+        shownNow.add(messageId)
+        viewModelScope.launch(Dispatchers.IO) { runCatching { keyStore.recordViewOnceOpened(messageId) } }
+    }
 
     /** Tell the server a view-once photo was seen; it deletes the file for good. */
     fun markOpened(userId: String, messageId: Long) {
