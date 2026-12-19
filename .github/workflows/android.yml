@@ -264,14 +264,13 @@ jobs:
           # The logcat is dumped from the buffer AFTER the test rather than streamed in the background: a
           # backgrounded `adb logcat` holds the step's stdout open and can hang it. `-d` dumps and exits, so
           # a native crash (which is how a broken libsodium.so actually presents) is still captured.
+          # ONE line on purpose: this action runs every line of `script` in its own `sh -c`, so a variable set
+          # on one line is gone on the next (first CI run, 19 Dec: all 18 tests passed, then `exit "$STATUS"`
+          # failed with "Illegal number" because STATUS was empty). Run the tests, keep their status, dump
+          # the logcat whatever happened, and exit with the tests' status — all in one shell.
           script: |
             adb logcat -c || true
-            STATUS=0
-            # `|| STATUS=$?` rather than a bare call, so the logcat dump below still happens whether or not
-            # the action runs this script under `set -e`.
-            ./gradlew connectedDebugAndroidTest --no-daemon --stacktrace || STATUS=$?
-            adb logcat -d > logcat.txt 2>&1 || true
-            exit "$STATUS"
+            ./gradlew connectedDebugAndroidTest --no-daemon --stacktrace; s=$?; adb logcat -d > logcat.txt 2>&1; exit $s
 
       - name: What a failure here means
         if: failure()
