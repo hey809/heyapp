@@ -88,7 +88,8 @@ for t in re.findall(r"text=\"([^\"]*)\"", sys.stdin.read()):
 '
 }
 
-# Tap the first checkable control (a checkbox or switch) on screen.
+# Tap the first checkable control (a checkbox or switch) on screen — at its left edge, where the box is drawn:
+# the consent row is checkable as a whole, and its centre holds the Terms link.
 tap_checkable() {
   adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1 || return 1
   local coords
@@ -98,7 +99,7 @@ for n in re.findall(r"<node [^>]*>", sys.stdin.read()):
     if "checkable=\"true\"" in n:
         b = re.search(r"bounds=\"\[(\d+),(\d+)\]\[(\d+),(\d+)\]\"", n)
         if b:
-            x1, y1, x2, y2 = map(int, b.groups()); print((x1 + x2) // 2, (y1 + y2) // 2); break
+            x1, y1, x2, y2 = map(int, b.groups()); print(x1 + min(30, (x2 - x1) // 2), (y1 + y2) // 2); break
 ')
   [ -n "$coords" ] || { log "no checkable control"; return 1; }
   log "tap checkable at $coords"
