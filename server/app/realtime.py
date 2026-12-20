@@ -17,18 +17,25 @@ log = logging.getLogger("hey.realtime")
 class Hub:
     def __init__(self) -> None:
         self.sockets: dict[str, dict[WebSocket, str | None]] = defaultdict(dict)  # user_id -> {socket: device_id}
+        # N2-V1: the phone's token version a socket was opened with (its token's `dver`, or `pv` for a sign-in token).
+        # The phone's device id is the user id, so an old install and the new phone look the same in `sockets`;
+        # this tells them apart. Absent for a linked browser's socket.
+        self.phone_versions: dict[WebSocket, int] = {}
         self.lock = asyncio.Lock()
 
-    async def add(self, user_id: str, ws: WebSocket, device_id: str | None = None) -> bool:
+    async def add(self, user_id: str, ws: WebSocket, device_id: str | None = None, phone_version: int | None = None) -> bool:
         """Returns True if this is the user's first open socket (they just came online)."""
         async with self.lock:
             first = not self.sockets[user_id]
             self.sockets[user_id][ws] = device_id
+            if phone_version is not None:
+                self.phone_versions[ws] = phone_version
             return first
 
     async def remove(self, user_id: str, ws: WebSocket) -> bool:
         """Returns True if the user has no sockets left (they just went offline)."""
         async with self.lock:
+            self.phone_versions.pop(ws, None)
             self.sockets[user_id].pop(ws, None)
             if not self.sockets[user_id]:
                 self.sockets.pop(user_id, None)
@@ -75,6 +82,15 @@ class Hub:
             if keep_device is not None and dev == keep_device:
                 continue
             await self._close(user_id, ws, code)
+
+    async def close_stale_phone(self, user_id: str, current: int, code: int = 4401) -> None:
+        """N2-V1: close the user's phone and sign-in sockets opened with a phone token version older than `current`
+        (the identity was re-registered, or a new sign-in replaced the phone's session). A socket opened with the
+        current version — the registering app reconnecting with its new token — is left alone."""
+        for ws in list(self.sockets.get(user_id, {})):
+            v = self.phone_versions.get(ws)
+            if v is not None and v != current:
+                await self._close(user_id, ws, code)
 
     async def close_device(self, user_id: str, device_id: str, code: int = 4401) -> None:
         """Closes the sockets of one device of the user (N2-M1: it was just removed; its token is dead)."""

@@ -72,9 +72,9 @@ async def phone_version(session: AsyncSession, user_id: str) -> int:
 def _deviceless_ok(payload: dict, current: int) -> bool:
     pv = payload.get("pv")
     if pv is None:
-        # Issued before night 2 (no `pv`): good only while the identity has never been re-registered (a phone row
-        # starts at version 0). Worst case for a real person: one more sign-in.
-        return current in (NO_PHONE, 0)
+        # Issued before night 2 (no `pv`): good only while the account has no phone yet (N2-V2). An app past
+        # onboarding uses a device token, so this costs a real person at most one more sign-in.
+        return current == NO_PHONE
     return pv == current
 
 

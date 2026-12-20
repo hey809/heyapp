@@ -58,19 +58,15 @@ def test_old_signin_token_cannot_retake_identity_after_owner_re_registers(client
     assert r.status_code in (401, 403), f"stale deviceless token re-registered the identity: {r.status_code}"
 
 
-@pytest.mark.xfail(strict=True, reason="N2-V2 (verification pass): pv is bumped only when the identity key CHANGES; an "
-                                       "owner who signs in again on the same phone (iOS keeps keys in the Keychain "
-                                       "across reinstalls) leaves every earlier device-less token alive for 30 days "
-                                       "(server-qa: in register_device, bump phone.token_version whenever the call is made with a device-less, i.e. fresh sign-in, token)")
 def test_signing_in_again_with_the_same_key_kills_earlier_signin_tokens(client):
     phone = "+919009900012"
     owner_first = _otp_token(client, phone)
     owner, _, keys = register_phone(client, owner_first)
+    me = _me(client, owner)
     attacker = _otp_token(client, phone)  # read off the lock screen; kept, not used yet
     # The owner notices the stray code and signs in again on their own phone, which still has its keys.
     register_phone(client, _otp_token(client, phone), keys=keys)
     mallory = DeviceKeys()
-    me = _me(client, owner)
     r = client.post("/api/keys/device", json={"kind": "phone", "name": "x", **mallory.public(), "cert": mallory.self_cert(me)},
                     headers=attacker)
     assert r.status_code in (401, 403), f"an earlier sign-in token still re-registered the identity: {r.status_code}"
@@ -117,10 +113,6 @@ def test_sign_out_everywhere_closes_sockets(client):
         assert ev is None, f"signed-out socket still received: {ev}"
 
 
-@pytest.mark.xfail(strict=True, reason="N2-V1 (verification pass): register_device with a new identity key bumps the "
-                                       "phone's token version but closes no socket — the replaced install keeps its "
-                                       "event stream (server-qa: close the user's sockets, or those opened with the old "
-                                       "dver/pv, after the commit in keys.py)")
 def test_re_registering_the_identity_closes_the_old_installs_socket(client):
     old = sign_in(client, "+919009900010", "Qx Sectest I", "qx_secn2_i")  # the stolen phone, signed in
     b = sign_in(client, "+919009900011", "Qx Sectest J", "qx_secn2_j")

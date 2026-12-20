@@ -10,7 +10,7 @@ from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from ..db import SessionLocal, utcnow
 from ..models import User
 from ..realtime import hub
-from ..security import auth_from_token
+from ..security import auth_from_token, phone_version
 from ..services import contact_ids, is_connected, _visible
 from ..world import EMOTES, _coord, world
 from .calls import relay_signal
@@ -98,10 +98,15 @@ async def websocket(ws: WebSocket, token: str = ""):
             await ws.close(code=4403)
             return
         user_id, device_id = auth.user.id, auth.device_id
+        # N2-V1: which phone session this socket belongs to (see Hub.phone_versions); none for a linked browser
+        if auth.device is None:
+            phone_ver = await phone_version(session, user_id)
+        else:
+            phone_ver = auth.device.token_version if auth.device.kind == "phone" else None
         await session.commit()  # last_seen of the device
 
     await ws.accept()
-    if await hub.add(user_id, ws, device_id):
+    if await hub.add(user_id, ws, device_id, phone_version=phone_ver):
         async with SessionLocal() as session:
             u = await session.get(User, user_id)
             vis = u.last_seen_visibility if u else "everyone"

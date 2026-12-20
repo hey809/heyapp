@@ -30,15 +30,47 @@ def _legacy_token(client, h):
     return {"Authorization": "Bearer " + jwt.encode(payload, settings.secret_key, algorithm="HS256")}
 
 
-def test_a_pre_fix_signin_token_works_until_the_identity_is_re_registered(client):
+def test_a_pre_fix_signin_token_works_only_until_the_account_has_a_phone(client):
+    """N2-V2: a token without `pv` is good while the account has no phone yet (an app still in onboarding keeps
+    going), and refused from the first registration on."""
     h = sign_in(client, "+919350000001", "Tok Alpha", "tokalpha", register=False)
     legacy = _legacy_token(client, h)
-    assert client.get("/api/me", headers=legacy).status_code == 200  # no phone yet: an onboarding app keeps going
-    phone, _, _ = register_phone(client, h)
-    assert client.get("/api/me", headers=legacy).status_code == 200  # first registration: version 0, still fine
-    again = sign_in(client, "+919350000001", register=False, verify_all=False)
-    register_phone(client, again)  # re-install: new identity
+    assert client.get("/api/me", headers=legacy).status_code == 200
+    register_phone(client, h)
     assert client.get("/api/me", headers=legacy).status_code == 401
+
+
+def _drain_until(ws, wanted):
+    from starlette.websockets import WebSocketDisconnect
+
+    while True:
+        try:
+            ev = ws.receive_json()
+        except WebSocketDisconnect:
+            return None
+        if ev.get("type") in wanted:
+            return ev
+
+
+def test_the_registering_phones_own_new_socket_is_not_closed(client):
+    """N2-V1 closes sockets opened with an older phone version. The phone that just re-registered opens its socket
+    with the token in the answer; that one must keep its events (a 4401 there would sign the app out)."""
+    from e2ee_helpers import token_of
+
+    phone = "+919350000003"
+    a = sign_in(client, phone, "Tok Gamma", "tokgamma")
+    b = sign_in(client, "+919350000004", "Tok Delta", "tokdelta")
+    a_id = _me(client, a)
+    new, _, keys = register_phone(client, sign_in(client, phone, register=False, verify_all=False))
+    with client.websocket_connect(f"/api/ws?token={token_of(new)}") as ws:
+        # the app re-registers with its own device token and the same key (e.g. after "not active"): no bump
+        me = client.get("/api/me", headers=new).json()["id"]
+        r = client.post("/api/keys/device", json={"kind": "phone", "name": "Pixel", **keys.public(), "cert": keys.self_cert(me)},
+                        headers=new)
+        assert r.status_code == 200, r.text
+        client.post("/api/requests", json={"to": a_id}, headers=b)
+        assert _drain_until(ws, ("requests_changed",)) is not None
+    assert client.get("/api/me", headers=new).status_code == 200
 
 
 def test_a_linked_browser_survives_a_re_install_and_a_fresh_signin_token_still_works(client):
