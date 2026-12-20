@@ -152,7 +152,7 @@ private const val RATE_LIMITED = 429
 private fun problemOf(e: Throwable): String = (e as? ApiError)?.message ?: "Something went wrong. Try again."
 
 /**
- * "Step 4 of 5" when the face or ID check is part of creating an account, and null everywhere else: reached from
+ * "Step 1 of 2 · Optional" when the face or ID check is part of creating an account, and null everywhere else: reached from
  * Settings → Verification there is no sequence to count, and for a login what still has to be done depends on the
  * account, so a number there could be wrong. A wrong count is worse than none.
  *
@@ -164,8 +164,9 @@ private fun problemOf(e: Throwable): String = (e as? ApiError)?.message ?: "Some
 private fun onboardingStep(stage: Stage, intent: AuthIntent?): String? {
     if (intent != AuthIntent.SIGNUP) return null
     return when (stage) {
-        Stage.FACE -> "Step 4 of 5"
-        Stage.ID -> "Step 5 of 5"
+        // Night 2: as on iPhone — the optional checks are counted on their own (was "Step 4 of 5" / "Step 5 of 5").
+        Stage.FACE -> "Step 1 of 2 · Optional"
+        Stage.ID -> "Step 2 of 2 · Optional"
         else -> null
     }
 }
@@ -655,7 +656,7 @@ fun FaceVerifyFlow(
     }
 
     val first = (vm.me?.name ?: "").trim().substringBefore(' ').takeIf { it.isNotBlank() }
-    // "Step 4 of 5" only while this is part of creating an account; null from Settings → Verification.
+    // "Step 1 of 2 · Optional" only while this is part of creating an account; null from Settings → Verification.
     val step = onboardingStep(vm.stage, vm.authIntent)
     when (phase) {
         FacePhase.LOADING -> FacePage("Verify it's you", null, onBack, vm.toast, buttons = {}) {
@@ -1044,7 +1045,7 @@ fun IdVerifyFlow(
     }
     BackHandler { goBack() }
 
-    // "Step 5 of 5" only while this is part of creating an account; null from Settings → Verification.
+    // "Step 2 of 2 · Optional" only while this is part of creating an account; null from Settings → Verification.
     val step = onboardingStep(vm.stage, vm.authIntent)
 
     if (vm.me?.faceVerified != true) {
@@ -1102,7 +1103,8 @@ fun IdVerifyFlow(
             // face check, but that can be minutes ago — or skipped entirely, coming in from Settings → Verification.
             // The same promises, in the same words, at the moment the photo is actually asked for.
             IdPromise("Checked, then deleted", "The photo is deleted as soon as the check is done. If someone at Hey has to look at it, it is kept encrypted for up to 7 days, then deleted.")
-            IdPromise("Your ID number is never kept", "Hey keeps the name, the type of ID, its country and expiry, and the result. Nothing else off the card.")
+            // Night 2 (lead): says what is actually kept — the last four characters and a keyed duplicate check.
+            IdPromise("Your full ID number is never kept", "Hey keeps the name, the type of ID, its country and expiry, the result, the last four characters of the number, and a keyed code that lets it spot the same ID on a second account.")
             IdPromise("It stays on Hey's own server", "The check runs there. Your ID is not sent to any other company.")
             Spacer(Modifier.height(12.dp))
             DocType.entries.forEach { d ->
@@ -1327,7 +1329,7 @@ private fun idTitle(type: DocType): String = when (type) {
 private fun IdPage(title: String, onBack: () -> Unit, toast: String?, buttons: @Composable () -> Unit, step: String? = null, content: @Composable () -> Unit) {
     StatusBarIcons(darkIcons = false, darkNavIcons = true) // Ink top bar, white body
     Column(Modifier.fillMaxSize().background(HeyColors.Surface)) {
-        // "Step 5 of 5" rides in the bar's own subtitle slot rather than as another element on the page.
+        // "Step 2 of 2 · Optional" rides in the bar's own subtitle slot rather than as another element on the page.
         ScreenTopBar(title, onBack = onBack, subtitle = step)
         Column(
             Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(top = 20.dp),

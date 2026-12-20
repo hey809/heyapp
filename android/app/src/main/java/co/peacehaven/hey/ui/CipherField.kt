@@ -1,5 +1,9 @@
 package co.peacehaven.hey.ui
 
+import android.content.Context
+import android.database.ContentObserver
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -18,6 +22,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -222,8 +227,18 @@ private fun buildField(preset: CipherPreset, densityFactor: Float, w: Int, h: In
 @Composable
 private fun StreamField(modifier: Modifier, preset: CipherPreset, densityFactor: Float) {
     val context = LocalContext.current
-    val still = remember {
-        Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
+    // Night 2 (ACCESSIBILITY.md A12): "Remove animations" is followed while the field is on screen. It was read once,
+    // so turning it on mid-session left the streams moving until the screen was rebuilt. A ContentObserver on the
+    // system setting re-reads it the moment it changes, and the field switches to StillStreams.
+    var still by remember { mutableStateOf(animationsRemoved(context)) }
+    DisposableEffect(context) {
+        val resolver = context.contentResolver
+        val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean) { still = animationsRemoved(context) }
+        }
+        resolver.registerContentObserver(Settings.Global.getUriFor(Settings.Global.ANIMATOR_DURATION_SCALE), false, observer)
+        still = animationsRemoved(context) // in case it changed between the first read and the registration
+        onDispose { resolver.unregisterContentObserver(observer) }
     }
     // One seed per field instance: a resize rebuilds the same streams at the new scale instead of reshuffling.
     val seed = remember { Random.nextInt() }
@@ -241,6 +256,10 @@ private fun StreamField(modifier: Modifier, preset: CipherPreset, densityFactor:
         }
     }
 }
+
+/** The system "Remove animations" setting (animator duration scale 0). */
+private fun animationsRemoved(context: Context): Boolean =
+    Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
 
 /** "Remove animations" is on: each stream sits where its phase puts it; no transition, no layer updates. */
 @Composable

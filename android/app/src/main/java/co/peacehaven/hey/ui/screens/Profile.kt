@@ -39,10 +39,12 @@ import androidx.compose.material.icons.outlined.CenterFocusStrong
 import androidx.compose.material.icons.outlined.Computer
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Devices
+import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.DoneAll
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Face
+import androidx.compose.material.icons.outlined.Flag
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.MoreVert
@@ -52,6 +54,7 @@ import androidx.compose.material.icons.outlined.PersonAdd
 import androidx.compose.material.icons.outlined.PersonRemove
 import androidx.compose.material.icons.outlined.Phone
 import androidx.compose.material.icons.outlined.PhotoCamera
+import androidx.compose.material.icons.outlined.PrivacyTip
 import androidx.compose.material.icons.outlined.QrCode2
 import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material.icons.outlined.Schedule
@@ -67,10 +70,18 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
+import co.peacehaven.hey.ui.theme.Body
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.Text
+import androidx.compose.material3.AlertDialog
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -80,6 +91,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -88,6 +100,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import co.peacehaven.hey.BuildConfig
 import co.peacehaven.hey.HeyViewModel
 import co.peacehaven.hey.Screen
 import co.peacehaven.hey.net.Device
@@ -110,6 +123,8 @@ import co.peacehaven.hey.ui.IconBtn
 import co.peacehaven.hey.ui.ListRow
 import co.peacehaven.hey.ui.RowSubtitle
 import co.peacehaven.hey.ui.RowTitle
+import co.peacehaven.hey.ui.ReportSheet
+import co.peacehaven.hey.ui.ReportTarget
 import co.peacehaven.hey.ui.ScreenTopBar
 import co.peacehaven.hey.ui.SealBadge
 import co.peacehaven.hey.ui.SectionHeader
@@ -187,7 +202,9 @@ private fun ProfileLayout(
                             .clip(CircleShape)
                             .background(HeyColors.Surface)
                             .then(
-                                if (onAvatarClick != null) Modifier.clickable(onClickLabel = "Change profile photo", role = Role.Button, onClick = onAvatarClick)
+                                // Named: avatar initials are hidden from TalkBack (they repeat the name), so without
+                                // a description this was an unlabelled button on My profile when there is no photo.
+                                if (onAvatarClick != null) Modifier.clickable(onClickLabel = "Change profile photo", role = Role.Button, onClick = onAvatarClick).semantics { contentDescription = "Profile photo" }
                                 else Modifier
                             ),
                         contentAlignment = Alignment.Center,
@@ -220,7 +237,9 @@ private fun ProfileLayout(
                     T(
                         name, Modifier.weight(1f, fill = false).semantics { heading() },
                         size = HeyType.Hero, weight = FontWeight.Bold, family = Display, color = HeyColors.Ink,
-                        maxLines = 2, letterSpacing = (-0.3).sp,
+                        // 32 sp, as OnbHero: a 26 sp name otherwise inherited a 24 sp line, and a long name's two
+                        // lines overlapped each other's accents and descenders.
+                        maxLines = 2, lineHeight = 32.sp, letterSpacing = (-0.3).sp,
                     )
                     if (verified) SealBadge(20.dp, Modifier.padding(start = 8.dp))
                 }
@@ -326,6 +345,7 @@ fun ProfileScreen(vm: HeyViewModel, userId: String) {
     val p = vm.profiles[userId]
     val contact = vm.contact(userId)
     var confirm by remember { mutableStateOf<String?>(null) } // "block" | "disconnect" | "withdraw"
+    var reportOpen by remember { mutableStateOf(false) } // Night 2: Report (Play UGC policy)
 
     if (p == null && contact == null) {
         ProfileLoading(vm)
@@ -368,6 +388,7 @@ fun ProfileScreen(vm: HeyViewModel, userId: String) {
                 DropdownMenuItem(text = { T("Permissions", size = 15.sp, color = HeyColors.Ink) }, onClick = { close(); vm.open(Screen.Permissions(userId)) })
                 DropdownMenuItem(text = { T(if (isMuted) "Unmute" else "Mute", size = 15.sp, color = HeyColors.Ink) }, onClick = { close(); vm.toggleMute(userId) })
             }
+            DropdownMenuItem(text = { T("Report…", size = 15.sp, color = HeyColors.Ink) }, onClick = { close(); reportOpen = true })
             if (relation == "blocked") {
                 DropdownMenuItem(text = { T("Unblock", size = 15.sp, color = HeyColors.Ink) }, onClick = { close(); vm.unblock(userId, name) })
             } else {
@@ -445,10 +466,13 @@ fun ProfileScreen(vm: HeyViewModel, userId: String) {
                 onClick = { vm.toggleMute(userId) },
             )
         }
+        SettingsRow(Icons.Outlined.Flag, "Report $first", onClick = { reportOpen = true })
         if (relation != "blocked") SettingsRow(Icons.Outlined.Block, "Block $first", onClick = { confirm = "block" }, danger = true)
         if (connected) SettingsRow(Icons.Outlined.PersonRemove, "Disconnect", onClick = { confirm = "disconnect" }, danger = true)
     }
 
+    // From a profile the report carries their last messages in the 1:1 chat, if there is one (as on iPhone).
+    if (reportOpen) ReportSheet(vm, ReportTarget(userId, name), onDismiss = { reportOpen = false })
     when (confirm) {
         "block" -> ConfirmDialog(
             title = "Block $first?",
@@ -637,6 +661,11 @@ fun SettingsScreen(vm: HeyViewModel) {
     val blockedCount = vm.blocked.size
     var confirmSignOut by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
+    val legalUri = LocalUriHandler.current
+    fun openLegal(url: String?, what: String) {
+        if (url == null) { vm.showToast("The $what page isn't available right now"); return }
+        if (runCatching { legalUri.openUri(url) }.isFailure) vm.showToast("No app on this phone can open $url")
+    }
 
     Box(Modifier.fillMaxSize().background(HeyColors.Surface)) {
         Column(Modifier.fillMaxSize()) {
@@ -733,6 +762,13 @@ fun SettingsScreen(vm: HeyViewModel) {
                     }
                 }
 
+                // Night 2: the Privacy Policy and Terms were reachable only from the sign-up checkbox, so a signed-in
+                // person had no way back to them — Google Play's User Data policy wants the privacy policy inside the
+                // app as well as in the listing, and the iPhone has both under About. Same server pages as the checkbox.
+                SectionHeader("About")
+                SettingsRow(Icons.Outlined.PrivacyTip, "Privacy policy", onClick = { openLegal(vm.privacyUrl(), "Privacy Policy") })
+                SettingsRow(Icons.Outlined.Description, "Terms", onClick = { openLegal(vm.termsUrl(), "Terms") })
+
                 Divider(Modifier.fillMaxWidth().padding(top = 12.dp))
                 Spacer(Modifier.height(8.dp))
                 SettingsRow(Icons.AutoMirrored.Outlined.Logout, "Sign out", onClick = { confirmSignOut = true }, danger = true)
@@ -742,7 +778,8 @@ fun SettingsScreen(vm: HeyViewModel) {
                 )
 
                 T(
-                    "Hey 6.1", Modifier.fillMaxWidth().padding(top = 20.dp),
+                    // Was the literal "Hey 6.1" — three releases stale (this build is versionName 8.0).
+                    "Hey ${BuildConfig.VERSION_NAME}", Modifier.fillMaxWidth().padding(top = 20.dp),
                     size = HeyType.Caption, color = HeyColors.Slate, align = TextAlign.Center,
                 )
                 Spacer(Modifier.navigationBarsPadding().height(24.dp))
@@ -760,15 +797,84 @@ fun SettingsScreen(vm: HeyViewModel) {
             onDismiss = { confirmSignOut = false },
         )
     }
-    if (confirmDelete) {
-        ConfirmDialog(
-            title = "Delete your account?",
-            body = "Your profile, connections, messages, face template and ID details are deleted from the server, and everything Hey keeps on this phone is erased. This can't be undone.",
-            confirmLabel = "Delete account",
-            onConfirm = { vm.deleteAccount() },
-            onDismiss = { confirmDelete = false },
-        )
-    }
+    if (confirmDelete) DeleteAccountDialog(vm, onDismiss = { confirmDelete = false })
+}
+
+/**
+ * Settings → Delete account: type DELETE and the app-lock PIN, as on iPhone (DeleteAccountSheet) and as for the
+ * emergency wipe (WipeNowDialog).
+ *
+ * Night 2: this was one ConfirmDialog — a single tap on a red button erased the account on the server and every key
+ * and chat on this phone, unrecoverably (Hey has no backups). Anyone holding an unlocked phone, or a stray thumb,
+ * could do it; the iPhone already asked for the word and the PIN. Same words as before, same action.
+ */
+@Composable
+private fun DeleteAccountDialog(vm: HeyViewModel, onDismiss: () -> Unit) {
+    var word by remember { mutableStateOf("") }
+    var pin by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+    val needPin = vm.lock.hasPin
+    // the PIN cool-down (Lock.kt pinWaitMs): shown as soon as the dialog opens, and Delete waits for it
+    var misses by remember { mutableIntStateOf(0) }
+    var lastWasMiss by remember { mutableStateOf(false) }
+    val waitMs = if (needPin) pinWaitMs(vm, misses) else 0L
+    val ready = word.trim() == "DELETE" && (!needPin || pin.length >= 4) && waitMs <= 0L
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = HeyColors.Surface,
+        shape = RoundedCornerShape(20.dp),
+        title = { Text("Delete your account?", fontFamily = Body, fontWeight = FontWeight.SemiBold, fontSize = 18.sp, color = HeyColors.Ink) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    "Your profile, connections, messages, face template and ID details are deleted from the server, and everything Hey keeps on this phone is erased. This can't be undone.",
+                    fontFamily = Body, fontSize = 15.sp, color = HeyColors.Slate, lineHeight = 21.sp,
+                )
+                OutlinedTextField(
+                    value = word,
+                    onValueChange = { word = it.take(10); error = null },
+                    label = { T("Type DELETE", size = 14.sp, color = HeyColors.Slate) },
+                    singleLine = true,
+                    textStyle = fieldText.copy(fontFamily = Mono),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = heyFieldColors(),
+                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (needPin) {
+                    OutlinedTextField(
+                        value = pin,
+                        onValueChange = { v -> pin = v.filter { it.isDigit() }.take(6); error = null },
+                        label = { T("App lock PIN", size = 14.sp, color = HeyColors.Slate) },
+                        singleLine = true,
+                        textStyle = fieldText.copy(fontFamily = Mono, letterSpacing = 4.sp),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = heyFieldColors(),
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                PinWaitLine(vm, misses, waitMs, wrong = lastWasMiss)
+                val e = error
+                if (e != null) T(e, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, size = HeyType.Secondary, weight = FontWeight.Medium, color = HeyColors.Danger)
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    if (needPin && !vm.lock.checkPin(pin)) {
+                        pin = ""; misses++; lastWasMiss = true
+                        // during a wait the wait line says it all; otherwise plainly wrong
+                        error = if (vm.lock.cooldownRemainingMs() > 0L) null else "That isn't your PIN."
+                    }
+                    else { onDismiss(); vm.deleteAccount() }
+                },
+                enabled = ready,
+            ) { Text("Delete account", fontFamily = Body, fontWeight = FontWeight.SemiBold, color = if (ready) HeyColors.Danger else HeyColors.SlateLight) }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel", fontFamily = Body, fontWeight = FontWeight.SemiBold, color = HeyColors.Slate) } },
+    )
 }
 
 // ---- linked devices ---------------------------------------------------------------------------------
@@ -957,7 +1063,8 @@ fun EditProfileScreen(vm: HeyViewModel) {
                     EditField("Name", name, { name = it.take(80) }, KeyboardCapitalization.Words)
                     OutlinedTextField(
                         value = username,
-                        onValueChange = { username = it.lowercase().filter { c -> c.isLetterOrDigit() || c == '_' || c == '.' }.take(32) },
+                        // ASCII only: isLetterOrDigit() also let in "é" or "ü", which the server's USERNAME_RE ([a-z0-9_.]) refuses.
+                        onValueChange = { username = it.lowercase().filter { c -> c.code < 128 && (c.isLetterOrDigit() || c == '_' || c == '.') }.take(32) },
                         label = { T("Username", size = 14.sp) },
                         prefix = { T("@", size = 16.sp, family = Mono, color = HeyColors.Slate) },
                         singleLine = true,
@@ -1020,7 +1127,8 @@ fun EditProfileScreen(vm: HeyViewModel) {
                 Spacer(Modifier.navigationBarsPadding().height(32.dp))
             }
         }
-        Toast(vm.toast, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 24.dp))
+        // Above the keyboard: a failed save is reported in a toast, usually while the keyboard is still up.
+        Toast(vm.toast, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().imePadding().padding(bottom = 24.dp))
     }
 }
 

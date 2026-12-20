@@ -49,8 +49,16 @@ class E2ee(val crypto: HeyCrypto, val keys: KeyStore, private val api: Api) {
         return accept(api.keys(userId))
     }
 
-    /** Every member's checked bundle for a group (§3), also cached per user. */
-    suspend fun groupBundles(groupId: String): List<VerifiedBundle> = api.groupKeys(groupId).map { accept(it) }
+    /**
+     * Every member's checked bundle for a group (§3), also cached per user. Night 2, SECURITY-AUDIT.md N2-M5: only for
+     * users in [members] (the group's member list, as shown) — a bundle the server adds for anyone else is dropped
+     * before it is even looked at (GroupRecipients).
+     */
+    suspend fun groupBundles(groupId: String, members: Set<String>): List<VerifiedBundle> {
+        val all = api.groupKeys(groupId)
+        val allowed = GroupRecipients.allowed(all.map { it.userId }, members, keys.owner)
+        return all.filter { it.userId in allowed }.map { accept(it) }
+    }
 
     /**
      * Checks a bundle from the server. A contact's devices are checked against the identity key the server gives (after

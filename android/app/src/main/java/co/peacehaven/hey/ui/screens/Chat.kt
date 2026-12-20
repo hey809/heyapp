@@ -51,6 +51,7 @@ import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Done
 import androidx.compose.material.icons.outlined.DoneAll
+import androidx.compose.material.icons.outlined.Flag
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.LooksOne
@@ -114,8 +115,11 @@ import co.peacehaven.hey.ui.CipherField
 import co.peacehaven.hey.ui.CipherPreset
 import co.peacehaven.hey.ui.ConfirmDialog
 import co.peacehaven.hey.ui.HeySheet
+import co.peacehaven.hey.ui.FollowEndWhileKeyboardOpens
 import co.peacehaven.hey.ui.IconBtn
 import co.peacehaven.hey.ui.RemoteImage
+import co.peacehaven.hey.ui.ReportSheet
+import co.peacehaven.hey.ui.ReportTarget
 import co.peacehaven.hey.ui.SealBadge
 import co.peacehaven.hey.ui.SealMark
 import co.peacehaven.hey.ui.SheetAction
@@ -123,6 +127,7 @@ import co.peacehaven.hey.ui.StatusBarIcons
 import co.peacehaven.hey.ui.T
 import co.peacehaven.hey.ui.Toast
 import co.peacehaven.hey.ui.hasMicPermission
+import co.peacehaven.hey.ui.longPressOnly
 import co.peacehaven.hey.ui.theme.Body
 import co.peacehaven.hey.ui.theme.HeyColors
 import co.peacehaven.hey.ui.theme.HeySpace
@@ -195,6 +200,7 @@ fun ChatScreen(vm: HeyViewModel, userId: String) {
     var serverSees by remember { mutableStateOf<Message?>(null) }
     var sheet by remember { mutableStateOf<ToolSheet?>(null) }
     var cancelScheduledId by remember { mutableStateOf<Long?>(null) }
+    var report by remember { mutableStateOf<ReportTarget?>(null) } // Night 2: Report (Play UGC policy)
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     val ref = remember(userId) { ChatRef(userId = userId) }
@@ -226,6 +232,8 @@ fun ChatScreen(vm: HeyViewModel, userId: String) {
         // header item + messages + typing bubble + bottom spacer -> scroll to the spacer
         if (messages.isNotEmpty() || notices.isNotEmpty()) listState.animateScrollToItem(messages.size + (if (typing) 1 else 0) + 1)
     }
+
+    FollowEndWhileKeyboardOpens(listState) // Night 2: the keyboard no longer hides the newest messages
 
     fun send() {
         val value = text.trim()
@@ -354,6 +362,7 @@ fun ChatScreen(vm: HeyViewModel, userId: String) {
                             )
                             DropdownMenuItem(text = { T("Clear chat", color = HeyColors.Danger) }, onClick = { menuOpen = false; sheet = ToolSheet.Clear })
                             if (!self) {
+                                DropdownMenuItem(text = { T("Report…") }, onClick = { menuOpen = false; report = ReportTarget(userId, contact?.name ?: name) })
                                 if (connected) DropdownMenuItem(text = { T("Disconnect", color = HeyColors.Danger) }, onClick = { menuOpen = false; confirm = "disconnect" })
                                 DropdownMenuItem(text = { T("Block", color = HeyColors.Danger) }, onClick = { menuOpen = false; confirm = "block" })
                             }
@@ -449,6 +458,8 @@ fun ChatScreen(vm: HeyViewModel, userId: String) {
                             onCheckLink = { sheet = ToolSheet.Link(it) },
                             onSendNow = { vm.sendScheduledNow(ref, m.id) },
                             onCancelScheduled = { cancelScheduledId = m.id },
+                            // their message, long-pressed: report just this one (as on iPhone)
+                            onReport = if (!mine && !self && !m.deleted) ({ report = ReportTarget(userId, contact?.name ?: name, selected = m.id) }) else null,
                             modifier = Modifier.padding(top = if (newDay) 0.dp else if (firstOfRun) 10.dp else 2.dp),
                         )
                     }
@@ -557,10 +568,13 @@ fun ChatScreen(vm: HeyViewModel, userId: String) {
             }
             } // not location-locked
         }
-        Toast(vm.toast, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 84.dp))
+        // imePadding (as in group chats): a toast — "couldn't send", "hold a little longer to record" — was drawn
+        // behind the keyboard while typing, i.e. exactly when it is said.
+        Toast(vm.toast, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().imePadding().padding(bottom = 84.dp))
     }
 
     ChatToolSheets(vm, host, sheet, show = { sheet = it }, close = { sheet = null })
+    report?.let { t -> ReportSheet(vm, t, onDismiss = { report = null }) }
     val cancelId = cancelScheduledId
     if (cancelId != null) ScheduledCancelDialog(vm, ref, cancelId, onDismiss = { cancelScheduledId = null })
 
@@ -803,6 +817,7 @@ private fun MessageRow(
     onCheckLink: (String) -> Unit,
     onSendNow: () -> Unit,
     onCancelScheduled: () -> Unit,
+    onReport: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     var menu by remember { mutableStateOf(false) }
@@ -813,7 +828,13 @@ private fun MessageRow(
     val onLong: (() -> Unit) = { menu = true }
     val shape = bubbleShape(mine, lastOfRun)
 
-    Column(modifier.fillMaxWidth(), horizontalAlignment = if (mine) Alignment.End else Alignment.Start) {
+    Column(
+        // Night 2: keep 48 dp clear on the other side, as group chats do. On a 320 dp phone a long message filled
+        // the whole width (MaxBubble 300 dp = the space there is), so mine and theirs lined up edge to edge and the
+        // side — the only thing that says who wrote it — was lost.
+        modifier.fillMaxWidth().padding(start = if (mine) 48.dp else 0.dp, end = if (mine) 0.dp else 48.dp),
+        horizontalAlignment = if (mine) Alignment.End else Alignment.Start,
+    ) {
         Box {
             Bubble(vm, m, mine, userId, ticks, shape, onLong, onCheckLink)
             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
@@ -836,6 +857,13 @@ private fun MessageRow(
                     leadingIcon = { Icon(Icons.Outlined.Lock, contentDescription = null, tint = HeyColors.Slate) },
                     onClick = { menu = false; onServerSees() },
                 )
+                if (onReport != null) {
+                    DropdownMenuItem(
+                        text = { T("Report…") },
+                        leadingIcon = { Icon(Icons.Outlined.Flag, contentDescription = null, tint = HeyColors.Slate) },
+                        onClick = { menu = false; onReport() },
+                    )
+                }
                 if (canDelete) {
                     DropdownMenuItem(
                         text = { T("Delete for everyone", color = HeyColors.Danger) },
@@ -945,7 +973,8 @@ private fun Bubble(vm: HeyViewModel, m: Message, mine: Boolean, userId: String, 
                 .widthIn(max = MaxBubble)
                 .clip(shape)
                 .background(bg)
-                .combinedClickable(onClick = {}, onLongClick = onLong),
+                // A9: long press only — an empty onClick made TalkBack offer a tap that did nothing on every bubble.
+                .longPressOnly("Message actions", onLong),
         ) {
             if (mine) BubbleCipher()
             Column(Modifier.padding(start = 12.dp, end = 10.dp, top = 7.dp, bottom = 5.dp)) {
@@ -989,7 +1018,7 @@ private fun BoxScope.BubbleCipher() {
 private fun ImageBubble(vm: HeyViewModel, m: Message, mine: Boolean, ticks: Boolean, shape: RoundedCornerShape, onLong: (() -> Unit)?, onCheckLink: (String) -> Unit) {
     val caption = (vm.openedOf(m) as? Opened.Ok)?.plain?.text
     if (caption.isNullOrBlank()) {
-        Box(Modifier.clip(RoundedCornerShape(14.dp)).combinedClickable(onClick = {}, onLongClick = onLong)) {
+        Box(Modifier.clip(RoundedCornerShape(14.dp)).longPressOnly("Message actions", onLong)) {
             RemoteImage(m.attachmentId, load = { vm.image(m) }, modifier = Modifier.size(ImageW, ImageH))
             MetaRow(
                 m, ticks = ticks, onDark = true, timeColor = Color.White,
@@ -1007,7 +1036,7 @@ private fun ImageBubble(vm: HeyViewModel, m: Message, mine: Boolean, ticks: Bool
                 .width(ImageW + 6.dp)
                 .clip(shape)
                 .background(if (mine) HeyColors.Ink else HeyColors.Surface)
-                .combinedClickable(onClick = {}, onLongClick = onLong)
+                .longPressOnly("Message actions", onLong)
                 .padding(3.dp),
         ) {
             RemoteImage(m.attachmentId, load = { vm.image(m) }, modifier = Modifier.size(ImageW, ImageH).clip(RoundedCornerShape(14.dp)))
@@ -1220,11 +1249,11 @@ private fun VoCard(
             .width(272.dp)
             .clip(shape)
             .background(bg)
-            .combinedClickable(
-                onClickLabel = cta,
-                role = if (onClick != null) Role.Button else null,
-                onClick = { onClick?.invoke() },
-                onLongClick = onLong,
+            .then(
+                // Only the card that opens a photo is a button; the others ("Opened", "Photo destroyed") offer the
+                // long press alone instead of an empty tap (A9).
+                if (onClick != null) Modifier.combinedClickable(onClickLabel = cta, role = Role.Button, onClick = onClick, onLongClick = onLong)
+                else Modifier.longPressOnly("Message actions", onLong)
             )
             .padding(start = 12.dp, end = 10.dp, top = 12.dp, bottom = 6.dp),
     ) {

@@ -22,9 +22,21 @@ object HeyNotifications {
     const val CHANNEL_CALLS = "hey_calls"
     const val CHANNEL_GROUPS = "hey_groups"
 
+    /**
+     * Night 2: the status-bar icon. It was R.mipmap.ic_launcher — on API 26+ that is the ADAPTIVE icon
+     * (mipmap-anydpi-v26/ic_launcher.xml). Android 8.0 cannot draw an adaptive icon as a notification's small icon:
+     * the first notification crashes System UI, over and over (fixed in 8.1; minSdk here is 26). On every later
+     * version it shows as a solid blob, because the status bar draws only the icon's alpha. ic_launcher_mono is the
+     * white-on-transparent glyph already made for Android 13 themed icons — exactly what a small icon has to be.
+     */
+    private val SMALL_ICON = R.drawable.ic_launcher_mono
+
     private const val NOTIFY_ID_MESSAGE = 1001
     private const val NOTIFY_ID_CALL = 2001
     private const val NOTIFY_ID_GROUP = 3001
+
+    /** A little over the server's 45-second ring (RING_SECONDS), for clock and delivery slack. */
+    private const val CALL_RING_MAX_MS = 55_000L
 
     /** How many ids each kind rotates through, so several messages stack instead of replacing each other. */
     private const val ROTATING_IDS = 50
@@ -98,7 +110,7 @@ object HeyNotifications {
         val id = if (isGroup) NOTIFY_ID_GROUP + (groupCounter++ % ROTATING_IDS) else NOTIFY_ID_MESSAGE + (messageCounter++ % ROTATING_IDS)
 
         val builder = NotificationCompat.Builder(context, channel)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(SMALL_ICON)
             .setContentTitle(title)
             .setContentText("New message")
             .setPriority(NotificationCompat.PRIORITY_HIGH)
@@ -147,7 +159,7 @@ object HeyNotifications {
         val kind = if (isVideo) "video" else "voice"
 
         val builder = NotificationCompat.Builder(context, CHANNEL_CALLS)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(SMALL_ICON)
             .setContentTitle(callerName)
             .setContentText("Incoming $kind call")
             .setPriority(NotificationCompat.PRIORITY_MAX)
@@ -157,8 +169,15 @@ object HeyNotifications {
             .setFullScreenIntent(fullScreenPending, true)
             .addAction(0, "Decline", declinePending)
             .addAction(0, "Answer", answerPending)
+            // Night 2: the server stops ringing after 45 s (server/app/routers/calls.py RING_SECONDS) and sends a
+            // `call_end` push. If that push is lost, this ongoing notification — which a swipe cannot remove — used to
+            // stay up for good, its Answer button pointing at a call long gone. Now it removes itself shortly after.
+            .setTimeoutAfter(CALL_RING_MAX_MS)
 
-        nm.notify(NOTIFY_ID_CALL, builder.build())
+        // Night 2: ring like a phone, until answered, declined or ended. Without FLAG_INSISTENT the channel's ringtone
+        // played ONCE — a few seconds for most ringtones — and a call that came by push was easy to miss.
+        val notification = builder.build().apply { flags = flags or android.app.Notification.FLAG_INSISTENT }
+        nm.notify(NOTIFY_ID_CALL, notification)
     }
 
     /** Cancel the call notification (call ended or answered). */

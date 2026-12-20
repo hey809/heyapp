@@ -230,7 +230,7 @@ fun PrivacyScreen(vm: HeyViewModel) {
                 PrivacyBlock(
                     "Links",
                     "Hey checks every link on this phone before you open it: lookalike letters, brand names on someone else's website, " +
-                        "short links and risky downloads. “Reveal real destination” asks your own Hey server to follow the link; nobody else sees it.",
+                        "short links and risky downloads. “Reveal real destination” asks your own Hey server to follow the link, so the sites it passes through see your server, not you.",
                 )
                 PrivacyBlock(
                     "Disappearing messages",

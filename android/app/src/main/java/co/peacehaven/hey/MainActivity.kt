@@ -34,10 +34,15 @@ class MainActivity : FragmentActivity() {
         // Screens with a light top (onboarding forms) switch to dark icons themselves via StatusBarIcons.
         enableEdgeToEdge(statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT))
         vm = ViewModelProvider(this)[HeyViewModel::class.java]
+        applyRecentsPrivacy()
         setContent {
             HeyTheme { HeyApp(vm) }
         }
-        handleNotification(intent)
+        // Night 2: only a tap that just happened (Tap.isFresh). A restored activity — process death, or a theme /
+        // font-size / language change — gets the ORIGINAL intent back with its extras, and acting on it again pushed
+        // the chat a second time or re-sent "Answer"; the same for an old intent replayed from Recents.
+        val fromHistory = ((intent?.flags ?: 0) and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0
+        if (Tap.isFresh(restored = savedInstanceState != null, fromHistory = fromHistory)) handleNotification(intent)
     }
 
     /**
@@ -72,7 +77,11 @@ class MainActivity : FragmentActivity() {
     }
 
     override fun onStop() {
-        vm.onBackground()
+        // Night 2: not when the activity is only being recreated (dark mode, font size, language, display size —
+        // configChanges covers rotation only). Hey never left the screen, yet this closed the live connection,
+        // started the lock timer — with "Lock after: Immediately" the PIN screen came up over the chat the person was
+        // reading — and made onStart reload everything. The view model outlives the recreation, so nothing is missed.
+        if (!isChangingConfigurations) vm.onBackground()
         super.onStop()
     }
 
@@ -86,7 +95,19 @@ class MainActivity : FragmentActivity() {
 
     override fun onPause() {
         vm.onPaused()
+        applyRecentsPrivacy()
         super.onPause()
+    }
+
+    /**
+     * Night 2, SECURITY-AUDIT.md N2-L3: with "Block screenshots" on (the default), the Recents thumbnail is not taken
+     * either (API 33+) — it showed the chat list, previews and all, to anyone who picked up the phone at the PIN screen.
+     * Applied every time Hey leaves the screen, which is when the thumbnail is taken, so a changed setting counts at once.
+     */
+    private fun applyRecentsPrivacy() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            runCatching { setRecentsScreenshotEnabled(!vm.blockScreenshots) }
+        }
     }
 
     // ---- Picture-in-Picture for video calls ----

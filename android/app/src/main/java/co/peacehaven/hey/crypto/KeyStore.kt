@@ -172,11 +172,14 @@ class KeyStore(context: Context, private val crypto: HeyCrypto) {
         return Seen.CHANGED
     }
 
-    /** The key in a scanned verify QR (or invite QR) is [pk]: if it is the key this phone holds, the line is sealed. */
+    /**
+     * The key in a verify QR (or invite QR) is [pk]: if it came from an in-person scan ([proof], SECURITY-AUDIT.md
+     * N2-H3 — no default, every caller says) and it is the key this phone holds, the line is sealed (SealRule).
+     */
     @Synchronized
-    fun markVerified(userId: String, pk: String, now: Long = System.currentTimeMillis()): Boolean {
+    fun markVerified(userId: String, pk: String, proof: SealProof, now: Long = System.currentTimeMillis()): Boolean {
         val known = line(userId)
-        if (known != null && known.pk != pk) return false
+        if (SealRule.decide(proof, known?.pk, pk) != SealDecision.SEAL) return false
         save(userId, (known ?: Line(pk = pk, firstSeen = now)).copy(verified = true, verifiedAt = now, reissued = false))
         return true
     }

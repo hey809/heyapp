@@ -32,6 +32,7 @@ import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.SearchOff
 import androidx.compose.material3.Icon
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -130,7 +131,8 @@ fun ChatsScreen(vm: HeyViewModel) {
                     value = query,
                     onChange = { query = it },
                     placeholder = "Search chats",
-                    modifier = Modifier.padding(start = HeySpace.Gutter, end = HeySpace.Gutter, bottom = 4.dp),
+                    // top: 8 dp clear of the Ink bar (it sat flush against it, as People's did — 21-find-people.png)
+                    modifier = Modifier.padding(start = HeySpace.Gutter, end = HeySpace.Gutter, top = 8.dp, bottom = 4.dp),
                     autoFocus = true,
                 )
             }
@@ -149,8 +151,11 @@ fun ChatsScreen(vm: HeyViewModel) {
             }
             if (all.isNotEmpty()) {
                 Row(
-                    Modifier.fillMaxWidth().padding(horizontal = HeySpace.Gutter, vertical = 8.dp),
+                    // Each pill reserves a 48 dp touch height of its own (FilterPill), so the row needs no vertical
+                    // padding to stay the 48 dp it was.
+                    Modifier.fillMaxWidth().padding(horizontal = HeySpace.Gutter),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
                     FilterPill("All", selected = !unreadOnly) { unreadOnly = false }
                     FilterPill("Unread", selected = unreadOnly) { unreadOnly = true }
@@ -265,7 +270,9 @@ private fun ChatRow(vm: HeyViewModel, conv: Conversation, myId: String?, onLongP
                 maxLines = 1,
             )
             Row(
-                Modifier.height(20.dp),
+                // At least 20 dp, not exactly: the unread badge grows with the font size, and a fixed 20 dp cut its
+                // number in half at the largest text setting.
+                Modifier.heightIn(min = 20.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
@@ -277,16 +284,22 @@ private fun ChatRow(vm: HeyViewModel, conv: Conversation, myId: String?, onLongP
     )
 }
 
-/** "All" / "Unread" filter: 32 dp pill, Ground when idle, Ink with white text when selected. */
+/**
+ * "All" / "Unread" filter: 32 dp pill, Ground when idle, Ink with white text when selected.
+ *
+ * Night 2: the pill was exactly 32 dp, which is both under the 48 dp touch minimum and a box that clipped "Unread"
+ * at large text. It is now drawn at least 32 dp tall (growing with the text) inside a 48 dp touch area.
+ */
 @Composable
 private fun FilterPill(label: String, selected: Boolean, onClick: () -> Unit) {
     Box(
         Modifier
-            .height(32.dp)
+            .minimumInteractiveComponentSize() // 48 dp of layout and touch; the pill is drawn centred inside it
+            .heightIn(min = 32.dp)
             .clip(CircleShape)
             .background(if (selected) HeyColors.Ink else HeyColors.Ground)
             .selectable(selected = selected, role = Role.Tab, onClick = onClick)
-            .padding(horizontal = 14.dp),
+            .padding(horizontal = 14.dp, vertical = 6.dp),
         contentAlignment = Alignment.Center,
     ) {
         T(label, size = HeyType.Secondary, weight = FontWeight.Medium, color = if (selected) Color.White else HeyColors.Ink, maxLines = 1)

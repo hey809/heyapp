@@ -24,6 +24,10 @@
     <!-- Location lock (5.1 §8): asked only when a chat is locked to a place; the place never leaves the phone. -->
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <!-- Night 2: the store declarations say "Advertising ID: not used" (PLAYSTORE.md). Hey declares no AD_ID, but Google
+         Play services / Firebase libraries have merged it into apps' manifests in some versions, and Play checks the
+         MERGED manifest against that answer. This removes it whatever a dependency brings, so the answer stays true. -->
+    <uses-permission android:name="com.google.android.gms.permission.AD_ID" tools:node="remove" />
     <uses-feature android:name="android.hardware.camera.front" android:required="false" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.location" android:required="false" />

@@ -42,6 +42,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -200,7 +201,12 @@ private fun WipeNowDialog(vm: HeyViewModel, onDismiss: () -> Unit) {
     var word by remember { mutableStateOf("") }
     var pin by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
-    val ready = word.trim() == "WIPE" && pin.length >= 4
+    // Night 2: the PIN cool-down (Lock.kt pinWaitMs), shown as soon as the dialog opens; Wipe waits for it. During a
+    // wait AppLock refuses every PIN, and this said "That isn't your PIN." to the right one.
+    var misses by remember { mutableIntStateOf(0) }
+    var lastWasMiss by remember { mutableStateOf(false) }
+    val waitMs = pinWaitMs(vm, misses)
+    val ready = word.trim() == "WIPE" && pin.length >= 4 && waitMs <= 0L
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = HeyColors.Surface,
@@ -235,6 +241,7 @@ private fun WipeNowDialog(vm: HeyViewModel, onDismiss: () -> Unit) {
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
                     modifier = Modifier.fillMaxWidth(),
                 )
+                PinWaitLine(vm, misses, waitMs, wrong = lastWasMiss)
                 val e = error
                 if (e != null) T(e, size = HeyType.Secondary, weight = FontWeight.Medium, color = HeyColors.Danger)
             }
@@ -242,7 +249,10 @@ private fun WipeNowDialog(vm: HeyViewModel, onDismiss: () -> Unit) {
         confirmButton = {
             TextButton(
                 onClick = {
-                    if (vm.sosWipeNow(pin)) onDismiss() else { error = "That isn't your PIN."; pin = "" }
+                    if (vm.sosWipeNow(pin)) onDismiss() else {
+                        pin = ""; misses++; lastWasMiss = true
+                        error = if (vm.lock.cooldownRemainingMs() > 0L) null else "That isn't your PIN."
+                    }
                 },
                 enabled = ready,
             ) { Text("Wipe everything", fontFamily = Body, fontWeight = FontWeight.SemiBold, color = if (ready) HeyColors.Danger else HeyColors.SlateLight) }

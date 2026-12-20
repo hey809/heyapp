@@ -165,11 +165,22 @@ object Onboarding {
         Stage.WELCOME, Stage.APP -> null
     }
 
-    /** "Step 3 of 5" while an account is being created; null whenever the total is not known for certain. */
+    /** How many of [SIGNUP_STEPS] are required: number, code, profile. Face and ID can be left for later. */
+    const val REQUIRED_STEPS = 3
+
+    /**
+     * "Step 3 of 3" while an account is being created; null whenever the total is not known for certain.
+     *
+     * Night 2: the same words as the iPhone (SignUpWalk / onboarding screens). The three required steps count to 3;
+     * the face and ID checks, which can be left for later, are counted on their own as "Step 1 of 2 · Optional" and
+     * "Step 2 of 2 · Optional". Android said "Step 3 of 5" … "Step 5 of 5", which made the optional checks look
+     * required and disagreed with the other app.
+     */
     fun stepLabel(stage: Stage, intent: AuthIntent?): String? {
         if (intent != AuthIntent.SIGNUP) return null
         val i = position(stage) ?: return null
-        return "Step ${i + 1} of ${SIGNUP_STEPS.size}"
+        return if (i < REQUIRED_STEPS) "Step ${i + 1} of $REQUIRED_STEPS"
+        else "Step ${i - REQUIRED_STEPS + 1} of ${SIGNUP_STEPS.size - REQUIRED_STEPS} · Optional"
     }
 
     /** How many steps come after this one, or null when that is not known. */
@@ -181,7 +192,7 @@ object Onboarding {
 }
 
 /**
- * "Step 3 of 5" above the headline of an onboarding screen. Draws nothing at all when the number of steps is not
+ * "Step 3 of 3" above the headline of an onboarding screen. Draws nothing at all when the number of steps is not
  * known (logging in), rather than guessing — see [Onboarding].
  */
 @Composable
@@ -462,7 +473,7 @@ fun PhoneScreen(vm: HeyViewModel) {
                         .weight(1f)
                         .fillMaxWidth()
                         .verticalScroll(rememberScrollState())
-                        .padding(start = 24.dp, end = 24.dp, top = 28.dp, bottom = 12.dp),
+                        .padding(start = 24.dp, end = 24.dp, top = if (imeVisible) 16.dp else 28.dp, bottom = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
                     T(
@@ -543,8 +554,12 @@ fun PhoneScreen(vm: HeyViewModel) {
                 ) {
                     // 8.0 §A: the real checkbox. Unticked, never remembered, and Continue does not work without it.
                     TermsConsent(vm)
+                    // Night 2 (emulator 03-signup-number.png): with the keyboard up on a 640 dp phone, this pinned
+                    // block left the scrolling part ~120 dp, and the number field — the one being typed in — was cut
+                    // in half under it. While typing, the hint line and the footnote step aside (the checkbox and
+                    // Continue stay; pressing Done without the tick still says why, in the error line above).
                     val blocked = Terms.blockedReason(accepted = vm.termsAccepted, ready = ready)
-                    if (blocked != null) {
+                    if (blocked != null && !imeVisible) {
                         T(
                             blocked,
                             Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite },
@@ -558,7 +573,7 @@ fun PhoneScreen(vm: HeyViewModel) {
                         enabled = Terms.canContinue(accepted = vm.termsAccepted, busy = busy, ready = ready),
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    Footnote("Your number is never shown to anyone.")
+                    if (!imeVisible) Footnote("Your number is never shown to anyone.")
                 }
             }
         }
@@ -963,7 +978,8 @@ fun UsernameScreen(vm: HeyViewModel) {
             )
             OutlinedTextField(
                 value = username,
-                onValueChange = { v -> username = v.lowercase().filter { c -> c.isLetterOrDigit() || c == '_' || c == '.' }.take(32); vm.error = null },
+                // ASCII only: isLetterOrDigit() also let in "é" or "ü", which the server's USERNAME_RE ([a-z0-9_.]) refuses.
+                onValueChange = { v -> username = v.lowercase().filter { c -> c.code < 128 && (c.isLetterOrDigit() || c == '_' || c == '.') }.take(32); vm.error = null },
                 label = { T("Username", size = 14.sp, color = HeyColors.Slate) },
                 prefix = { T("@", size = 16.sp, family = Mono, color = HeyColors.Slate) },
                 singleLine = true,

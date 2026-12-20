@@ -77,6 +77,13 @@ data class Plain(
      * delivery position in the chat without trusting the server's clock (net/MessageOrder.kt). Absent = not scheduled.
      */
     @SerialName("deliver_at") val deliverAt: Long? = null,
+    /**
+     * Night 2 (SECURITY-AUDIT.md N2-M3, PROTOCOL.md §2.1, same as iPhone): the conversation this was written for —
+     * [to] the recipient's user id in a one-to-one chat, [g] the group id in a group. Absent from older apps
+     * (accepted); when present it must match where the server filed the message (crypto/SealedContext.kt).
+     */
+    val to: String? = null,
+    val g: String? = null,
 ) {
     val isText: Boolean get() = t == "text"
     val isFile: Boolean get() = t == "file"

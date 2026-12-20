@@ -32,6 +32,16 @@ sealed interface Tap {
         const val INCOMING_CALL = "incoming_call"
 
         /**
+         * Night 2: whether an intent's extras are a tap that just happened. Not when the activity is being RESTORED
+         * ([restored]: process death, or a theme / font-size / language change — `configChanges` does not cover those):
+         * getIntent() is then the original launch intent again, extras and all, because removeExtra() only changed the
+         * old instance's copy. Not when it was opened from Recents ([fromHistory]) either: the same old intent, replayed.
+         * Either way the old tap would be acted on a second time — a chat pushed again over wherever the person had
+         * gone, or "Answer" sent again for a call already answered.
+         */
+        fun isFresh(restored: Boolean, fromHistory: Boolean): Boolean = !restored && !fromHistory
+
+        /**
          * The one thing to do for these extras, or null for an ordinary launch. A call button wins over a chat:
          * it is the only thing the person can have pressed, whatever else the intent carries.
          */

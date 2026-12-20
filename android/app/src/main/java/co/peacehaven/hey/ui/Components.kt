@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -23,6 +24,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material3.Icon
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.foundation.layout.Column
@@ -94,10 +96,21 @@ fun T(
         textAlign = align,
         maxLines = maxLines,
         overflow = TextOverflow.Ellipsis,
-        lineHeight = lineHeight,
+        lineHeight = if (lineHeight == TextUnit.Unspecified) smallTextLineHeight(size) else lineHeight,
         letterSpacing = letterSpacing,
     )
 }
+
+/**
+ * Night 2 (emulator screenshot 27-chat-sent.png): a [T] with no lineHeight inherited Material 3's bodyLarge line
+ * height, a fixed 24 sp, whatever its font size. A 12 sp caption that wrapped ("Notes, links and files only your
+ * devices can read") was double-spaced, and every small single line (bubble times, row subtitles) stood in a box
+ * twice its size, so Android bubbles and rows were visibly taller than the iPhone's. Text under 16 sp now gets
+ * 1.4× its size — the ratio the hand-set ones already use (12/17, 13/18, 14/19–20, 15/21). 16 sp and larger keep
+ * what they had, so titles and headings do not move.
+ */
+internal fun smallTextLineHeight(size: TextUnit): TextUnit =
+    if (size.isSp && size.value > 0f && size.value < 16f) (size.value * 1.4f).sp else TextUnit.Unspecified
 
 @Composable
 fun H(text: String, modifier: Modifier = Modifier, size: TextUnit = 26.sp, color: Color = HeyColors.Navy900, align: TextAlign? = null) {
@@ -121,7 +134,12 @@ fun Avatar(initials: String, tone: Color, size: Dp = 44.dp, online: Boolean = fa
                 .background(tone),
             contentAlignment = Alignment.Center,
         ) {
-            T(initials, size = (size.value * 0.36f).sp, weight = FontWeight.SemiBold, color = HeyColors.InkSoft)
+            // Night 2: the initials are drawn to the circle, not to the reading size. In sp they grew with the font
+            // setting until two letters were wider than the circle and were cut by it (at 2× a 50 dp avatar's
+            // "AR" needed ~45 dp of a 50 dp circle; a 38 dp bar avatar lost them). The name is always written next
+            // to the avatar, so it is also hidden from TalkBack: rows were read as "A R, Asha Rao".
+            val initialsSize = with(LocalDensity.current) { (size * 0.36f).toSp() }
+            T(initials, Modifier.clearAndSetSemantics { }, size = initialsSize, weight = FontWeight.SemiBold, color = HeyColors.InkSoft)
         }
         if (online) OnlineDot(size, ring, Modifier.align(Alignment.BottomEnd))
     }
@@ -216,7 +234,9 @@ fun HeyButton(
     val h = if (small) 48.dp else 50.dp
     Row(
         modifier
-            .height(h)
+            // Night 2: a minimum, not an exact height — at the largest font setting a fixed 48/50 dp cut the label
+            // through the middle on every primary button (Continue, Unlock, Accept…). Top bars and fields already grow.
+            .heightIn(min = h)
             .alpha(if (enabled) 1f else 0.45f)
             .clip(RoundedCornerShape(if (small) 10.dp else 14.dp))
             .background(bg)
@@ -247,6 +267,9 @@ fun IconBtn(
 ) {
     Box(
         Modifier
+            // Night 2: never under the 48 dp touch minimum. Callers that draw a smaller button (40 dp clear-search
+            // and attach, 44 dp unpin) keep their look; the layout and the touch area round them are 48 dp.
+            .minimumInteractiveComponentSize()
             .size(size)
             .clip(CircleShape)
             .background(background)

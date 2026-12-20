@@ -39,7 +39,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
+import co.peacehaven.hey.ui.PinWait
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -92,9 +95,15 @@ import kotlinx.coroutines.delay
 private const val PIN_MIN = 4
 private const val PIN_MAX = 6
 
-/** Can this phone do fingerprint / face unlock right now? */
+/**
+ * Can this phone do fingerprint / face unlock right now?
+ *
+ * Night 2 (security N2-L3): Class 3 (BIOMETRIC_STRONG) only. BIOMETRIC_WEAK also accepted Class 2 sensors — e.g.
+ * camera-only face unlock that a photo or a look-alike can pass — as a way past Hey's own lock. A phone whose only
+ * biometric is weak now simply offers the PIN, as an iPhone without Face ID / Touch ID does.
+ */
 fun biometricsAvailable(context: android.content.Context): Boolean =
-    BiometricManager.from(context).canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_WEAK) == BiometricManager.BIOMETRIC_SUCCESS
+    BiometricManager.from(context).canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG) == BiometricManager.BIOMETRIC_SUCCESS
 
 /** Shows the phone's own fingerprint / face prompt. */
 fun showBiometricPrompt(context: android.content.Context, onSuccess: () -> Unit, onFallback: () -> Unit) {
@@ -107,7 +116,7 @@ fun showBiometricPrompt(context: android.content.Context, onSuccess: () -> Unit,
         .setTitle("Unlock Hey")
         .setSubtitle("Fingerprint or face")
         .setNegativeButtonText("Use PIN")
-        .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_WEAK)
+        .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG) // N2-L3: Class 3 only
         .build()
     prompt.authenticate(info)
 }
@@ -164,27 +173,26 @@ fun LockScreen(vm: HeyViewModel) {
     val haptics = LocalHapticFeedback.current
     val canBio = remember { vm.lock.biometrics && biometricsAvailable(context) }
     var bioShown by remember { mutableStateOf(false) }
-    // Too many wrong tries: a short pause between attempts.
-    var cooling by remember { mutableStateOf(false) }
+    // Too many wrong tries: a pause between attempts. Night 2 (N2-L4): the pause is AppLock's, kept on disk with the
+    // failure count (security/PinCooldown.kt, the same schedule as iPhone's AppLock.cooldown), so closing and
+    // reopening Hey no longer skips it. It used to be a delay in this screen's state, which a restart reset to zero.
+    var misses by remember { mutableIntStateOf(0) }
+    var lastWasMiss by remember { mutableStateOf(false) }
+    val waitMs = pinWaitMs(vm, misses)
+    val cooling = waitMs > 0
 
     fun tryPin() {
         if (cooling) return
         if (vm.unlockWithPin(pin)) return
         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
         pin = ""
-        error = "Wrong PIN" + if (vm.lock.failedAttempts >= 3) ". Wait a moment and try again." else "."
+        misses++
+        lastWasMiss = true
+        error = "Wrong PIN."
     }
 
     fun askBiometric() {
         showBiometricPrompt(context, onSuccess = { vm.unlocked() }, onFallback = {})
-    }
-
-    LaunchedEffect(error) {
-        if (error != null && vm.lock.failedAttempts >= 3) {
-            cooling = true
-            delay(3000L * (vm.lock.failedAttempts - 2).coerceAtMost(10))
-            cooling = false
-        }
     }
 
     LaunchedEffect(Unit) {
@@ -198,7 +206,9 @@ fun LockScreen(vm: HeyViewModel) {
         title = "Enter your PIN",
         subtitle = null,
         pin = pin,
-        error = error,
+        // The iPhone's words (PinWait); the count ticks on screen, TalkBack hears it once (pinWaitSpoken).
+        error = if (cooling) PinWait.message(waitMs, wrong = lastWasMiss) else error,
+        errorSpoken = pinWaitSpoken(vm, misses, cooling, lastWasMiss),
         onDigit = {
             if (!cooling && pin.length < PIN_MAX) {
                 pin += it
@@ -227,6 +237,8 @@ private fun PinShell(
     primaryEnabled: Boolean,
     onPrimary: () -> Unit,
     onBiometric: (() -> Unit)? = null,
+    /** What TalkBack says for [error] when it differs from the drawn text (a ticking count is said once). */
+    errorSpoken: String? = null,
 ) {
     Box(Modifier.fillMaxSize().background(HeyColors.Ink)) {
         // Quiet, sparse and touch-free so it never competes with the PIN pad.
@@ -279,7 +291,10 @@ private fun PinShell(
                         PinDots(filled = pin.length, error = error != null)
                         T(
                             error ?: " ",
-                            Modifier.padding(top = 14.dp).semantics { liveRegion = LiveRegionMode.Polite },
+                            Modifier.padding(top = 14.dp).then(
+                                if (errorSpoken != null) Modifier.clearAndSetSemantics { contentDescription = errorSpoken; liveRegion = LiveRegionMode.Polite }
+                                else Modifier.semantics { liveRegion = LiveRegionMode.Polite }
+                            ),
                             size = 13.sp, color = HeyColors.Alert, align = TextAlign.Center,
                         )
                     }
@@ -352,6 +367,49 @@ private fun Key(digit: Char, size: Dp = 72.dp, onClick: () -> Unit) {
     }
 }
 
+// ---- the PIN cool-down, for every screen that asks for the PIN ---------------------------------------------
+
+/**
+ * Night 2 (N2-L4): milliseconds left of AppLock's cool-down (security/PinCooldown.kt — kept on disk, so closing Hey
+ * doesn't skip it), refreshed about once a second while it runs. Read when the screen opens, so a PIN screen opened
+ * during a wait says so at once. Pass a counter that goes up after each wrong PIN as [misses] to restart the clock.
+ * Lock screen, Change PIN, Delete account (Profile.kt) and Wipe now (Safety.kt) all use it.
+ */
+@Composable
+internal fun pinWaitMs(vm: HeyViewModel, misses: Int): Long {
+    var ms by remember { mutableLongStateOf(vm.lock.cooldownRemainingMs()) }
+    LaunchedEffect(misses) {
+        while (true) {
+            val left = vm.lock.cooldownRemainingMs()
+            ms = left
+            if (left <= 0L) break
+            val toNextSecond = left % 1000L
+            delay(if (toNextSecond > 10L) toNextSecond else 1000L) // wake as the shown second changes, as on iPhone
+        }
+    }
+    return ms
+}
+
+/**
+ * The wait message as a screen reader should hear it: worked out once when a wait starts (or the screen opens in
+ * one), not every second — the line is a live region, and TalkBack would otherwise read the count out each tick.
+ */
+@Composable
+internal fun pinWaitSpoken(vm: HeyViewModel, misses: Int, cooling: Boolean, wrong: Boolean): String? =
+    remember(misses, cooling) { if (cooling) PinWait.message(vm.lock.cooldownRemainingMs(), wrong) else null }
+
+/** The wait line under a PIN field in a sheet or dialog (Change PIN, Delete account, Wipe now). */
+@Composable
+internal fun PinWaitLine(vm: HeyViewModel, misses: Int, waitMs: Long, wrong: Boolean) {
+    if (waitMs <= 0L) return
+    val spoken = pinWaitSpoken(vm, misses, true, wrong) ?: return
+    T(
+        PinWait.message(waitMs, wrong),
+        Modifier.clearAndSetSemantics { contentDescription = spoken; liveRegion = LiveRegionMode.Polite },
+        size = HeyType.Secondary, weight = FontWeight.Medium, color = HeyColors.Danger,
+    )
+}
+
 // ---- Settings > App lock --------------------------------------------------------------------
 
 private val LOCK_AFTER = listOf(
@@ -372,9 +430,16 @@ fun LockSettingsScreen(vm: HeyViewModel) {
     var newPin by remember { mutableStateOf("") }
     var again by remember { mutableStateOf("") }
     var sheetError by remember { mutableStateOf<String?>(null) }
+    // Night 2: the current PIN first, as on iPhone (Current PIN → new PIN → again). Anyone holding the unlocked phone
+    // could set a PIN of their own and lock its owner out. Wrong guesses here count towards the same cool-down.
+    var current by remember { mutableStateOf("") }
+    var misses by remember { mutableIntStateOf(0) }
+    var lastWasMiss by remember { mutableStateOf(false) }
+    val waitMs = pinWaitMs(vm, misses)
 
     fun closeSheet() {
         changing = false
+        current = ""
         newPin = ""
         again = ""
         sheetError = null
@@ -382,8 +447,15 @@ fun LockSettingsScreen(vm: HeyViewModel) {
 
     fun savePin() {
         when {
+            waitMs > 0L -> Unit // the wait line says why
             newPin.length < PIN_MIN -> sheetError = "Use at least $PIN_MIN digits."
             newPin != again -> sheetError = "The PINs don't match."
+            !vm.lock.checkPin(current) -> {
+                current = ""
+                misses++
+                lastWasMiss = true
+                sheetError = if (vm.lock.cooldownRemainingMs() > 0L) null else "That isn't your current PIN."
+            }
             else -> {
                 vm.changePin(newPin)
                 closeSheet()
@@ -431,8 +503,10 @@ fun LockSettingsScreen(vm: HeyViewModel) {
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 T("Change PIN", Modifier.semantics { heading() }, size = HeyType.Headline, weight = FontWeight.SemiBold, color = HeyColors.Ink)
+                PinField("Current PIN", current, ImeAction.Next) { current = it; sheetError = null }
                 PinField("New PIN", newPin, ImeAction.Next) { newPin = it; sheetError = null }
                 PinField("New PIN again", again, ImeAction.Done) { again = it; sheetError = null }
+                PinWaitLine(vm, misses, waitMs, wrong = lastWasMiss)
                 val e = sheetError
                 if (e != null) {
                     T(e, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, size = HeyType.Secondary, weight = FontWeight.Medium, color = HeyColors.Danger)
@@ -440,7 +514,7 @@ fun LockSettingsScreen(vm: HeyViewModel) {
                 HeyButton(
                     "Save",
                     onClick = { savePin() },
-                    enabled = newPin.length >= PIN_MIN && again.length >= PIN_MIN,
+                    enabled = current.length >= PIN_MIN && newPin.length >= PIN_MIN && again.length >= PIN_MIN && waitMs <= 0L,
                     modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
                 )
             }

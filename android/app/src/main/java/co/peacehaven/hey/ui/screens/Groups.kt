@@ -54,6 +54,7 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.Flag
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.GroupAdd
 import androidx.compose.material.icons.outlined.Groups
@@ -139,11 +140,15 @@ import co.peacehaven.hey.ui.EmptyState
 import co.peacehaven.hey.ui.Fab
 import co.peacehaven.hey.ui.HeyButton
 import co.peacehaven.hey.ui.HeySheet
+import co.peacehaven.hey.ui.FollowEndWhileKeyboardOpens
 import co.peacehaven.hey.ui.IconBtn
 import co.peacehaven.hey.ui.ListBottomPadding
 import co.peacehaven.hey.ui.ListRow
+import co.peacehaven.hey.ui.longPressOnly
 import co.peacehaven.hey.ui.MainMenuButton
 import co.peacehaven.hey.ui.RemoteImage
+import co.peacehaven.hey.ui.ReportSheet
+import co.peacehaven.hey.ui.ReportTarget
 import co.peacehaven.hey.ui.RowSubtitle
 import co.peacehaven.hey.ui.RowTitle
 import co.peacehaven.hey.ui.ScreenTopBar
@@ -649,7 +654,7 @@ fun GroupInfoScreen(vm: HeyViewModel, groupId: String) {
                                 }
                             }
                             Spacer(Modifier.height(6.dp))
-                            T(g.name, size = HeyType.Hero, weight = FontWeight.Bold, family = Display, color = HeyColors.Ink, align = TextAlign.Center, maxLines = 2, letterSpacing = (-0.3).sp)
+                            T(g.name, size = HeyType.Hero, weight = FontWeight.Bold, family = Display, color = HeyColors.Ink, align = TextAlign.Center, maxLines = 2, lineHeight = 32.sp, letterSpacing = (-0.3).sp) // 32 sp: a two-line name overlapped at the inherited 24 sp
                             T("${kindLabel(g)} · ${membersText(count)}", size = HeyType.Secondary, color = HeyColors.Slate)
                             if (g.description.isNotBlank()) {
                                 T(g.description, Modifier.padding(top = 4.dp), size = HeyType.Body, color = HeyColors.Ink, align = TextAlign.Center, lineHeight = 22.sp)
@@ -847,6 +852,7 @@ fun GroupChatScreen(vm: HeyViewModel, groupId: String) {
     var menu by remember { mutableStateOf(false) }
     var actionsFor by remember { mutableStateOf<GroupMessage?>(null) }
     var confirmDelete by remember { mutableStateOf<GroupMessage?>(null) }
+    var report by remember { mutableStateOf<ReportTarget?>(null) }
     var serverSees by remember { mutableStateOf<GroupMessage?>(null) }
     var sheet by remember { mutableStateOf<ToolSheet?>(null) }
     var cancelScheduledId by remember { mutableStateOf<Long?>(null) }
@@ -865,6 +871,7 @@ fun GroupChatScreen(vm: HeyViewModel, groupId: String) {
 
     // header item + messages + bottom spacer -> scroll to the spacer
     LaunchedEffect(list.size, notices.size) { if (list.isNotEmpty() || notices.isNotEmpty()) listState.animateScrollToItem(list.size + 1) }
+    FollowEndWhileKeyboardOpens(listState) // Night 2: the keyboard no longer hides the newest messages
 
     // ---- voice notes (with a voice style: raw PCM in memory, masked before encryption, 5.1 §2) ----
     val recorder = remember { VoiceRecorder(context) }
@@ -942,7 +949,7 @@ fun GroupChatScreen(vm: HeyViewModel, groupId: String) {
                         Modifier
                             .weight(1f)
                             .clip(RoundedCornerShape(12.dp))
-                            .clickable(role = Role.Button) { vm.open(Screen.GroupInfo(groupId)) }
+                            .clickable(role = Role.Button, onClickLabel = if (g?.isCommunity == true) "Community info" else "Group info") { vm.open(Screen.GroupInfo(groupId)) }
                             .padding(horizontal = 4.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -1010,6 +1017,12 @@ fun GroupChatScreen(vm: HeyViewModel, groupId: String) {
             // ---- messages ----
             LazyColumn(state = listState, modifier = Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)) {
                 item(key = "top") {
+                    // Night 2, as on iPhone: who the messages are encrypted for (N = the other members). Not "only you
+                    // and…": group membership isn't signed yet (security N2-M5).
+                    if (g != null) {
+                        val n = if (members.isEmpty()) (g.memberCount - 1).coerceAtLeast(0) else members.count { it.id != myId }
+                        Pill(if (n == 1) "End-to-end encrypted for the 1 member" else "End-to-end encrypted for the $n members", Modifier.padding(top = 4.dp, bottom = 4.dp))
+                    }
                     when {
                         messages == null -> Pill("Loading…")
                         list.isEmpty() -> Pill("No messages yet")
@@ -1083,7 +1096,8 @@ fun GroupChatScreen(vm: HeyViewModel, groupId: String) {
                         ) {
                             Icon(Icons.Outlined.Lock, contentDescription = null, tint = HeyColors.Slate, modifier = Modifier.size(12.dp))
                             T(
-                                if (others == 1) "Encrypted · only you and the 1 member can read this" else "Encrypted · only you and the $others members can read this",
+                                // Security N2-M5: membership isn't signed yet, so don't promise "only you and…" — say who it is encrypted for.
+                                if (others == 1) "Encrypted for the 1 member" else "Encrypted for the $others members",
                                 size = HeyType.Caption, color = HeyColors.Slate, maxLines = 1,
                             )
                         }
@@ -1200,6 +1214,14 @@ fun GroupChatScreen(vm: HeyViewModel, groupId: String) {
             if (act.kind != "system") {
                 SettingsRow(Icons.Outlined.Lock, "What the server sees", onClick = { actionsFor = null; serverSees = act })
             }
+            // Night 2: Report (Play UGC policy) — someone else's message, as on iPhone. Sent with this group's id.
+            val sid = act.senderId
+            if (!mine && sid != null && !act.deleted && act.kind != "system") {
+                SettingsRow(Icons.Outlined.Flag, "Report…", onClick = {
+                    actionsFor = null
+                    report = ReportTarget(sid, act.senderName, groupId = groupId, selected = act.id)
+                })
+            }
             if (!act.deleted && !act.scheduled && act.kind != "system" && (mine || g?.isAdmin == true)) {
                 SettingsRow(Icons.Outlined.Delete, "Delete for everyone", onClick = { actionsFor = null; confirmDelete = act }, danger = true)
             }
@@ -1215,6 +1237,7 @@ fun GroupChatScreen(vm: HeyViewModel, groupId: String) {
             tamperNote = tamperNote(sees.kindTampered, sees.serverKind, sees.kind),
         )
     }
+    report?.let { t -> ReportSheet(vm, t, onDismiss = { report = null }) }
 
     val del = confirmDelete
     if (del != null) {
@@ -1326,10 +1349,16 @@ private fun GroupMessageRow(
                 .widthIn(max = 290.dp)
                 .clip(shape)
                 .background(bg)
-                .combinedClickable(
-                    role = Role.Button,
-                    onClick = { if (isFile) openFile() },
-                    onLongClick = onLongPress,
+                .then(
+                    // Night 2 (A9): only a file, video or voice note opens on a tap. Every other bubble was announced
+                    // as a button whose tap did nothing; it now offers the long press alone.
+                    if (isFile) Modifier.combinedClickable(
+                        role = Role.Button,
+                        onClickLabel = when (m.kind) { "video" -> "Play video"; "audio" -> "Play voice note"; else -> "Open file" },
+                        onClick = { openFile() },
+                        onLongClick = onLongPress,
+                    )
+                    else Modifier.longPressOnly("Message actions", onLongPress)
                 ),
         ) {
             // My Ink bubbles (text, voice, file, video cards — not photos) carry the quiet cipher environment.

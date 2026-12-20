@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -207,7 +208,13 @@ fun ListRow(
             .then(
                 // Role.Button only when a tap does something: a long-press-only row was announced as a button whose
                 // tap did nothing (ACCESSIBILITY.md A12).
-                if (onClick != null || onLongClick != null) Modifier.combinedClickable(role = if (onClick != null) Role.Button else null, onClick = { onClick?.invoke() }, onLongClick = onLongClick)
+                // Night 2: a long-press-only row still carried an empty onClick, so TalkBack offered "double tap to
+                // activate" on it and nothing happened. Such a row now exposes the long press alone.
+                if (onClick != null) Modifier.combinedClickable(
+                    role = Role.Button, onClick = onClick,
+                    onLongClickLabel = if (onLongClick != null) "More actions" else null, onLongClick = onLongClick,
+                )
+                else if (onLongClick != null) Modifier.longPressOnly("More actions", onLongClick)
                 else Modifier
             )
             .heightIn(min = HeySpace.RowHeight)
@@ -286,7 +293,9 @@ fun SettingsRow(
         if (icon != null) Icon(icon, contentDescription = null, tint = if (danger) HeyColors.Danger else HeyColors.Slate, modifier = Modifier.size(HeySpace.Icon))
         Column(Modifier.weight(1f)) {
             T(title, size = HeyType.Body, color = if (danger) HeyColors.Danger else HeyColors.Ink)
-            if (subtitle != null) T(subtitle, size = HeyType.Secondary, color = HeyColors.Slate, maxLines = 2, lineHeight = 19.sp)
+            // Night 2: no line cap. At 320 dp, two lines cut "Let people see when you've read their messa…" and
+            // left the Room-check row — five lines of what the check does — at its first nine words.
+            if (subtitle != null) T(subtitle, size = HeyType.Secondary, color = HeyColors.Slate, lineHeight = 19.sp)
         }
         if (trailing != null) trailing()
     }
@@ -295,12 +304,32 @@ fun SettingsRow(
 @OptIn(ExperimentalFoundationApi::class)
 private fun Modifier.combinedClickableCompat(onClick: () -> Unit): Modifier = this.combinedClickable(role = Role.Button, onClick = onClick)
 
-/** A settings row with a switch on the right. The whole row toggles. */
+/**
+ * A settings row with a switch on the right. The whole row toggles.
+ *
+ * Night 2: the row was a plain button wrapped round a second, separately focusable Switch. TalkBack met each privacy
+ * setting twice — "Read receipts, Let people see…, button" with no state, then a bare "On, switch" with no name —
+ * and a switch user had two stops per row. Now the row IS the switch (toggleable, Role.Switch): one stop that says
+ * the name, the explanation and On/Off. The drawn Switch has no handler of its own, so it is not a second target.
+ */
 @Composable
 fun SwitchRow(icon: ImageVector?, title: String, subtitle: String?, checked: Boolean, enabled: Boolean = true, onChange: (Boolean) -> Unit) {
-    SettingsRow(icon, title, onClick = if (enabled) ({ onChange(!checked) }) else null, subtitle = subtitle, trailing = {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .toggleable(value = checked, enabled = enabled, role = Role.Switch, onValueChange = onChange)
+            .heightIn(min = if (subtitle == null) 56.dp else 68.dp)
+            .padding(horizontal = HeySpace.Gutter, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(20.dp),
+    ) {
+        if (icon != null) Icon(icon, contentDescription = null, tint = HeyColors.Slate, modifier = Modifier.size(HeySpace.Icon))
+        Column(Modifier.weight(1f)) {
+            T(title, size = HeyType.Body, color = HeyColors.Ink)
+            if (subtitle != null) T(subtitle, size = HeyType.Secondary, color = HeyColors.Slate, lineHeight = 19.sp)
+        }
         androidx.compose.material3.Switch(
-            checked = checked, onCheckedChange = if (enabled) onChange else null, enabled = enabled,
+            checked = checked, onCheckedChange = null, enabled = enabled,
             colors = androidx.compose.material3.SwitchDefaults.colors(
                 checkedTrackColor = HeyColors.Cobalt, checkedThumbColor = Color.White,
                 // Off must be as readable as on (ACCESSIBILITY.md A2). It was a white thumb on a #E6E8EE track inside
@@ -310,7 +339,7 @@ fun SwitchRow(icon: ImageVector?, title: String, subtitle: String?, checked: Boo
                 uncheckedTrackColor = HeyColors.Line, uncheckedThumbColor = HeyColors.Slate, uncheckedBorderColor = HeyColors.Slate,
             ),
         )
-    })
+    }
 }
 
 /** Thin divider inset to line up with text after a leading avatar/icon. */

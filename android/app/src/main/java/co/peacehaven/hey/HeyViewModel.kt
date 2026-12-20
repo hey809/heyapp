@@ -24,6 +24,10 @@ import co.peacehaven.hey.crypto.E2ee
 import co.peacehaven.hey.crypto.Envelope
 import co.peacehaven.hey.crypto.HeyCrypto
 import co.peacehaven.hey.crypto.KeyStore
+import co.peacehaven.hey.crypto.SealDecision
+import co.peacehaven.hey.crypto.SealProof
+import co.peacehaven.hey.crypto.SealRule
+import co.peacehaven.hey.crypto.SealedContext
 import co.peacehaven.hey.crypto.Opened
 import co.peacehaven.hey.crypto.Plain
 import co.peacehaven.hey.crypto.VerifiedBundle
@@ -78,6 +82,12 @@ import co.peacehaven.hey.net.RecoverOut
 import co.peacehaven.hey.net.authOffer
 import co.peacehaven.hey.verify.ViewOnceFlag
 import co.peacehaven.hey.notify.Tap
+import co.peacehaven.hey.notify.CallTapAct
+import co.peacehaven.hey.notify.CallTaps
+import co.peacehaven.hey.net.Live
+import co.peacehaven.hey.media.Capped
+import co.peacehaven.hey.media.MediaKey
+import co.peacehaven.hey.net.ChatVisibility
 import co.peacehaven.hey.security.AppLock
 import co.peacehaven.hey.security.Decoy
 import co.peacehaven.hey.security.FlipDetector
@@ -192,7 +202,7 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
         // Create notification channels on first run (safe to call multiple times)
         HeyNotifications.createChannels(app)
         forgetRoomCheckSetting()
-        if (BuildConfig.DEBUG) checkCryptoOnce()
+        // The debug crypto self-check starts from the LAST init block of this class (see there), not from here.
     }
 
     /**
@@ -255,15 +265,16 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
         lock.setPin(pin)
         needsPinSetup = false
         locked = false
+        afterOpened()
     }
 
     fun unlockWithPin(pin: String): Boolean {
         val ok = lock.checkPin(pin)
-        if (ok) locked = false
+        if (ok) { locked = false; afterOpened() }
         return ok
     }
 
-    fun unlocked() { locked = false }
+    fun unlocked() { locked = false; afterOpened() }
 
     fun changePin(pin: String) { lock.setPin(pin); showToast("PIN changed") }
 
@@ -709,7 +720,16 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
      * dropped rather than queued — the person is already looking at Hey and can choose for themselves.
      */
     fun onNotificationTap(tap: Tap) {
-        if (locked || needsPinSetup || stage != Stage.APP) return
+        // Night 2: a call button is decided by CallTaps — the call may not be known here yet (it rang by push while the
+        // live connection was closed), and Decline must work behind the lock screen too (notify/CallTaps.kt).
+        if (tap is Tap.Answer || tap is Tap.Decline || tap is Tap.ShowCall) {
+            if (api.token == null) return // signed out on this phone: there is no call to act on
+            val ringingHere = activeCall?.takeIf { it.incoming && it.status == "ringing" }?.id
+            val known = if (tap is Tap.ShowCall) activeCall?.id else ringingHere
+            actOnCallTap(callTaps.onTap(tap, known, appOpen, System.currentTimeMillis()))
+            return
+        }
+        if (!appOpen) return
         when (tap) {
             is Tap.OpenChat -> {
                 if (tap.group) {
@@ -719,12 +739,41 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
                     if ((top as? Screen.Chat)?.userId != tap.id) open(Screen.Chat(tap.id))
                 }
             }
-            is Tap.Answer -> if (activeCall?.id == tap.callId) answerCall()
-            is Tap.Decline -> if (activeCall?.id == tap.callId) declineCall()
-            // The call screen already draws itself over everything when there is an active call; nothing to do but
-            // make sure a stale notification isn't left behind for a call that has gone.
-            is Tap.ShowCall -> if (activeCall?.id != tap.callId) HeyNotifications.cancelCallNotification(getApplication())
+            is Tap.Answer, is Tap.Decline, is Tap.ShowCall -> Unit // handled above
         }
+    }
+
+    /** Night 2: what the person pressed on call notifications (notify/CallTaps.kt). Main thread. */
+    private val callTaps = CallTaps()
+
+    /** The app is showing its own screens: not locked, no PIN to choose, signed in and past sign-up. */
+    private val appOpen: Boolean get() = !locked && !needsPinSetup && stage == Stage.APP
+
+    private fun actOnCallTap(act: CallTapAct) {
+        when (act) {
+            is CallTapAct.Answer -> if (activeCall?.id == act.callId) answerCall()
+            is CallTapAct.Decline -> declineById(act.callId)
+            CallTapAct.DropNotification -> HeyNotifications.cancelCallNotification(getApplication())
+            CallTapAct.Nothing -> Unit
+        }
+    }
+
+    /**
+     * Declines [callId] with the server whether or not this phone has it as [activeCall] yet (it may have rung by push
+     * only). The ringing notification goes at once, before the request.
+     */
+    private fun declineById(callId: String) {
+        HeyNotifications.cancelCallNotification(getApplication())
+        if (activeCall?.id == callId) { declineCall(); return }
+        viewModelScope.launch { runCatching { api.declineCall(callId) } }
+    }
+
+    /** The lock screen or the PIN set-up went away: an Answer pressed behind it goes ahead now (CallTaps.onOpened). */
+    private fun afterOpened() {
+        if (!appOpen) return
+        markVisibleRead() // the chat that was under the PIN screen is seen now — and only now (net/Visibility.kt)
+        val ringingHere = activeCall?.takeIf { it.incoming && it.status == "ringing" }?.id
+        actOnCallTap(callTaps.onOpened(ringingHere, System.currentTimeMillis()))
     }
 
     /** Goes to the next missing sign-up step, or into the app. */
@@ -896,7 +945,11 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
         if (token != null) viewModelScope.launch { runCatching { api.logout() } }
         endCallLocally()
         stopLive()
-        api.token = null
+        // Night 2 (lead's request 1, as on iPhone): not just `token = null` — every reply still on its way from this
+        // session is dropped (net/SessionGate.kt), so the old account's chat list cannot land in front of the next
+        // account and a late 401 cannot say "Your session ended" on the sign-in screen. The logout request above was
+        // already built — Main.immediate runs it up to its first suspension — so it does carry the token.
+        api.endSession()
         prefs.edit().apply { HeyPrefs.ACCOUNT_KEYS.forEach { remove(it) } }.apply()
         me = null
         conversations = emptyList(); threads.clear(); requests = Requests(); people = emptyList()
@@ -914,7 +967,7 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
         images.evictAll(); avatars.clear(); groupAvatars.clear(); avatarVersion++
         verifyStatus = null; sosNotice = null; isNewAccount = false
         scheduledItems = emptyList(); scheduledLoaded = false
-        seenCalls.clear(); typingJobs.values.forEach { it.cancel() }; typingJobs.clear()
+        seenCalls.clear(); typingJobs.values.forEach { it.cancel() }; typingJobs.clear(); callTaps.clear()
         shownNow.clear() // this session's view-once ids belong to the account signing out (the stored record stays with the keys)
         pinned.clear(); muted.clear(); clearedUpTo.clear()
         termsAccepted = Terms.STARTS_TICKED; termsAcceptedNow = null
@@ -940,7 +993,24 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
         val gone = stack.removeAt(stack.lastIndex)
         if (gone is Screen.Chat) openChatId = (top as? Screen.Chat)?.userId
         if (gone is Screen.GroupChat) openGroupId = (top as? Screen.GroupChat)?.groupId
+        markVisibleRead() // Night 2: back on a chat (from a profile, the line page, a view-once photo): it is seen now
         return true
+    }
+
+    /** Night 2: the person is looking at this chat right now (net/Visibility.kt): on top, Hey on screen, unlocked. */
+    private fun lookingAtChat(userId: String): Boolean =
+        ChatVisibility.showing((top as? Screen.Chat)?.userId == userId, isInForeground, appOpen)
+
+    private fun lookingAtGroup(groupId: String): Boolean =
+        ChatVisibility.showing((top as? Screen.GroupChat)?.groupId == groupId, isInForeground, appOpen)
+
+    /** Marks the chat on top as read, if the person can see it. */
+    private fun markVisibleRead() {
+        when (val t = top) {
+            is Screen.Chat -> markRead(t.userId)
+            is Screen.GroupChat -> markGroupRead(t.groupId)
+            else -> Unit
+        }
     }
 
     fun popTo(predicate: (Screen) -> Boolean) {
@@ -1042,8 +1112,13 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
                 showToast("Couldn't set up encryption on this phone. ${humanError(e)}")
             }
             refreshAll()
-            startLive()
-            startTicker()
+            // Night 2: ensureDevice is network round trips. If Hey went to the background meanwhile, onBackground has
+            // already run: opening the socket now would leave it open in the background, and the server does not push
+            // to a device it thinks is online (net/Live.kt). The next onForeground opens it.
+            if (Live.wanted(isInForeground, activeCall != null)) {
+                startLive()
+                startTicker()
+            }
             registerPush() // after ensureDevice: registering the device can change the session token
         }
     }
@@ -1070,7 +1145,16 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
         searchPeople(peopleQuery, debounce = false)
         openChatId?.let { loadThread(it) }
         openGroupId?.let { loadGroupThread(it) }
-        launchSafe { api.activeCall()?.let { if (it.active && activeCall == null) onCallEvent("incoming", it) } }
+        launchSafe {
+            val c = api.activeCall()
+            if (c != null && c.active) {
+                if (activeCall == null) onCallEvent("incoming", c)
+            } else if (activeCall == null) {
+                // Night 2: no call any more. A ringing notification posted by a push whose `call_end` never came would
+                // otherwise stay up (it is ongoing): tapping it no longer takes it down while the call is unknown.
+                HeyNotifications.cancelCallNotification(getApplication())
+            }
+        }
     }
 
     fun refreshConversations() = launchSafe {
@@ -1150,8 +1234,14 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
     suspend fun checkUsername(u: String): Pair<Boolean, String?> = try {
         val r = api.checkUsername(u)
         r.available to r.reason
+    } catch (e: CancellationException) {
+        throw e
     } catch (e: ApiError) {
         false to e.message
+    } catch (e: Exception) {
+        // Night 2: called from a LaunchedEffect (Profile.kt) — anything escaping here (an answer that isn't the
+        // expected JSON) crashed the app while the person typed.
+        false to "Couldn't check that username right now."
     }
 
     // ---- my invite alias + QR --------------------------------------------------------------
@@ -1167,18 +1257,30 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * Typed or scanned someone's code: sends them a connection request. A scanned invite QR (`hey://invite/<alias>/<pk>`)
+     * Typed or scanned someone's code: sends them a connection request. A SCANNED invite QR (`hey://invite/<alias>/<pk>`)
      * also carries their identity key: it is recorded as verified, so the line is sealed from the first message (§1.3).
+     *
+     * Night 2, SECURITY-AUDIT.md N2-H3: only when [scannedInPerson] — the camera read their screen. The default is
+     * false, so the "type a code" box (and anything else that is text) can never seal a line: a pasted code is text a
+     * server may have rewritten. A typed code whose key differs from the one held still warns.
      */
-    fun joinWithAlias(code: String, done: () -> Unit) = launchSafe {
+    fun joinWithAlias(code: String, scannedInPerson: Boolean = false, done: () -> Unit) = launchSafe {
         ensureDevice() // the key table belongs to this account: it must exist before a key is recorded in it
         val url = HeyCrypto.parseHeyUrl(code)
         val alias = if (url != null && url.type == "invite") url.alias ?: code else code.trim().removePrefix("hey://invite/")
         val p = api.sendRequestByAlias(alias)
         val pk = url?.pk
         if (pk != null && !isSelf(p.id)) {
-            if (keyStore.markVerified(p.id, HeyCrypto.b64(pk))) refreshLine(p.id)
-            else showToast("${p.first}'s code doesn't match the key this phone holds. Verify the line before trusting it.")
+            val proof = if (scannedInPerson) SealProof.SCANNED_IN_PERSON else SealProof.NOT_IN_PERSON
+            val held = keyStore.line(p.id)?.pk
+            when (SealRule.decide(proof, held, HeyCrypto.b64(pk))) {
+                SealDecision.SEAL -> if (keyStore.markVerified(p.id, HeyCrypto.b64(pk), proof)) refreshLine(p.id)
+                SealDecision.KEY_MISMATCH ->
+                    showToast("${p.first}'s code doesn't match the key this phone holds. Verify the line before trusting it.")
+                SealDecision.NOT_ALLOWED -> if (held != null && held != HeyCrypto.b64(pk)) {
+                    showToast("${p.first}'s code doesn't match the key this phone holds. Verify the line before trusting it.")
+                }
+            }
         }
         done()
         refreshRequests()
@@ -1258,6 +1360,29 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
         showToast("${firstOf(name)} is unblocked")
     }
 
+    /**
+     * Report a person (Play's user-generated-content rule; android-ui's ui/ReportActions.kt builds [body] from what this
+     * phone decrypted). [onSent] / [onError] run on the main thread; [onError] gets words for the sheet.
+     */
+    fun report(body: co.peacehaven.hey.ui.ReportIn, onSent: () -> Unit, onError: (String) -> Unit) {
+        viewModelScope.launch {
+            try {
+                api.report(json.encodeToString(co.peacehaven.hey.ui.ReportIn.serializer(), body))
+                onSent()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: ApiError) {
+                when {
+                    e.code == 401 && api.token != null -> { onError(e.message ?: "Your session ended."); sessionEnded() }
+                    e.code == 429 -> onError("You've sent a lot of reports. Try again later.")
+                    else -> onError(e.message ?: "Couldn't send the report. Try again.")
+                }
+            } catch (e: Exception) {
+                onError("Couldn't send the report. Try again.")
+            }
+        }
+    }
+
     // ---- permissions -------------------------------------------------------------------------
     fun loadPermissions(userId: String) = launchSafe { permissions[userId] = api.permissions(userId) }
 
@@ -1299,6 +1424,8 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
     private val lastMarked = mutableMapOf<String, Long>()
 
     private fun markRead(userId: String) {
+        // Night 2: only what the person is actually looking at (net/Visibility.kt) — not a chat under the PIN screen.
+        if (!lookingAtChat(userId)) return
         val newest = threads[userId].orEmpty().filter { it.senderId == userId && it.kind != "viewonce" }.maxOfOrNull { it.id } ?: return
         if ((lastMarked[userId] ?: 0L) >= newest && (conversation(userId)?.unread ?: 0) == 0) return
         lastMarked[userId] = newest
@@ -1331,7 +1458,7 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
             refreshConversations()
         } else {
             val incoming = m.senderId == other && other != my
-            val bump = if (incoming && openChatId != other && conv.lastMessage?.id != m.id) 1 else 0
+            val bump = if (incoming && !lookingAtChat(other) && conv.lastMessage?.id != m.id) 1 else 0
             val last = conv.lastMessage
             val newer = last == null || last.id == m.id || millisOf(last.createdAt) <= millisOf(m.createdAt)
             val updated = conv.copy(lastMessage = if (newer) m else last, unread = conv.unread + bump)
@@ -1341,7 +1468,7 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
             // a message from someone this phone thought wasn't on the new Hey: their keys exist now
             if (lineDevices[other]?.isEmpty() == true) loadLine(other, fresh = true)
             typing[other] = false
-            if (openChatId == other) markRead(other)
+            if (lookingAtChat(other)) markRead(other)
         }
     }
 
@@ -1372,7 +1499,8 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
      * and the message sealed and sent once more (§5.2). There is no `text` in the request: the server never sees it.
      */
     private suspend fun sendSealed(userId: String, kind: String, attachmentId: String?, unsealed: Plain, deliverAt: String? = null): Message {
-        val plain = withDeliverAt(unsealed, deliverAt)
+        // Night 2, N2-M3: the chat it is for is sealed too ("to"), so a server cannot refile it (crypto/SealedContext.kt).
+        val plain = withDeliverAt(unsealed, deliverAt).copy(to = userId, g = null)
         ensureDevice()
         val my = me?.id ?: throw ApiError("Sign in again to send messages.")
         var retry = false
@@ -1413,7 +1541,7 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
         if (bytes.size > HeyCrypto.MAX_FILE_BYTES) throw ApiError("Files can be up to 60 MB.")
         val enc = withContext(Dispatchers.Default) { crypto.encryptFile(bytes) }
         val att = api.upload(userId, enc.blob, "application/octet-stream", kind, "blob")
-        rememberSent(att.id, kind, bytes, name)
+        rememberSent(MediaKey.of(HeyCrypto.b64(enc.hash), HeyCrypto.b64(enc.key)), kind, bytes, name)
         sendSealed(userId, kind, att.id, filePlain(kind, enc, name, mime, bytes.size.toLong(), durationMs, voice))
     }
 
@@ -1424,11 +1552,12 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
     )
 
     /** What I just sent opens from the phone's own cache, without a download (never for view-once). */
-    private suspend fun rememberSent(attachmentId: String, kind: String, bytes: ByteArray, name: String) {
+    private suspend fun rememberSent(cacheKey: String?, kind: String, bytes: ByteArray, name: String) {
+        val key = cacheKey ?: return // Night 2, N2-M2: cached under the sealed hash + key (media/MediaKey.kt)
         when (kind) {
             "viewonce" -> Unit
-            "image" -> decode(bytes, 1400)?.let { images.put(attachmentId, it) }
-            else -> withContext(Dispatchers.IO) { runCatching { mediaFile(attachmentId, name).writeBytes(bytes) } }
+            "image" -> decode(bytes, 1400)?.let { images.put(key, it) }
+            else -> withContext(Dispatchers.IO) { runCatching { mediaFile(key, name).writeBytes(bytes) } }
         }
     }
 
@@ -1448,8 +1577,10 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
                     } else {
                         val type = resolver.getType(uri) ?: if (kind == "video") "video/mp4" else "application/octet-stream"
                         val fname = fileName(uri) ?: if (kind == "video") "video.mp4" else "file"
-                        val data = resolver.openInputStream(uri)?.use { it.readBytes() } ?: throw ApiError("Couldn't read that file.")
-                        if (data.size > 60 * 1024 * 1024) throw ApiError("Files can be up to 60 MB.")
+                        // Night 2: never more than the limit in memory (media/Capped.kt) — readBytes() then a size check
+                        // read a 2 GB video whole and crashed with OutOfMemoryError, which launchSafe does not catch.
+                        val data = resolver.openInputStream(uri)?.use { Capped.read(it, HeyCrypto.MAX_FILE_BYTES) ?: throw ApiError("Files can be up to 60 MB.") }
+                            ?: throw ApiError("Couldn't read that file.")
                         Triple(data, type, fname)
                     }
                 }
@@ -1585,23 +1716,40 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
     /** A photo in a chat: downloaded, checked against its hash, decrypted, cached on this phone. Null if it can't be shown. */
     suspend fun image(m: Message): ImageBitmap? {
         val id = m.attachmentId ?: return null
-        images.get(id)?.let { return it }
         val plain = (openNow(m) as? Opened.Ok)?.plain ?: return null
         // Once opened, `kind` is the SEALED kind (B1). A view-once photo the server relabelled as "image" would
         // otherwise be fetched here with persist = true and written to this phone — so ordinary photos only.
         if (m.kind != "image") return null
-        val bytes = runCatching { attachmentBytes(id, plain, persist = true) { api.attachment(id) } }.getOrNull() ?: return null
+        // Night 2, N2-M2: the cache is keyed by the SEALED hash, never by the server's attachment id — a server could
+        // otherwise point this message at another photo already on this phone and have it shown as this one.
+        val key = MediaKey.of(plain.hash, plain.key) ?: return null
+        images.get(key)?.let { return it }
+        val bytes = runCatching { attachmentBytes(plain, persist = true) { api.attachment(id) } }.getOrNull() ?: return null
         val bmp = decode(bytes, 1400) ?: return null
-        images.put(id, bmp)
+        images.put(key, bmp)
         return bmp
     }
 
     /** Someone's profile photo (cached; null if they have none). */
     suspend fun avatar(userId: String): ImageBitmap? {
         if (avatars.containsKey(userId)) return avatars[userId]
-        val bmp = runCatching { decode(api.avatar(userId), 400) }.getOrNull()
+        // Night 2 (lead's request 3): "no photo" is remembered only when the server SAID so (404). Offline, a 5xx or
+        // a timeout used to be cached as "no photo" too, so the initials stayed for the rest of the session.
+        val bytes = photoBytes { api.avatar(userId) } ?: return null
+        val bmp = if (bytes.isEmpty()) null else runCatching { decode(bytes, 400) }.getOrNull()
         avatars[userId] = bmp
         return bmp
+    }
+
+    /** The photo's bytes; an EMPTY array when the server answered 404 (there is none); null when unknown (try again). */
+    private suspend fun photoBytes(fetch: suspend () -> ByteArray): ByteArray? = try {
+        fetch()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: ApiError) {
+        if (e.code == 404) ByteArray(0) else null
+    } catch (e: Exception) {
+        null
     }
 
     /** A view-once photo: fetched once, decrypted in memory only, never written anywhere. Throws ApiError with the reason if it's gone. */
@@ -1610,7 +1758,7 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
         if (m.id in viewOnceOpened()) throw ApiError("You've already opened this photo. View-once photos open once.")
         val id = m.attachmentId ?: throw ApiError("This photo is no longer available.")
         val plain = (openNow(m) as? Opened.Ok)?.plain ?: throw ApiError("Couldn't open this photo.")
-        val bytes = attachmentBytes(id, plain, persist = false) { api.attachment(id) }
+        val bytes = attachmentBytes(plain, persist = false) { api.attachment(id) }
         return decode(bytes, 1400) ?: throw ApiError("This photo couldn't be shown.")
     }
 
@@ -1618,22 +1766,29 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
     suspend fun download(m: Message): File {
         val id = m.attachmentId ?: throw ApiError("This file is no longer available.")
         val plain = (openNow(m) as? Opened.Ok)?.plain ?: throw ApiError("Couldn't open this file.")
-        return decryptedFile(id, plain) { api.attachment(id) }
+        return decryptedFile(plain) { api.attachment(id) }
     }
 
     /** The name a received file gets on this phone (from inside the sealed message, never from the server). */
     fun fileName(m: Message): String? = ((opened["m:${m.id}"] as? Opened.Ok)?.plain)?.name
 
-    private fun mediaFile(attachmentId: String, filename: String): File {
+    /**
+     * The decrypted copy's place in the private cache. Night 2, N2-M2 / N2-L5: named by [key] — MediaKey.of(the
+     * sealed hash), letters and digits only — and no longer by the server's raw attachment id, which chose what the
+     * cache returned and could even climb out of the folder ("../").
+     */
+    private fun mediaFile(key: String, filename: String?): File {
         val dir = File(getApplication<Application>().cacheDir, "files").apply { mkdirs() }
-        val safe = filename.replace(Regex("[^A-Za-z0-9._ -]"), "_").ifBlank { "file" }
-        return File(dir, "$attachmentId-$safe")
+        return File(dir, "$key-${MediaKey.safeName(filename)}")
     }
 
-    private suspend fun decryptedFile(attachmentId: String, plain: Plain, fetch: suspend () -> ByteArray): File {
-        val f = mediaFile(attachmentId, plain.name ?: "file")
+    private fun mediaFile(plain: Plain): File =
+        mediaFile(MediaKey.of(plain.hash, plain.key) ?: throw ApiError("Couldn't open this file."), plain.name)
+
+    private suspend fun decryptedFile(plain: Plain, fetch: suspend () -> ByteArray): File {
+        val f = mediaFile(plain)
         if (!f.exists() || f.length() == 0L) {
-            val bytes = attachmentBytes(attachmentId, plain, persist = false, fetch = fetch)
+            val bytes = attachmentBytes(plain, persist = false, fetch = fetch)
             withContext(Dispatchers.IO) { f.writeBytes(bytes) }
         }
         return f
@@ -1643,8 +1798,8 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
      * The plaintext of an attachment (§2.2): the downloaded blob must hash to the value inside the sealed message, then it
      * is decrypted with the key from the message. [persist]: keep the decrypted bytes in the private cache (not view-once).
      */
-    private suspend fun attachmentBytes(attachmentId: String, plain: Plain, persist: Boolean, fetch: suspend () -> ByteArray): ByteArray {
-        val cached = mediaFile(attachmentId, plain.name ?: "file")
+    private suspend fun attachmentBytes(plain: Plain, persist: Boolean, fetch: suspend () -> ByteArray): ByteArray {
+        val cached = mediaFile(plain)
         if (persist && cached.exists() && cached.length() > 0) withContext(Dispatchers.IO) { runCatching { cached.readBytes() }.getOrNull() }?.let { return it }
         val key = HeyCrypto.unb64(plain.key) ?: throw ApiError("Couldn't open this file.")
         val nonce = HeyCrypto.unb64(plain.nonce) ?: throw ApiError("Couldn't open this file.")
@@ -1755,7 +1910,7 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             try {
                 for (m in todo) {
-                    opened["m:${m.id}"] = runCatching { e2ee.open(m.envelope, m.senderId) }.getOrDefault(Opened.Failed)
+                    opened["m:${m.id}"] = openIn(m.envelope, m.senderId, recipientId = m.recipientId, groupId = null)
                 }
             } finally {
                 todo.forEach { opening.remove("m:${it.id}") }
@@ -1766,7 +1921,7 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
     /** Opens one message now (or returns what it already opened to). Never throws. */
     suspend fun openNow(m: Message): Opened {
         opened["m:${m.id}"]?.let { return it }
-        val o = runCatching { e2ee.open(m.envelope, m.senderId) }.getOrDefault(Opened.Failed)
+        val o = openIn(m.envelope, m.senderId, recipientId = m.recipientId, groupId = null)
         opened["m:${m.id}"] = o
         return o
     }
@@ -1779,7 +1934,7 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
             try {
                 for (m in todo) {
                     val sender = m.senderId ?: continue
-                    opened["g:${m.id}"] = runCatching { e2ee.open(m.envelope, sender) }.getOrDefault(Opened.Failed)
+                    opened["g:${m.id}"] = openIn(m.envelope, sender, recipientId = null, groupId = m.groupId)
                 }
             } finally {
                 todo.forEach { opening.remove("g:${it.id}") }
@@ -1790,8 +1945,22 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
     suspend fun openNow(m: GroupMessage): Opened {
         opened["g:${m.id}"]?.let { return it }
         val sender = m.senderId ?: return Opened.Failed
-        val o = runCatching { e2ee.open(m.envelope, sender) }.getOrDefault(Opened.Failed)
+        val o = openIn(m.envelope, sender, recipientId = null, groupId = m.groupId)
         opened["g:${m.id}"] = o
+        return o
+    }
+
+    /**
+     * Opens one envelope filed under a one-to-one chat with [recipientId] or under group [groupId]. Never throws.
+     * Night 2, SECURITY-AUDIT.md N2-M3: a message whose sealed "to" / "g" names a different conversation than the one the
+     * server filed it under does not open (it was moved by the server); one with neither (an older app) opens as before.
+     */
+    private suspend fun openIn(env: Envelope?, senderId: String, recipientId: String?, groupId: String?): Opened {
+        val o = runCatching { e2ee.open(env, senderId) }.getOrDefault(Opened.Failed)
+        if (o is Opened.Ok && !SealedContext.matches(o.plain.to, o.plain.g, recipientId, groupId)) {
+            android.util.Log.w("HeyE2ee", "A message was filed under a conversation it was not written for; it was not opened.")
+            return Opened.Failed
+        }
         return o
     }
 
@@ -1940,7 +2109,7 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
      * A scanned code on the line page. The key in their verify QR must be the key this phone holds for them: then the line
      * is sealed on this phone. Anything else is said plainly and nothing changes.
      */
-    fun verifyScanned(userId: String, text: String) = launchSafe {
+    fun verifyScanned(userId: String, text: String, scannedInPerson: Boolean = false) = launchSafe {
         val name = contact(userId)?.first ?: "them"
         val url = HeyCrypto.parseHeyUrl(text)
         val pk = url?.pk
@@ -1952,7 +2121,9 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
         when {
             held == null -> showToast("$name hasn't opened the new Hey yet. Try again later.")
             held != HeyCrypto.b64(pk) -> showToast("The code doesn't match the key this phone holds for $name. Don't trust this line until it does.")
-            keyStore.markVerified(userId, held) -> { refreshLine(userId); showToast("Line sealed. You and $name compared codes.") }
+            // Night 2, N2-H3: a code that did not come through this phone's camera never seals (SealProof).
+            !scannedInPerson -> showToast("Scan $name's code with the camera to seal the line.")
+            keyStore.markVerified(userId, held, SealProof.SCANNED_IN_PERSON) -> { refreshLine(userId); showToast("Line sealed. You and $name compared codes.") }
         }
     }
 
@@ -2073,7 +2244,23 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
         val c = activeCall ?: return@launchSafe
         answeringId = c.id
         iceServers = runCatching { api.iceServers() }.getOrDefault(iceServers)
-        activeCall = api.answerCall(c.id).copy(person = c.person)
+        val answered = api.answerCall(c.id).copy(person = c.person)
+        activeCall = answered
+        // Night 2: the ringing notification (ongoing, with Answer / Decline) used to stay up for the whole call —
+        // and its Decline then ended a call already in progress.
+        HeyNotifications.cancelCallNotification(getApplication())
+        // Night 2: answered from the NOTIFICATION, the call screen never saw its own Accept button, so it never
+        // started this phone's media (CallScreen starts it on Accept) — a "connected" call with no sound. With the
+        // permissions already granted, start it here; callMediaReady() runs once per call, so the in-app Accept
+        // path, which also calls it, is unaffected.
+        if (activeCall?.id == answered.id && hasCallPermissions(answered.isVideo)) callMediaReady()
+    }
+
+    private fun hasCallPermissions(video: Boolean): Boolean {
+        val app = getApplication<Application>()
+        fun granted(p: String) = androidx.core.content.ContextCompat.checkSelfPermission(app, p) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        return granted(android.Manifest.permission.RECORD_AUDIO) && (!video || granted(android.Manifest.permission.CAMERA))
     }
 
     fun declineCall() = launchSafe {
@@ -2092,10 +2279,14 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun endCallLocally() {
         if (activeCall == null && !mediaReady) return
+        activeCall?.id?.let { callTaps.onCallGone(it) }
         activeCall = null
         mediaReady = false
         runCatching { calls.end() }
         HeyNotifications.cancelCallNotification(getApplication())
+        // Night 2: the socket was kept open in the background only for this call (onBackground). Left open, the server
+        // keeps treating this phone as online and sends it no pushes (net/Live.kt).
+        if (!Live.wanted(isInForeground, inCall = false)) stopLive()
     }
 
     private fun onCallEvent(event: String, call: Call) {
@@ -2109,6 +2300,14 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
                     val person = call.person ?: personFor(if (call.incoming) call.callerId else call.calleeId)
                     activeCall = call.copy(person = person)
                     launchSafe { iceServers = api.iceServers() }
+                    // Night 2: Answer / Decline may already have been pressed on the push's notification (CallTaps).
+                    if (call.incoming && call.status == "ringing") {
+                        when (callTaps.onRinging(call.id, appOpen, System.currentTimeMillis())) {
+                            is CallTapAct.Answer -> { answerCall(); return }
+                            is CallTapAct.Decline -> { declineCall(); return }
+                            else -> Unit
+                        }
+                    }
                     // Show system notification for incoming calls (especially in background)
                     if (call.incoming) {
                         HeyNotifications.showCallNotification(
@@ -2318,6 +2517,7 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun markGroupRead(groupId: String) {
+        if (!lookingAtGroup(groupId)) return // Night 2: as markRead
         val newest = groupThreads[groupId].orEmpty().filter { !it.scheduled }.maxOfOrNull { it.id } ?: return
         val g = group(groupId)
         if (g != null && g.unread > 0) {
@@ -2333,13 +2533,13 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
         }
         if (m.scheduled) return // only my devices see it until it's delivered
         val mine = m.senderId == me?.id
-        val bump = if (!mine && openGroupId != m.groupId && m.kind != "system") 1 else 0
+        val bump = if (!mine && !lookingAtGroup(m.groupId) && m.kind != "system") 1 else 0
         groups = groups.map { c ->
             if (c.id == m.groupId) c.copy(lastMessage = m, unread = c.unread + bump)
             else c.copy(groups = c.groups.map { if (it.id == m.groupId) it.copy(lastMessage = m, unread = it.unread + bump) else it })
         }
-        if (openGroupId == m.groupId && !mine) markGroupRead(m.groupId)
-        if (!mine && openGroupId != m.groupId && m.kind != "system" && m.groupId !in muted && !lockedOut("g:${m.groupId}")) {
+        if (lookingAtGroup(m.groupId) && !mine) markGroupRead(m.groupId)
+        if (!mine && !lookingAtGroup(m.groupId) && m.kind != "system" && m.groupId !in muted && !lockedOut("g:${m.groupId}")) {
             viewModelScope.launch {
                 // Never the text (5.1 §3); nothing at all for /silent.
                 val silent = ((openNow(m) as? Opened.Ok)?.plain?.silent) == true
@@ -2357,11 +2557,14 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
 
     /** §3: one envelope per certified device of every current member (mine included), fetched fresh for each send. */
     private suspend fun sendGroupSealed(groupId: String, kind: String, attachmentId: String?, unsealed: Plain, deliverAt: String? = null): GroupMessage {
-        val plain = withDeliverAt(unsealed, deliverAt)
+        val plain = withDeliverAt(unsealed, deliverAt).copy(g = groupId, to = null) // Night 2, N2-M3: as sendSealed
         ensureDevice()
         var retry = false
         while (true) {
-            val targets: List<VerifiedBundle> = e2ee.groupBundles(groupId)
+            // Night 2, N2-M5: sealed only for the members this phone shows — the list is fetched fresh, kept for the
+            // group info screen, and any key the server lists for someone else gets no copy.
+            val members = api.groupMembers(groupId).also { groupMembers[groupId] = it }.map { it.id }.toSet()
+            val targets: List<VerifiedBundle> = e2ee.groupBundles(groupId, members)
             val envelopes = withContext(Dispatchers.Default) { e2ee.sealAll(plain, targets) }
             try {
                 val m = api.sendGroupMessage(groupId, GroupMessageIn(kind, attachmentId, envelopes, deliverAt))
@@ -2380,7 +2583,7 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
         if (bytes.size > HeyCrypto.MAX_FILE_BYTES) throw ApiError("Files can be up to 60 MB.")
         val enc = withContext(Dispatchers.Default) { crypto.encryptFile(bytes) }
         val att = api.uploadGroupFile(groupId, enc.blob, "application/octet-stream", kind, "blob")
-        rememberSent(att.id, kind, bytes, name)
+        rememberSent(MediaKey.of(HeyCrypto.b64(enc.hash), HeyCrypto.b64(enc.key)), kind, bytes, name)
         sendGroupSealed(groupId, kind, att.id, filePlain(kind, enc, name, mime, bytes.size.toLong(), durationMs, voice))
     }
 
@@ -2394,8 +2597,10 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
                     else {
                         val type = resolver.getType(uri) ?: if (kind == "video") "video/mp4" else "application/octet-stream"
                         val fname = fileName(uri) ?: if (kind == "video") "video.mp4" else "file"
-                        val data = resolver.openInputStream(uri)?.use { it.readBytes() } ?: throw ApiError("Couldn't read that file.")
-                        if (data.size > 60 * 1024 * 1024) throw ApiError("Files can be up to 60 MB.")
+                        // Night 2: never more than the limit in memory (media/Capped.kt) — readBytes() then a size check
+                        // read a 2 GB video whole and crashed with OutOfMemoryError, which launchSafe does not catch.
+                        val data = resolver.openInputStream(uri)?.use { Capped.read(it, HeyCrypto.MAX_FILE_BYTES) ?: throw ApiError("Files can be up to 60 MB.") }
+                            ?: throw ApiError("Couldn't read that file.")
                         Triple(data, type, fname)
                     }
                 }
@@ -2430,27 +2635,29 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
 
     suspend fun groupAvatar(groupId: String): ImageBitmap? {
         if (groupAvatars.containsKey(groupId)) return groupAvatars[groupId]
-        val bmp = runCatching { decode(api.groupAvatar(groupId), 400) }.getOrNull()
+        val bytes = photoBytes { api.groupAvatar(groupId) } ?: return null // Night 2: as avatar()
+        val bmp = if (bytes.isEmpty()) null else runCatching { decode(bytes, 400) }.getOrNull()
         groupAvatars[groupId] = bmp
         return bmp
     }
 
     suspend fun groupImage(groupId: String, m: GroupMessage): ImageBitmap? {
         val id = m.attachmentId ?: return null
-        images.get(id)?.let { return it }
         val plain = (openNow(m) as? Opened.Ok)?.plain ?: return null
         // As in image(m): a relabelled view-once photo must never be fetched with persist = true. Ordinary photos only.
         if (m.kind != "image") return null
-        val bytes = runCatching { attachmentBytes(id, plain, persist = true) { api.groupAttachment(groupId, id) } }.getOrNull() ?: return null
+        val key = MediaKey.of(plain.hash, plain.key) ?: return null // Night 2, N2-M2: as image(m)
+        images.get(key)?.let { return it }
+        val bytes = runCatching { attachmentBytes(plain, persist = true) { api.groupAttachment(groupId, id) } }.getOrNull() ?: return null
         val bmp = decode(bytes, 1400) ?: return null
-        images.put(id, bmp)
+        images.put(key, bmp)
         return bmp
     }
 
     suspend fun downloadGroupFile(groupId: String, m: GroupMessage): File {
         val id = m.attachmentId ?: throw ApiError("This file is no longer available.")
         val plain = (openNow(m) as? Opened.Ok)?.plain ?: throw ApiError("Couldn't open this file.")
-        return decryptedFile(id, plain) { api.groupAttachment(groupId, id) }
+        return decryptedFile(plain) { api.groupAttachment(groupId, id) }
     }
 
     // ---- live events (WebSocket) --------------------------------------------------------------
@@ -2476,7 +2683,7 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
     fun onBackground() {
         isInForeground = false
         backgroundedAt = System.currentTimeMillis()
-        if (activeCall == null) stopLive()
+        if (!Live.wanted(inForeground = false, inCall = activeCall != null)) stopLive()
         stopTicker()
     }
 
@@ -2523,18 +2730,30 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
             webSocket.close(1000, null)
         }
 
-        override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = dropped(webSocket, code == 4401)
+        // Night 2 (lead's request 2): every form of "token refused" in both callbacks (net/Live.kt) — each used to check
+        // only one (4401 here, 403 there), so a 401 on the upgrade or a 4403 after it just retried forever.
+        override fun onClosed(webSocket: WebSocket, code: Int, reason: String) =
+            dropped(webSocket, Live.refused(httpCode = null, closeCode = code))
 
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) =
-            dropped(webSocket, response?.code == 403)
+            dropped(webSocket, Live.refused(httpCode = response?.code, closeCode = null))
 
         private fun dropped(webSocket: WebSocket, rejected: Boolean) {
             viewModelScope.launch {
                 if (webSocket !== socket) return@launch
                 socket = null
                 live = false
-                if (rejected) launchSafe { api.me() } // a 401 here signs out
-                retryLater()
+                if (!rejected) { retryLater(); return@launch }
+                // Ask the API whether the token is really gone: a 401 signs out (launchSafe). A 403 (a suspended
+                // account) is said once, with no reconnect loop putting the same toast up every few seconds.
+                launchSafe {
+                    try {
+                        api.me()
+                    } catch (e: ApiError) {
+                        if (e.code == 401 || e.code == 403) throw e
+                    }
+                    retryLater() // offline, or the refusal has passed: keep trying as for any drop
+                }
             }
         }
     }
@@ -2547,7 +2766,7 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
             "message" -> e["message"]?.let { runCatching { json.decodeFromJsonElement(Message.serializer(), it) }.getOrNull() }?.let { m ->
                 addMessage(m)
                 val my = me?.id
-                if (!m.scheduled && m.senderId != my && openChatId != m.senderId && m.senderId !in muted && !lockedOut("u:${m.senderId}")) {
+                if (!m.scheduled && m.senderId != my && !lookingAtChat(m.senderId) && m.senderId !in muted && !lockedOut("u:${m.senderId}")) {
                     val who = contact(m.senderId)?.name ?: "Someone"
                     viewModelScope.launch {
                         // Never the text (5.1 §3); nothing at all for /silent.
@@ -2776,12 +2995,14 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun purgeLocal(key: String, attachmentId: String?) {
+        // Night 2, N2-M2: the decrypted copies are filed under the sealed hash, which only the opened message knows.
+        val media = (opened[key] as? Opened.Ok)?.plain?.let { MediaKey.of(it.hash, it.key) }
         opened.remove(key)
-        if (attachmentId == null) return
-        images.remove(attachmentId)
+        if (attachmentId == null || media == null) return
+        images.remove(media)
         val dir = File(getApplication<Application>().cacheDir, "files")
         viewModelScope.launch(Dispatchers.IO) {
-            runCatching { dir.listFiles()?.filter { it.name.startsWith("$attachmentId-") }?.forEach { it.delete() } }
+            runCatching { dir.listFiles()?.filter { it.name.startsWith("$media-") }?.forEach { it.delete() } }
         }
     }
 
@@ -3134,7 +3355,7 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
         for (o in api.scheduled()) {
             // sealed by me: the copy for this phone opens with my own keys
             val key = (if (o.groupId != null) "g:" else "m:") + o.id
-            val plain = opened[key] ?: runCatching { e2ee.open(o.envelope, my) }.getOrDefault(Opened.Failed).also { opened[key] = it }
+            val plain = opened[key] ?: openIn(o.envelope, my, recipientId = o.to, groupId = o.groupId).also { opened[key] = it }
             val preview = previewText(plain, o.kind)
             val gid = o.groupId
             val to = o.to
@@ -3330,6 +3551,17 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
             delay(2800)
             toast = null
         }
+    }
+
+    init {
+        // Night 2: this used to run from the FIRST init block, at the top of the class. It launches on
+        // Dispatchers.Default — another thread, at once — and its first line reads `crypto`, a `by lazy` property
+        // whose delegate field is assigned ~1500 lines further down, while this constructor is still busy with the
+        // properties in between (the PIN store, the cached profile's JSON). The other thread then read a null delegate:
+        // NullPointerException, caught by runCatching, logged as "STARTUP CRYPTO CHECK FAILED" with a toast — a
+        // false alarm on a debug build whose libsodium was fine, which is exactly the signal this check exists to give.
+        // Init blocks run in source order, so from here every property it touches already exists.
+        if (BuildConfig.DEBUG) checkCryptoOnce()
     }
 
     override fun onCleared() {

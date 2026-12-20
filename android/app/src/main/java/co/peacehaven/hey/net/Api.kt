@@ -38,6 +38,18 @@ val json = Json {
  */
 class Api(var base: String, var token: String?) {
 
+    /** Night 2: replies to requests made before [endSession] are dropped as cancellations (net/SessionGate.kt). */
+    private val gate = SessionGate()
+
+    /**
+     * Sign-out: forgets the token and turns every reply still on its way into a cancellation, so nothing of the old
+     * session lands in the next one. A request already built (the logout call) has its Authorization header already.
+     */
+    fun endSession() {
+        gate.end()
+        token = null
+    }
+
     private val client = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
@@ -62,7 +74,19 @@ class Api(var base: String, var token: String?) {
         return b
     }
 
-    private suspend fun call(req: Request, http: OkHttpClient = client): String = withContext(Dispatchers.IO) {
+    private suspend fun call(req: Request, http: OkHttpClient = client): String = fromThisSession {
+        withContext(Dispatchers.IO) { callNow(req, http) }
+    }
+
+    /** Runs one request; its answer — a reply OR an error, a late 401 included — is dropped if [endSession] ran meanwhile. */
+    private suspend fun <T> fromThisSession(block: suspend () -> T): T {
+        val ticket = gate.current
+        val result = runCatching { block() }
+        gate.check(ticket)
+        return result.getOrThrow()
+    }
+
+    private fun callNow(req: Request, http: OkHttpClient): String {
         val response: Response = try {
             http.newCall(req).execute()
         } catch (e: IOException) {
@@ -71,9 +95,16 @@ class Api(var base: String, var token: String?) {
             throw ApiError("The server address doesn't look right.")
         }
         response.use { r ->
-            val body = r.body?.string().orEmpty()
+            // Night 2: the body is read from the network too. A connection that drops or times out after the headers
+            // threw a bare IOException from here, past every `catch (e: ApiError)` — and through vm.checkUsername,
+            // which catches only ApiError, into a LaunchedEffect: a crash while typing a username on a bad network.
+            val body = try {
+                r.body?.string().orEmpty()
+            } catch (e: IOException) {
+                throw ApiError("Can't reach the server. Check the server address and that the laptop is running.")
+            }
             if (!r.isSuccessful) throw ApiError(errorText(r.code, body), r.code, retryAfter(r), nextStep(r.code, body))
-            body
+            return body
         }
     }
 
@@ -89,17 +120,21 @@ class Api(var base: String, var token: String?) {
     /** Retry-After in seconds (the header can also be an HTTP date; then it's ignored). */
     private fun retryAfter(r: Response): Long? = if (r.code == 429) r.header("Retry-After")?.trim()?.toLongOrNull() else null
 
-    private suspend fun callBytes(req: Request): ByteArray = withContext(Dispatchers.IO) {
+    private suspend fun callBytes(req: Request): ByteArray = fromThisSession { withContext(Dispatchers.IO) {
         val response = try {
             client.newCall(req).execute()
         } catch (e: IOException) {
             throw ApiError("Can't reach the server.")
         }
         response.use { r ->
-            if (!r.isSuccessful) throw ApiError(errorText(r.code, r.body?.string().orEmpty()), r.code)
-            r.body?.bytes() ?: ByteArray(0)
+            try {
+                if (!r.isSuccessful) throw ApiError(errorText(r.code, r.body?.string().orEmpty()), r.code)
+                r.body?.bytes() ?: ByteArray(0)
+            } catch (e: IOException) {
+                throw ApiError("Can't reach the server.") // Night 2: as in call() — a download cut off half-way
+            }
         }
-    }
+    } }
 
     private fun errorText(code: Int, body: String): String {
         val detail = runCatching { json.parseToJsonElement(body).jsonObject["detail"] }.getOrNull()
@@ -325,6 +360,15 @@ class Api(var base: String, var token: String?) {
         json.decodeFromString(call(request("/api/me/sos").put(json.encodeToString(SosIn(afterSeconds)).toRequestBody(jsonType)).build()))
     suspend fun sosCheckin() = postIgnore("/api/me/sos/checkin")
     suspend fun sosWipeNow() = postIgnoreBody("/api/me/sos/wipe-now", WipeNowIn())
+
+    /**
+     * Report a person (POST /api/reports → 201, server/app/routers/reports.py). [bodyJson] is the encoded
+     * `ui/ReportActions.kt` ReportIn: taken as JSON text so this file does not depend on the ui package (the kc
+     * harnesses type-check Api.kt without it).
+     */
+    suspend fun report(bodyJson: String) {
+        call(request("/api/reports").post(bodyJson.toRequestBody(jsonType)).build())
+    }
 
     // §9 link check: the user's own server follows the redirects
     suspend fun resolveLink(url: String): LinkResolveOut = post("/api/links/resolve", LinkResolveIn(url))

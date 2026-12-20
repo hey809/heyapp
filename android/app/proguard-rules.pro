@@ -39,6 +39,13 @@
 # ---- ZXing (QR codes) -------------------------------------------------------------------------------------------
 -dontwarn com.google.zxing.**
 
+# ---- androidx.security.crypto → Tink (crypto/KeyStore.kt, security/LocationLock.kt) ----------------------------
+# Tink references compile-time-only annotation classes that are not on the runtime classpath. AGP 8's R8 treats a
+# missing class as a BUILD error ("Missing classes detected while running R8"), so without these the first
+# `bundleRelease` with minify on stops there. Annotations only: nothing at run time reads them.
+-dontwarn com.google.errorprone.annotations.**
+-dontwarn javax.annotation.**
+
 # ---- Kotlin / coroutines ----------------------------------------------------------------------------------------
 -dontwarn kotlinx.coroutines.**
 -keepclassmembers class kotlinx.coroutines.** { volatile <fields>; }

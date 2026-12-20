@@ -48,6 +48,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -166,8 +167,11 @@ private class NavDirection(var depth: Int) {
 @Composable
 fun HeyApp(vm: HeyViewModel) {
     // Screenshots are blocked on the view-once viewer, while locked, and in chats when the setting is on.
+    // Night 2: "in chats" includes group chats. Only Screen.Chat was listed, so with "Block screenshots" on (the
+    // default, and the switch promises "Chats come out blank in screenshots and recordings") a group conversation
+    // could still be screenshotted or screen-recorded in full.
     val top = vm.top
-    SecureWindow(vm.locked || top is Screen.ViewOnce || (top is Screen.Chat && vm.blockScreenshots))
+    SecureWindow(vm.locked || top is Screen.ViewOnce || ((top is Screen.Chat || top is Screen.GroupChat) && vm.blockScreenshots))
 
     Box(Modifier.fillMaxSize().background(HeyColors.Surface)) {
         when {
@@ -265,6 +269,11 @@ private fun AppContent(vm: HeyViewModel) {
     BackHandler(enabled = vm.stack.isNotEmpty() || vm.tab != Tab.CHATS) {
         if (!vm.back()) vm.tab = Tab.CHATS
     }
+    // Night 2: the tabs leave composition whenever a screen is pushed over them, and everything they remembered went
+    // with them — so coming back from a chat always put the chat list back at the top, however far down it had been
+    // scrolled (likewise Groups, People and Calls). The lists' scroll states are saveable; this holder keeps them
+    // while the tabs are off screen. Only the tabs: pushed screens start fresh each time, as they did.
+    val saved = rememberSaveableStateHolder()
     AnimatedContent(
         targetState = top,
         modifier = Modifier.fillMaxSize(),
@@ -324,7 +333,7 @@ private fun AppContent(vm: HeyViewModel) {
                 doneLabel = "Done",
                 laterLabel = "Not now",
             )
-            null -> Tabs(vm)
+            null -> saved.SaveableStateProvider("tabs") { Tabs(vm) }
         }
     }
 }
@@ -335,6 +344,8 @@ private fun AppContent(vm: HeyViewModel) {
 private fun Tabs(vm: HeyViewModel) {
     StatusBarIcons(darkIcons = false) // Ink top bar and Ink navigation bar: light icons at both ends
     val slidePx = with(LocalDensity.current) { 40.dp.roundToPx() }
+    // Saved inside AppContent's "tabs" entry, so it outlives a pushed screen too.
+    val saved = rememberSaveableStateHolder()
     Column(Modifier.fillMaxSize().background(HeyColors.Surface)) {
         // The navigation bar below already sits above the system bar, so the tab content (FAB included)
         // must not add the system navigation inset a second time.
@@ -350,11 +361,14 @@ private fun Tabs(vm: HeyViewModel) {
                 transitionSpec = { tabTransform(forward = navIndex(targetState) > navIndex(initialState), offsetPx = slidePx) },
                 label = "tab",
             ) { tab ->
-                when (tab) {
-                    Tab.CHATS -> ChatsScreen(vm)
-                    Tab.GROUPS -> GroupsScreen(vm)
-                    Tab.PEOPLE -> PeopleScreen(vm)
-                    Tab.CALLS -> CallsScreen(vm)
+                // Each tab keeps its own scroll position when you switch away and back (see AppContent).
+                saved.SaveableStateProvider("tab:${tab.name}") {
+                    when (tab) {
+                        Tab.CHATS -> ChatsScreen(vm)
+                        Tab.GROUPS -> GroupsScreen(vm)
+                        Tab.PEOPLE -> PeopleScreen(vm)
+                        Tab.CALLS -> CallsScreen(vm)
+                    }
                 }
             }
             // Above the nav bar and clear of the FAB.

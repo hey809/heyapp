@@ -75,7 +75,8 @@ fun PeopleScreen(vm: HeyViewModel) {
             value = query,
             onChange = { v -> vm.searchPeople(v.take(60), debounce = v.isNotEmpty()) },
             placeholder = "Search name, @username, company",
-            modifier = Modifier.padding(start = HeySpace.Gutter, end = HeySpace.Gutter, bottom = 8.dp),
+            // top: 8 dp clear of the Ink bar — the field sat flush against it (emulator 21-find-people.png)
+            modifier = Modifier.padding(start = HeySpace.Gutter, end = HeySpace.Gutter, top = 8.dp, bottom = 8.dp),
         )
 
         LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = ListBottomPadding) {
@@ -170,11 +171,12 @@ private fun IncomingRow(vm: HeyViewModel, r: ConnRequest) {
         title = { RowTitle(p.name, p.verified) },
         onClick = { vm.open(Screen.Profile(p.id)) },
         leading = { AvatarImage(p.id, p.name, p.hasAvatar, { vm.avatar(it) }, HeySpace.ListAvatar) },
+        // Night 2: Decline and Accept go under the name, as on iPhone (PeopleTab.swift incomingRow). Side by side at
+        // the end of the row they took ~164 dp, which on a 320 dp phone left the name ~46 dp — "As…" — so you could
+        // not see whom you were accepting.
         subtitle = {
             RowSubtitle(p.roleLine.ifBlank { if (r.via == "alias") "Used your invite code" else "Wants to connect" })
-        },
-        trailing = {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 HeyButton("Decline", onClick = { vm.decline(r.id) }, variant = Variant.OUTLINE, small = true)
                 HeyButton("Accept", onClick = { vm.accept(r.id, p.name) }, small = true)
             }

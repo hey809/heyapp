@@ -44,6 +44,7 @@ import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.Timer
 import androidx.compose.material.icons.outlined.Warning
 import androidx.compose.material3.Icon
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.runtime.Composable
@@ -608,14 +609,17 @@ fun ScheduleSheet(initialText: String, initialTime: LocalTime?, onSchedule: (Str
                 )
             }
             Row(
-                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = HeySpace.Gutter, vertical = 12.dp),
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = HeySpace.Gutter, vertical = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 for (d in 0..7) {
                     val label = when (d) { 0 -> "Today"; 1 -> "Tomorrow"; else -> today.plusDays(d.toLong()).format(DayFmt) }
                     val on = d == dayOffset
                     Box(
-                        Modifier.height(36.dp).clip(CircleShape).background(if (on) HeyColors.Ink else HeyColors.Ground)
+                        // Night 2: a 48 dp touch area round a pill that grows with the text (it was exactly 36 dp:
+                        // under the touch minimum, and "Tomorrow" was cut at large text). Row padding 12 → 6 dp keeps
+                        // the sheet the same height.
+                        Modifier.minimumInteractiveComponentSize().heightIn(min = 36.dp).clip(CircleShape).background(if (on) HeyColors.Ink else HeyColors.Ground)
                             .selectable(selected = on, role = Role.Tab) { dayOffset = d }.padding(horizontal = 14.dp),
                         contentAlignment = Alignment.Center,
                     ) { T(label, size = HeyType.Secondary, weight = FontWeight.Medium, color = if (on) Color.White else HeyColors.Ink, maxLines = 1) }

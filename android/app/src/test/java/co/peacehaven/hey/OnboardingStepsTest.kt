@@ -19,20 +19,20 @@ class OnboardingStepsTest {
     // ---- creating an account: every step numbered, in order --------------------------------------
 
     @Test
-    fun `signup numbers all five steps in flow order`() {
+    fun `signup numbers the required steps, then the optional ones, in flow order`() {
         val signup = AuthIntent.SIGNUP
-        assertEquals("Step 1 of 5", Onboarding.stepLabel(Stage.PHONE, signup))
-        assertEquals("Step 2 of 5", Onboarding.stepLabel(Stage.VERIFY, signup))
-        assertEquals("Step 3 of 5", Onboarding.stepLabel(Stage.USERNAME, signup))
-        assertEquals("Step 4 of 5", Onboarding.stepLabel(Stage.FACE, signup))
-        assertEquals("Step 5 of 5", Onboarding.stepLabel(Stage.ID, signup))
+        assertEquals("Step 1 of 3", Onboarding.stepLabel(Stage.PHONE, signup))
+        assertEquals("Step 2 of 3", Onboarding.stepLabel(Stage.VERIFY, signup))
+        assertEquals("Step 3 of 3", Onboarding.stepLabel(Stage.USERNAME, signup))
+        assertEquals("Step 1 of 2 · Optional", Onboarding.stepLabel(Stage.FACE, signup))
+        assertEquals("Step 2 of 2 · Optional", Onboarding.stepLabel(Stage.ID, signup))
     }
 
     @Test
     fun `the total in the label is the real number of steps`() {
         assertEquals(5, Onboarding.SIGNUP_STEPS.size)
         // Guards the off-by-one: the last stage must be numbered the same as the total, not one past it.
-        assertEquals("Step ${Onboarding.SIGNUP_STEPS.size} of ${Onboarding.SIGNUP_STEPS.size}", Onboarding.stepLabel(Stage.ID, AuthIntent.SIGNUP))
+        assertEquals("Step 2 of 2 · Optional", Onboarding.stepLabel(Stage.ID, AuthIntent.SIGNUP)) // night 2: face + ID are counted as their own optional run
     }
 
     @Test

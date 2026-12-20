@@ -279,7 +279,9 @@ fun ScanScreen(vm: HeyViewModel, mode: String = "alias", target: String? = null)
         when {
             linking -> vm.approveLink(code)
             verifying && target != null -> vm.verifyScanned(target, code)
-            else -> vm.joinWithAlias(code) { }
+            // Read by the camera, so the two phones were face to face: the line is sealed, as on iPhone.
+            // A typed or pasted code (above) stays unsealed.
+            else -> vm.joinWithAlias(code, scannedInPerson = true) { }
         }
         vm.back()
     }
