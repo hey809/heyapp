@@ -287,11 +287,18 @@ final class SignUpWalkTests: XCTestCase {
         var field = app.textFields.matching(NSPredicate(format: "placeholderValue == %@", "Search name, @username, company")).firstMatch
         if !field.waitForExistence(timeout: 4) { field = app.textFields.firstMatch }
         guard field.waitForExistence(timeout: 2) else { soft("people-search-field"); return false }
+        // a4d28fb: deleting value.count characters after a tap left "peer_as" behind ("peer_aspeer_accepts" found no
+        // one): the tap puts the cursor where it lands, not at the end. The field's own ✕ ("Clear search") empties it.
+        let clear = app.buttons["Clear search"].firstMatch
+        if clear.exists && clear.isHittable { clear.tap(); usleep(500_000) }
         field.tap()
         if let current = field.value as? String, !current.isEmpty, current != "Search name, @username, company" {
-            field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: current.count))
+            // Still text (no ✕): put the cursor at the end, then delete everything before it.
+            field.coordinate(withNormalizedOffset: CGVector(dx: 0.98, dy: 0.5)).tap()
+            field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: current.count + 4))
         }
         field.typeText(text)
+        if let now = field.value as? String, now != text { print("WALK NOTE: search field reads '\(now)', expected '\(text)'") }
         sleep(3)
         hideKeyboard()
         return true

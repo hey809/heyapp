@@ -31,6 +31,11 @@ on:
       - '.github/workflows/server.yml'
   workflow_dispatch:
 
+# Least privilege (SECURITY-AUDIT N2-L7): the workflow's GITHUB_TOKEN can read the repository and nothing else. No job
+# here creates releases, comments, tags or pushes; artifact uploads and caches use their own runtime token, not this.
+permissions:
+  contents: read
+
 concurrency:
   group: server-${{ github.ref }}
   cancel-in-progress: true

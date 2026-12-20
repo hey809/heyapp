@@ -31,6 +31,72 @@ adb shell settings put global window_animation_scale 0 >/dev/null 2>&1
 adb shell settings put global transition_animation_scale 0 >/dev/null 2>&1
 adb shell settings put global animator_duration_scale 0 >/dev/null 2>&1
 
+# One parser for every uiautomator dump. uiautomator writes an attribute in DOUBLE quotes, but in SINGLE quotes when
+# the value itself contains a double quote (a4d28fb: text='Quote check: she said "hi" and &apos;bye&apos;'), and
+# escapes &quot; &apos; &amp; &lt; &gt; &#…; inside. The first version read only text="…", so such a node looked absent.
+UIPY="$OUT/.ui.py"
+cat > "$UIPY" <<'PY'
+import html, re, sys
+
+ATTR = re.compile(r'([\w:-]+)\s*=\s*(?:"([^"]*)"|\'([^\']*)\')')
+NODE = re.compile(r"<node\b[^>]*>")
+
+
+def nodes(xml):
+    for m in NODE.finditer(xml):
+        a = {}
+        for k, dq, sq in ATTR.findall(m.group(0)):
+            a[k] = html.unescape(dq if dq or not sq else sq)
+        yield a
+
+
+def bounds(a):
+    b = re.match(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", a.get("bounds", ""))
+    return tuple(map(int, b.groups())) if b else None
+
+
+def main():
+    mode = sys.argv[1]
+    xml = open(sys.argv[2], encoding="utf-8", errors="replace").read() if mode == "summary" else sys.stdin.read()
+    if mode == "summary":           # every non-empty text / content-desc, once, in screen order
+        seen = []
+        for a in nodes(xml):
+            for k in ("text", "content-desc"):
+                t = a.get(k, "").strip()
+                if t and t not in seen:
+                    seen.append(t)
+        print(" | ".join(seen)[:900])
+    elif mode in ("first", "last"):  # centre of the first / last node whose text or content-desc matches
+        pat, hit = re.compile(sys.argv[2], re.I), None
+        for a in nodes(xml):
+            b = bounds(a)
+            if b and (pat.search(a.get("text", "")) or pat.search(a.get("content-desc", ""))):
+                hit = ((b[0] + b[2]) // 2, (b[1] + b[3]) // 2)
+                if mode == "first":
+                    break
+        if hit:
+            print(*hit)
+    elif mode == "has":             # exit 0 if some node's text or content-desc matches
+        pat = re.compile(sys.argv[2], re.I)
+        sys.exit(0 if any(pat.search(a.get("text", "")) or pat.search(a.get("content-desc", "")) for a in nodes(xml)) else 1)
+    elif mode == "code":            # a six-digit code in some text (entities are decoded first, so a flag is no code)
+        for a in nodes(xml):
+            m = re.search(r"(?<!\d)(\d{6})(?!\d)", a.get("text", ""))
+            if m:
+                print(m.group(1))
+                break
+    elif mode == "checkable":       # left edge of the first checkable control, where its box is drawn
+        for a in nodes(xml):
+            b = bounds(a)
+            if a.get("checkable") == "true" and b:
+                print(b[0] + min(30, (b[2] - b[0]) // 2), (b[1] + b[3]) // 2)
+                break
+
+
+main()
+PY
+ui() { python3 "$UIPY" "$@"; }
+
 n=0
 shot() {
   n=$((n + 1))
@@ -39,15 +105,7 @@ shot() {
   adb exec-out screencap -p > "$OUT/$name.png" 2>/dev/null && log "captured $name"
   adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1 && adb pull /sdcard/ui.xml "$OUT/$name.xml" >/dev/null 2>&1
   # What is on this screen, in one line: every non-empty text / content-desc, so later steps can target exactly.
-  [ -f "$OUT/$name.xml" ] && python3 - "$OUT/$name.xml" <<'PY' | sed "s/^/[screens]   $name: /"
-import re, sys
-xml = open(sys.argv[1], encoding="utf-8", errors="replace").read()
-seen = []
-for m in re.finditer(r'(?:text|content-desc)="([^"]+)"', xml):
-    t = m.group(1).strip()
-    if t and t not in seen: seen.append(t)
-print(" | ".join(seen)[:900])
-PY
+  [ -f "$OUT/$name.xml" ] && ui summary "$OUT/$name.xml" | sed "s/^/[screens]   $name: /"
 }
 
 # Tap the first node whose text or content-desc matches the regex (case-insensitive). Returns 1 if none.
@@ -56,17 +114,7 @@ tap_text() {
   adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1 || return 1
   xml=$(adb exec-out cat /sdcard/ui.xml 2>/dev/null) || return 1
   local coords
-  coords=$(printf '%s' "$xml" | python3 -c '
-import re, sys
-xml = sys.stdin.read(); pat = re.compile(sys.argv[1], re.I)
-for m in re.finditer(r"<node [^>]*>", xml):
-    n = m.group(0)
-    t = (re.search(r"\btext=\"([^\"]*)\"", n) or [None, ""])[1]
-    d = (re.search(r"content-desc=\"([^\"]*)\"", n) or [None, ""])[1]
-    b = re.search(r"bounds=\"\[(\d+),(\d+)\]\[(\d+),(\d+)\]\"", n)
-    if b and (pat.search(t) or pat.search(d)):
-        x1, y1, x2, y2 = map(int, b.groups()); print((x1 + x2) // 2, (y1 + y2) // 2); break
-' "$re")
+  coords=$(printf '%s' "$xml" | ui first "$re")
   [ -n "$coords" ] || { log "no element matching /$re/"; return 1; }
   log "tap /$re/ at $coords"
   adb shell input tap $coords
@@ -83,14 +131,8 @@ type_into() {
 # A six-digit code visible on screen (demo sign-in codes are shown in the app), or empty.
 code_on_screen() {
   adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1
-  # Text values only, and never inside an HTML entity (the India flag is &#127470;&#127475; — "127470" is not a code).
-  adb exec-out cat /sdcard/ui.xml 2>/dev/null | python3 -c '
-import re, sys
-for t in re.findall(r"text=\"([^\"]*)\"", sys.stdin.read()):
-    t = re.sub(r"&#\d+;", " ", t)
-    m = re.search(r"(?<!\d)(\d{6})(?!\d)", t)
-    if m: print(m.group(1)); break
-'
+  # Entities are decoded before looking (the India flag is &#127470;&#127475; — "127470" is not a code).
+  adb exec-out cat /sdcard/ui.xml 2>/dev/null | ui code
 }
 
 # Tap the first checkable control (a checkbox or switch) on screen — at its left edge, where the box is drawn:
@@ -98,14 +140,7 @@ for t in re.findall(r"text=\"([^\"]*)\"", sys.stdin.read()):
 tap_checkable() {
   adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1 || return 1
   local coords
-  coords=$(adb exec-out cat /sdcard/ui.xml 2>/dev/null | python3 -c '
-import re, sys
-for n in re.findall(r"<node [^>]*>", sys.stdin.read()):
-    if "checkable=\"true\"" in n:
-        b = re.search(r"bounds=\"\[(\d+),(\d+)\]\[(\d+),(\d+)\]\"", n)
-        if b:
-            x1, y1, x2, y2 = map(int, b.groups()); print(x1 + min(30, (x2 - x1) // 2), (y1 + y2) // 2); break
-')
+  coords=$(adb exec-out cat /sdcard/ui.xml 2>/dev/null | ui checkable)
   [ -n "$coords" ] || { log "no checkable control"; return 1; }
   log "tap checkable at $coords"
   adb shell input tap $coords
@@ -140,18 +175,7 @@ step_scroll() {
 tap_last() {
   local re="$1" coords
   adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1 || return 1
-  coords=$(adb exec-out cat /sdcard/ui.xml 2>/dev/null | python3 -c '
-import re, sys
-xml = sys.stdin.read(); pat = re.compile(sys.argv[1], re.I); last = None
-for m in re.finditer(r"<node [^>]*>", xml):
-    n = m.group(0)
-    t = (re.search(r"\btext=\"([^\"]*)\"", n) or [None, ""])[1]
-    d = (re.search(r"content-desc=\"([^\"]*)\"", n) or [None, ""])[1]
-    b = re.search(r"bounds=\"\[(\d+),(\d+)\]\[(\d+),(\d+)\]\"", n)
-    if b and (pat.search(t) or pat.search(d)):
-        x1, y1, x2, y2 = map(int, b.groups()); last = ((x1 + x2) // 2, (y1 + y2) // 2)
-if last: print(*last)
-' "$re")
+  coords=$(adb exec-out cat /sdcard/ui.xml 2>/dev/null | ui last "$re")
   [ -n "$coords" ] || { log "no element matching /$re/"; return 1; }
   log "tap (last) /$re/ at $coords"
   adb shell input tap $coords
@@ -160,21 +184,16 @@ if last: print(*last)
 # True if some node's text or content-desc matches the regex.
 on_screen() {
   adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1 || return 1
-  adb exec-out cat /sdcard/ui.xml 2>/dev/null | python3 -c '
-import re, sys
-xml = sys.stdin.read(); pat = re.compile(sys.argv[1], re.I)
-vals = re.findall(r"(?:text|content-desc)=\"([^\"]*)\"", xml)
-sys.exit(0 if any(pat.search(v) for v in vals) else 1)
-' "$1"
+  adb exec-out cat /sdcard/ui.xml 2>/dev/null | ui has "$1"
 }
 
 # Other people: server/tools/e2e_peer.py runs two scripted users on the CI server. @peer_asks has asked this user to
 # connect; @peer_accepts accepts any request and answers every message with a sealed reply.
 PEER_A_NAME='Meera Peer'; PEER_A_USER='peer_accepts'
 
-# 87a0c18: the reply 'Got it: "Hello Meera, …"' was on screen (bubble and chat-list preview) but absent from the
-# uiautomator dump, which reads the same accessibility tree TalkBack does. After its reply Meera sends
-# 'Quote check: she said "hi" and 'bye''. Say whether that text is in the tree, and show the raw XML around it.
+# 87a0c18/a4d28fb: texts containing a double quote seemed absent from the dump. They were not: uiautomator writes such
+# an attribute in single quotes, which the old parser could not read (fixed above, `ui`). Not an app bug. Meera still
+# sends 'Quote check: she said "hi" and 'bye'' after her reply, so the parser keeps being checked against it.
 quote_probe() {
   local i
   for i in 1 2 3 4; do on_screen 'Quote check' && break; sleep 3; done

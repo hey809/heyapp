@@ -108,6 +108,16 @@ def open_envelope(env: dict, me: Keys, sender_idx_pk: bytes) -> bytes:
     return sodium.crypto_aead_xchacha20poly1305_ietf_decrypt(unb64u(env["c"]), ad, unb64u(env["n"]), key)
 
 
+def chat_context_problem(plain: dict, recipient_id: str) -> str | None:
+    """PROTOCOL.md §2.1 "Chat context" for a 1:1 message: a sealed `to` must equal the message's recipient_id, and a
+    1:1 message must not carry `g`. Neither field present = an older client, accepted. None = fine."""
+    if "g" in plain:
+        return f"a 1:1 message carries a group id g={plain['g']!r}"
+    if "to" in plain and plain["to"] != recipient_id:
+        return f"sealed to={plain['to']!r} but the server filed it for {recipient_id!r}"
+    return None
+
+
 def check_vectors(path: Path, quiet: bool = False) -> bool:
     """Seal and open the PROTOCOL-vectors.json message with this file's code: the same bytes as the three apps."""
     v = json.loads(path.read_text())
@@ -286,8 +296,10 @@ class Peer:
                 self.log(f"ignored device {d.get('device_id')}: its cert or prekey signature does not verify ({e})")
         return out
 
-    def send_text(self, to: str, text: str) -> None:
-        plaintext = json.dumps({"v": 1, "t": "text", "text": text, "sent_at": now_ms()}, separators=(",", ":"),
+    def send_text(self, to: str, text: str, sealed_to: str | None = None) -> None:
+        """`sealed_to` overrides the sealed chat context (only --selftest uses it, to play a tampering server)."""
+        # "to": the chat this is for (PROTOCOL.md §2.1 chat context, N2-M3) — the recipient's user id in a 1:1 chat.
+        plaintext = json.dumps({"v": 1, "t": "text", "text": text, "sent_at": now_ms(), "to": sealed_to or to}, separators=(",", ":"),
                                ensure_ascii=False).encode()
         envelopes = []
         for uid in dict.fromkeys([to, self.user_id]):
@@ -333,9 +345,15 @@ class Peer:
                 self.log(f"could NOT open message {m['id']} from {other}: {type(e).__name__}: {e}")
                 self.errors.append(f"could not open message {m['id']}: {e}")
                 continue
+            problem = chat_context_problem(body, m.get("recipient_id", ""))
+            if problem:
+                self.log(f"REFUSED message {m['id']} from {other}: {problem} (treated as tampered, PROTOCOL.md §2.1)")
+                self.errors.append(f"message {m['id']}: {problem}")
+                continue
             text = body.get("text") or f"({body.get('t')})"
-            self.received.append({"from": other, "id": m["id"], "text": text})
-            self.log(f"opened message {m['id']} from {other}: {text!r}")
+            ctx = "to=ok" if "to" in body else "no chat context (pre-night-2 client)"
+            self.received.append({"from": other, "id": m["id"], "text": text, "context": ctx})
+            self.log(f"opened message {m['id']} from {other} [{ctx}]: {text!r}")
             texts.append(text)
         if texts:
             try:
@@ -423,7 +441,15 @@ def selftest(server: str, phone_base: int) -> bool:
     for _ in range(2):
         a.tick(None, asks=False, accepts=True)
     reply = user.read_new(a.user_id)
-    ok = bool(got_a) and bool(got_b) and any(t.startswith("Got it - reply from") for t in reply) and any("Quote check" in t for t in reply) and not (a.errors or b.errors or user.errors)
+    # Chat context: a message sealed for another chat (here: for Kiran) but filed by the server under Meera's chat
+    # must be refused by Meera, and not answered.
+    user.send_text(a.user_id, "This was sealed for Kiran's chat", sealed_to=b.user_id)
+    a.tick(None, asks=False, accepts=True)
+    refused = [e for e in a.errors if "sealed to=" in e]
+    a.errors = [e for e in a.errors if e not in refused]
+    late = user.read_new(a.user_id)
+    print(f"selftest: chat-context tamper refused={bool(refused)}, answered={bool(late)}")
+    ok = bool(refused) and not late and bool(got_a) and bool(got_b) and any(t.startswith("Got it - reply from") for t in reply) and any("Quote check" in t for t in reply) and not (a.errors or b.errors or user.errors)
     print(f"selftest: greetings A={got_a} B={got_b}; reply={reply}; errors={a.errors + b.errors + user.errors}")
     print("selftest:", "PASS" if ok else "FAIL")
     return ok
