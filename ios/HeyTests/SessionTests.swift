@@ -302,6 +302,92 @@ final class SessionTests: XCTestCase {
         XCTAssertEqual(back.to, "u9")
         XCTAssertNil(back.g)
     }
+
+    // ---- read receipts only for a chat the person can actually see (Android: net/Visibility.kt) ----
+
+    /// "The chat is open somewhere" stayed true under the PIN screen, under another screen, behind the app-switcher
+    /// cover and in the background: coming back to a locked Hey sent read receipts while only the PIN pad showed.
+    func testAChatIsReadOnlyWhenItIsOnTopOnScreenAndUnlocked() {
+        XCTAssertTrue(ChatVisibility.showing(onTop: true, inForeground: true, appOpen: true))
+        XCTAssertFalse(ChatVisibility.showing(onTop: true, inForeground: true, appOpen: false), "under the lock screen")
+        XCTAssertFalse(ChatVisibility.showing(onTop: true, inForeground: false, appOpen: true), "in the background / app switcher")
+        XCTAssertFalse(ChatVisibility.showing(onTop: false, inForeground: true, appOpen: true), "under its profile or another screen")
+    }
+
+    // ---- picked files are read at most to the send limit (Android: media/Capped.kt) ----
+
+    func testAPickedFileIsReadOnlyUpToTheLimit() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("hey-capped-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let bytes = Data((0..<200_000).map { UInt8($0 % 251) })
+        try bytes.write(to: url)
+        XCTAssertEqual(try CappedRead.read(url, max: 200_000), bytes, "exactly the limit is fine")
+        XCTAssertNil(try CappedRead.read(url, max: 199_999), "one byte over is refused, without reading the rest")
+        XCTAssertEqual(try CappedRead.read(url, max: 10_000_000), bytes)
+        let empty = url.appendingPathExtension("empty")
+        defer { try? FileManager.default.removeItem(at: empty) }
+        try Data().write(to: empty)
+        XCTAssertEqual(try CappedRead.read(empty, max: 10), Data())
+    }
+
+    func testTheLiveSocketStaysOpenInTheBackgroundOnlyForACall() {
+        XCTAssertFalse(LiveRule.keepOpenInBackground(callActive: false, callPending: false),
+                       "after the call: closed, so the server sends pushes again")
+        XCTAssertTrue(LiveRule.keepOpenInBackground(callActive: true, callPending: false))
+        XCTAssertTrue(LiveRule.keepOpenInBackground(callActive: false, callPending: true), "a pushed call still loading")
+    }
+
+    // ---- the first key registration replaces the token: nothing may use the old one meanwhile (N2-H1) ----
+
+    /// The server now stops accepting the sign-in token once this phone's keys are registered. A request sent while
+    /// `POST /api/keys/device` was on its way went with the old token, got a 401, and signed the person out.
+    func testARequestDuringTheTokenChangeWaitsAndGoesWithTheNewToken() async throws {
+        let a = api(token: "old")
+        StubServer.answer = { _ in (200, Data("[]".utf8)) }
+        let epoch = a.sessionEpoch
+        a.beginTokenChange()
+        let waiting = Task { try await a.conversations() }
+        try await Task.sleep(nanoseconds: 200_000_000)
+        XCTAssertNil(StubServer.lastAuthorization, "held until the new token is in place")
+        XCTAssertTrue(a.replaceToken("new", ifSession: epoch))
+        a.endTokenChange()
+        _ = try await waiting.value
+        XCTAssertEqual(StubServer.lastAuthorization, "Bearer new")
+    }
+
+    func testTheRegistrationItselfIsNotHeld() async throws {
+        let a = api(token: "old")
+        StubServer.answer = { _ in (400, Data(#"{"detail":"bad keys"}"#.utf8)) }
+        a.beginTokenChange()
+        defer { a.endTokenChange() }
+        let body = DeviceKeysIn(kind: "phone", name: "x", signPk: "a", spkId: 1, spkPk: "b", spkSig: "c", cert: "d")
+        do { _ = try await a.registerDevice(body); XCTFail("expected the 400") } catch let e as ApiError {
+            XCTAssertEqual(e.code, 400)
+        }
+        XCTAssertEqual(StubServer.lastAuthorization, "Bearer old", "it is the old token that registers")
+    }
+
+    /// A request already on its way with the old token when the token changed: its 401 is retried once with the new one.
+    func testAnOldToken401IsRetriedWithTheNewToken() async throws {
+        let a = api(token: "old")
+        let epoch = a.sessionEpoch
+        StubServer.answer = { req in
+            if req.value(forHTTPHeaderField: "Authorization") == "Bearer old" {
+                a.replaceToken("new", ifSession: epoch) // the registration finished while this was on its way
+                return (401, Data(#"{"detail":"Not signed in"}"#.utf8))
+            }
+            return (200, Data("[]".utf8))
+        }
+        let list = try await a.conversations()
+        XCTAssertTrue(list.isEmpty)
+        XCTAssertEqual(StubServer.lastAuthorization, "Bearer new")
+    }
+
+    func testAGenuine401IsStillA401() async throws {
+        let a = api(token: "t1")
+        StubServer.answer = { _ in (401, Data(#"{"detail":"Not signed in"}"#.utf8)) }
+        do { _ = try await a.me(); XCTFail("expected a 401") } catch let e as ApiError { XCTAssertTrue(e.isUnauthorized) }
+    }
 }
 
 /// A server stand-in for `Api`'s URLSession: records the last request and answers with `answer`.

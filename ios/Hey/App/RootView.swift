@@ -78,6 +78,8 @@ struct RootView: View {
             case .background: model.onBackground()
             default: break
             }
+            // Night 2: read receipts only while Hey is really on screen. After onForeground, which may lock first.
+            model.setSceneActive(phase == .active)
         }
         .onReceive(NotificationCenter.default.publisher(for: UIScreen.capturedDidChangeNotification)) { _ in
             captured = UIScreen.main.isCaptured

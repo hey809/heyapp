@@ -33,7 +33,7 @@ FILES=(Hey/Core/Net/Api.swift Hey/Core/Net/Models.swift Hey/Core/Net/JSONValue.s
   Hey/Core/Security/AppLock.swift
   Hey/Core/Security/LocalStores.swift
   Hey/Core/Onboarding.swift Hey/Core/Legal.swift Hey/Media/ViewOnceGuard.swift
-  Hey/Core/MessageOrder.swift
+  Hey/Core/MessageOrder.swift Hey/Core/CappedRead.swift
   Hey/App/AppTypes.swift)
 ARGS=()
 for f in "${FILES[@]}"; do

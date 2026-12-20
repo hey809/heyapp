@@ -66,6 +66,23 @@ enum AvatarMiss {
     static func isFinal(_ error: Error) -> Bool { (error as? ApiError)?.code == 404 }
 }
 
+/**
+ * Night 2 (parity with Android `net/Visibility.kt`): whether the person is looking at a chat right now — what decides
+ * that its new messages are READ (a receipt to the sender, the unread count cleared) and need no notification. It used
+ * to be "the chat is open somewhere", which stays true under the PIN screen, under another screen, behind the
+ * app-switcher cover and in the background. `onTop`: the chat is the top screen; `inForeground`: the scene is active;
+ * `appOpen`: signed in, unlocked, no PIN to choose, no Terms screen.
+ */
+enum ChatVisibility {
+    static func showing(onTop: Bool, inForeground: Bool, appOpen: Bool) -> Bool { onTop && inForeground && appOpen }
+}
+
+/// Night 2: the live socket in the background — open only while a call rings, runs or is being answered. The server
+/// sends pushes only to devices without an open socket, so one left open after a call meant no message notifications.
+enum LiveRule {
+    static func keepOpenInBackground(callActive: Bool, callPending: Bool) -> Bool { callActive || callPending }
+}
+
 enum SignUpStep {
     /// How many steps a new account takes.
     static let total = 3

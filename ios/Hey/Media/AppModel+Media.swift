@@ -131,8 +131,10 @@ extension AppModel {
         defer { try? FileManager.default.removeItem(at: url) }
         let prepared = try await MediaExport.shareableVideo(from: url)
         defer { try? FileManager.default.removeItem(at: prepared.url) }
-        let data = try Data(contentsOf: prepared.url, options: .mappedIfSafe)
-        if data.count > HeyCrypto.maxFileBytes { throw ApiError("Videos can be up to 60 MB. Try a shorter one.") }
+        // Night 2: read at most 60 MB (CappedRead) — never the whole of a long video first.
+        guard let data = try CappedRead.read(prepared.url, max: HeyCrypto.maxFileBytes) else {
+            throw ApiError("Videos can be up to 60 MB. Try a shorter one.")
+        }
         sendData(data, name: "video.mp4", mime: "video/mp4", kind: "video", to: ref, durationMs: prepared.durationMs)
     }
 
@@ -143,7 +145,8 @@ extension AppModel {
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
             let values = try? url.resourceValues(forKeys: [.fileSizeKey])
             if let size = values?.fileSize, size > HeyCrypto.maxFileBytes { throw ApiError("Files can be up to 60 MB.") }
-            let data = try Data(contentsOf: url, options: .mappedIfSafe)
+            // Night 2: the size above isn't always known (file providers) — read at most 60 MB whatever it says.
+            guard let data = try CappedRead.read(url, max: HeyCrypto.maxFileBytes) else { throw ApiError("Files can be up to 60 MB.") }
             let name = url.lastPathComponent.isEmpty ? "file" : url.lastPathComponent
             let mime = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
             sendData(data, name: name, mime: mime, kind: "file", to: ref)

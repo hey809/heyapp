@@ -34,7 +34,7 @@ FILES=(
   Hey/Core/Crypto/HeyCrypto.swift Hey/Core/Crypto/KeyStore.swift Hey/Core/Crypto/Keychain.swift Hey/Core/Crypto/LibSodium.swift
   Hey/Core/E2ee.swift Hey/Core/Security/AppLock.swift Hey/Core/Security/FlipDetector.swift Hey/Core/Security/LocalStores.swift
   Hey/Core/Links/LinkAnalyser.swift Hey/Core/Links/Punycode.swift
-  Hey/Core/Onboarding.swift Hey/Core/Legal.swift Hey/Media/ViewOnceGuard.swift Hey/Core/MessageOrder.swift
+  Hey/Core/Onboarding.swift Hey/Core/Legal.swift Hey/Media/ViewOnceGuard.swift Hey/Core/MessageOrder.swift Hey/Core/CappedRead.swift
   Hey/App/AppTypes.swift Hey/App/AppModel.swift Hey/App/ShieldWindow.swift
   Hey/UI/Theme.swift Hey/UI/Kit/Controls.swift Hey/UI/Kit/Rows.swift Hey/UI/Kit/Feedback.swift Hey/UI/Kit/TopBars.swift
   Hey/UI/Kit/Seal.swift Hey/UI/Kit/Avatar.swift

@@ -459,7 +459,7 @@ final class AppModel: ObservableObject {
     @discardableResult
     func unlock(pin: String) -> Bool {
         let ok = appLock.checkPin(pin)
-        if ok { locked = false }
+        if ok { locked = false; catchUpRead() }
         return ok
     }
 
@@ -468,7 +468,7 @@ final class AppModel: ObservableObject {
     func unlockWithBiometrics() async -> Bool {
         guard appLock.biometrics, AppLock.biometricsAvailable else { return false }
         let ok = await AppLock.authenticateWithBiometrics()
-        if ok { locked = false }
+        if ok { locked = false; catchUpRead() }
         return ok
     }
 
@@ -967,6 +967,42 @@ final class AppModel: ObservableObject {
         return nil
     }
 
+    /// Night 2: the scene is active (RootView reports every scenePhase change; inactive = app switcher, Control Center).
+    private var sceneActive = true
+
+    /// Night 2: RootView's scenePhase. Back to active: the chat on top is read now (receipts held while away).
+    func setSceneActive(_ active: Bool) {
+        let was = sceneActive
+        sceneActive = active
+        if active && !was { catchUpRead() }
+    }
+
+    /// Night 2 (ChatVisibility): the person can see 1:1 chat `userId` right now.
+    func lookingAtChat(_ userId: String) -> Bool {
+        var onTop = false
+        if case .chat(let id)? = path.last { onTop = id == userId }
+        return ChatVisibility.showing(onTop: onTop, inForeground: sceneActive, appOpen: appOpen)
+    }
+
+    /// Night 2 (ChatVisibility): the person can see group chat `groupId` right now.
+    func lookingAtGroup(_ groupId: String) -> Bool {
+        var onTop = false
+        if case .groupChat(let id)? = path.last { onTop = id == groupId }
+        return ChatVisibility.showing(onTop: onTop, inForeground: sceneActive, appOpen: appOpen)
+    }
+
+    private var appOpen: Bool { stage == .app && !locked && !needsPinSetup && !termsOutdated }
+
+    /// Night 2: the chat on top became visible again (unlocked, back from the background, a screen above it closed):
+    /// what arrived meanwhile is read now.
+    private func catchUpRead() {
+        switch path.last {
+        case .chat(let id)?: if lookingAtChat(id) { markRead(id) }
+        case .groupChat(let id)?: if lookingAtGroup(id) { markGroupRead(id) }
+        default: break
+        }
+    }
+
     /// The group chat currently open, or nil.
     var openGroupId: String? {
         for r in path.reversed() { if case .groupChat(let id) = r { return id } }
@@ -974,6 +1010,7 @@ final class AppModel: ObservableObject {
     }
 
     private func pathChanged(from old: [Route]) {
+        if path.count < old.count { catchUpRead() } // Night 2: back to a chat that was under another screen
         guard path.count > old.count, let top = path.last else { return }
         switch top {
         case .chat(let userId):
@@ -1414,6 +1451,7 @@ final class AppModel: ObservableObject {
     func message(_ userId: String, _ messageId: Int) -> Message? { threads[userId]?.first { $0.id == messageId } }
 
     private func markRead(_ userId: String) {
+        guard lookingAtChat(userId) else { return } // Night 2: never under the lock, another screen or in the background
         guard let newest = threads[userId]?.filter({ $0.senderId == userId && $0.kind != "viewonce" && !$0.scheduled }).map(\.id).max() else { return }
         if (lastMarked[userId] ?? 0) >= newest && (conversation(userId)?.unread ?? 0) == 0 { return }
         lastMarked[userId] = newest
@@ -1477,7 +1515,7 @@ final class AppModel: ObservableObject {
             // only my devices see it until it's delivered; the chat row stays as it is
         } else if let conv = conversation(other) {
             let incoming = m.senderId == other && other != my
-            let bump = (incoming && openChatId != other && conv.lastMessage?.id != m.id) ? 1 : 0
+            let bump = (incoming && !lookingAtChat(other) && conv.lastMessage?.id != m.id) ? 1 : 0
             let last = conv.lastMessage
             let newer = last == nil || last?.id == m.id || (last?.createdAt ?? .distantPast) <= m.createdAt
             var updated = conv
@@ -1491,7 +1529,7 @@ final class AppModel: ObservableObject {
             // a message from someone this phone thought wasn't on the new Hey: their keys exist now
             if lineDevices[other]?.isEmpty == true { loadLine(other, fresh: true) }
             typing[other] = false
-            if openChatId == other { markRead(other) }
+            if lookingAtChat(other) { markRead(other) }
         }
     }
 
@@ -2288,6 +2326,7 @@ final class AppModel: ObservableObject {
     }
 
     private func markGroupRead(_ groupId: String) {
+        guard lookingAtGroup(groupId) else { return } // Night 2, as markRead
         guard let newest = groupThreads[groupId]?.filter({ !$0.scheduled }).map(\.id).max() else { return }
         if (group(groupId)?.unread ?? 0) > 0 { setGroup(groupId) { $0.unread = 0 } }
         run { [self] in try await api.markGroupRead(id: groupId, upTo: newest) }
@@ -2301,10 +2340,10 @@ final class AppModel: ObservableObject {
         }
         if m.scheduled { return } // only my devices see it until it's delivered
         let mine = m.senderId == me?.id
-        let bump = (!mine && openGroupId != m.groupId && m.kind != "system") ? 1 : 0
+        let bump = (!mine && !lookingAtGroup(m.groupId) && m.kind != "system") ? 1 : 0
         setGroup(m.groupId) { $0.lastMessage = m; $0.unread += bump }
-        if openGroupId == m.groupId && !mine { markGroupRead(m.groupId) }
-        if !mine && openGroupId != m.groupId && m.kind != "system" && !mutedChats.contains(m.groupId) && !lockedOut("g:\(m.groupId)") {
+        if lookingAtGroup(m.groupId) && !mine { markGroupRead(m.groupId) }
+        if !mine && !lookingAtGroup(m.groupId) && m.kind != "system" && !mutedChats.contains(m.groupId) && !lockedOut("g:\(m.groupId)") {
             let gid = m.groupId
             Task { [self] in
                 // Never the text (5.1 §3); nothing at all for /silent.
@@ -2496,7 +2535,7 @@ final class AppModel: ObservableObject {
         switch e {
         case .message(let m):
             addMessage(m)
-            if !m.scheduled, m.senderId != me?.id, openChatId != m.senderId, !mutedChats.contains(m.senderId), !lockedOut("u:\(m.senderId)") {
+            if !m.scheduled, m.senderId != me?.id, !lookingAtChat(m.senderId), !mutedChats.contains(m.senderId), !lockedOut("u:\(m.senderId)") {
                 let who = contact(m.senderId)?.name ?? "Someone"
                 let tid = m.senderId
                 Task { [self] in
@@ -2523,7 +2562,7 @@ final class AppModel: ObservableObject {
                 $0.opened = true; $0.read = true; $0.flag = reason ?? ViewOnceFlag.camera.rawValue
             }
             addNotice("u:\(by)", ViewOnceFlag.senderRow(reason: reason), danger: true)
-            if openChatId != by {
+            if !lookingAtChat(by) {
                 showToast(notifyMode == .sender
                           ? "⚠ \(contact(by)?.first ?? "They"): \(ViewOnceFlag.senderRow(reason: reason).lowercased())"
                           : "⚠ \(ViewOnceFlag.senderRow(reason: reason))")

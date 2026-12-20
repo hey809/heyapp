@@ -101,6 +101,52 @@ final class Api: @unchecked Sendable {
         lock.unlock()
     }
 
+    private var _tokenChanging = false
+    private var _tokenBeforeChange: String?
+    private var _tokenWaiters: [CheckedContinuation<Void, Never>] = []
+
+    /**
+     * Night 2 (server N2-H1: the sign-in token stops working once this phone's keys are registered). Between
+     * `beginTokenChange()` and `endTokenChange()` — while `POST /api/keys/device` is on its way — every other request
+     * waits, then goes with the token in place by then. Before this, one sent meanwhile went with the old token, got a
+     * 401 and signed the person out. The registration request itself is never held.
+     */
+    func beginTokenChange() {
+        lock.lock()
+        _tokenChanging = true
+        _tokenBeforeChange = _token
+        lock.unlock()
+    }
+
+    /// See `beginTokenChange`. Always called, also when the registration failed.
+    func endTokenChange() {
+        lock.lock()
+        _tokenChanging = false
+        let waiters = _tokenWaiters
+        _tokenWaiters = []
+        lock.unlock()
+        waiters.forEach { $0.resume() }
+    }
+
+    private func waitForTokenChange() async {
+        await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+            lock.lock()
+            if _tokenChanging { _tokenWaiters.append(c); lock.unlock() } else { lock.unlock(); c.resume() }
+        }
+    }
+
+    /// `req` with the current token if it was built with `old` (never a token passed in explicitly, e.g. logout's).
+    private func withCurrentToken(_ req: URLRequest, ifBuiltWith old: String?) -> URLRequest {
+        guard let old, req.value(forHTTPHeaderField: "Authorization") == "Bearer \(old)", let now = token, now != old else { return req }
+        var r = req
+        r.setValue("Bearer \(now)", forHTTPHeaderField: "Authorization")
+        return r
+    }
+
+    private static func isRegistration(_ req: URLRequest) -> Bool {
+        req.httpMethod == "POST" && req.url?.path == "/api/keys/device"
+    }
+
     /// Puts `newToken` in place only if the session that asked for it (`epoch`) is still the current one — for the
     /// device registration (§4.1), whose answer replaces the token: a sign-out while it was on its way must stay a
     /// sign-out. False (and nothing changed) when the session ended.
@@ -200,7 +246,20 @@ final class Api: @unchecked Sendable {
     }
 
     /// Sends a request; returns the body of a 2xx answer, throws `ApiError` otherwise.
-    func send(_ req: URLRequest) async throws -> Data {
+    func send(_ req: URLRequest) async throws -> Data { try await send(req, retried: false) }
+
+    private func send(_ original: URLRequest, retried: Bool) async throws -> Data {
+        var req = original
+        let registering = Self.isRegistration(req)
+        if !registering {
+            // Night 2 (N2-H1): not while the token is being replaced; then with the new one.
+            let before: String? = { lock.lock(); defer { lock.unlock() }; return _tokenChanging ? _tokenBeforeChange : nil }()
+            if before != nil {
+                await waitForTokenChange()
+                req = withCurrentToken(req, ifBuiltWith: before)
+            }
+        }
+        let sentWith = req.value(forHTTPHeaderField: "Authorization")
         let epoch = sessionEpoch
         let data: Data
         let response: URLResponse
@@ -217,6 +276,16 @@ final class Api: @unchecked Sendable {
         // Night 2: the person signed out while this was on its way — the answer belongs to nobody now.
         guard sessionEpoch == epoch else { throw CancellationError() }
         guard let http = response as? HTTPURLResponse else { throw ApiError("Can't reach the server.") }
+        // Night 2 (N2-H1): a 401 for a request that went with the token the registration has just replaced is asked
+        // again, once, with the new token — it was on its way before the registration finished.
+        if http.statusCode == 401, !registering, !retried, let sentWith {
+            await waitForTokenChange()
+            if let now = token, "Bearer \(now)" != sentWith, sessionEpoch == epoch {
+                var again = req
+                again.setValue("Bearer \(now)", forHTTPHeaderField: "Authorization")
+                return try await send(again, retried: true)
+            }
+        }
         guard (200..<300).contains(http.statusCode) else {
             let retry = http.statusCode == 429 ? Self.retryAfter(http.value(forHTTPHeaderField: "Retry-After")) : nil
             var e = ApiError(Self.errorText(code: http.statusCode, body: data), code: http.statusCode, retryAfter: retry)

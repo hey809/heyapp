@@ -119,7 +119,20 @@ final class CallCoordinator: ObservableObject {
         answeredHere.remove(id)
         lostHere.remove(id)
         // The server's rule: no open socket in the background (pushes go to devices without one).
-        if UIApplication.shared.applicationState == .background { model?.liveSocket.stop() }
+        closeSocketIfIdleInBackground()
+    }
+
+    /**
+     * Night 2: the socket a call opened in the background closes once no call is ringing, running or about to be
+     * answered — also for a VoIP-pushed call that never became this phone's call (cancelled, answered elsewhere) or one
+     * ended by a push, which used to leave it open: the server then counted this phone as online and sent it no
+     * pushes for new messages.
+     */
+    private func closeSocketIfIdleInBackground() {
+        guard let model, UIApplication.shared.applicationState == .background else { return }
+        if !LiveRule.keepOpenInBackground(callActive: model.activeCall != nil, callPending: !pushed.isEmpty || pendingAnswer != nil) {
+            model.liveSocket.stop()
+        }
     }
 
     private func engineDown() {
@@ -258,6 +271,7 @@ final class CallCoordinator: ObservableObject {
             if active?.id != id || active?.active != true {
                 pushed[id] = nil
                 CallKitBridge.shared.reportEnded(callId: id, reason: .unanswered)
+                closeSocketIfIdleInBackground() // Night 2
             }
         }
     }
@@ -268,5 +282,6 @@ final class CallCoordinator: ObservableObject {
         if pendingAnswer == id { pendingAnswer = nil }
         // Without a socket AppModel can't hear about it: clear the ringing call locally (the server already ended it).
         if let c = model?.activeCall, c.id == id, !answeredHere.contains(id) { model?.endCall() }
+        closeSocketIfIdleInBackground() // Night 2
     }
 }

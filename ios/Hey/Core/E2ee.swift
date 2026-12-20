@@ -178,6 +178,10 @@ actor E2ee {
             }
             let cert = try HeyCrypto.makeCert(accountSignSk: mine.sk, deviceId: userId, deviceSignPk: mine.pk)
             let session = api.sessionEpoch
+            // Night 2 (N2-H1): the old token stops working the moment this succeeds — every other request waits for
+            // the new one (Api.beginTokenChange).
+            api.beginTokenChange()
+            defer { api.endTokenChange() }
             let out = try await api.registerDevice(DeviceKeysIn(
                 kind: "phone", name: String(deviceName.prefix(80)), signPk: pk, spkId: keys.currentSpkId(),
                 spkPk: HeyCrypto.b64(spkPk), spkSig: HeyCrypto.b64(spkSig), cert: HeyCrypto.b64(cert)
