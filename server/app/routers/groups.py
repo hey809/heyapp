@@ -6,6 +6,7 @@ from collections.abc import Callable
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, UploadFile, status
 from fastapi.responses import FileResponse
 from sqlalchemy import delete, func, or_, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import push
@@ -475,6 +476,15 @@ async def send_group_message(group_id: str, body: GroupMessageIn, me: User = Dep
     """End-to-end encrypted (PROTOCOL.md §3): one envelope per active device of every current member, the sender's
     other devices included. The set must match exactly (400 "Missing a device — refresh keys and retry" otherwise).
     v5.1: `deliver_at` schedules it (only the sender sees it until delivery); `expires_at` from the group's timer."""
+    from .messages import find_repeat  # noqa: PLC0415
+
+    def same(row):
+        return row.group_id == group_id and row.kind == body.kind
+
+    if body.client_id:
+        repeat = await find_repeat(session, GroupMessage, me.id, body.client_id, same)
+        if repeat is not None:
+            return (await _msgs_out(session, [repeat], my_device.id))[0]
     deliver_at = check_deliver_at(body.deliver_at) if body.deliver_at is not None else None
     g, m = await _require_member(session, group_id, me)
     if g.kind == "community" and m.role != "admin":
@@ -493,18 +503,27 @@ async def send_group_message(group_id: str, body: GroupMessageIn, me: User = Dep
         att.used = True
     now = utcnow()
     msg = GroupMessage(group_id=group_id, sender_id=me.id, kind=body.kind, text=None, attachment_id=body.attachment_id,
-                       created_at=now, deliver_at=deliver_at, expires_at=None if deliver_at else expiry(g.disappearing_seconds or 0, now))
-    session.add(msg)
-    await session.flush()
-    envelopes = [
-        Envelope(group_message_id=msg.id, device_id=e.dev, from_device_id=my_device.id, eph=e.eph, spk_id=e.spk, nonce=e.n, ciphertext=e.c)
-        for e in body.envelopes
-    ]
-    session.add_all(envelopes)
-    if not deliver_at:
-        m.last_read_id = msg.id
-    touch_sent(me)
-    await session.commit()
+                       created_at=now, deliver_at=deliver_at, expires_at=None if deliver_at else expiry(g.disappearing_seconds or 0, now),
+                       client_id=body.client_id)
+    me_id, dev_id = me.id, my_device.id  # a rollback below expires the ORM objects
+    try:
+        session.add(msg)
+        await session.flush()
+        envelopes = [
+            Envelope(group_message_id=msg.id, device_id=e.dev, from_device_id=my_device.id, eph=e.eph, spk_id=e.spk, nonce=e.n, ciphertext=e.c)
+            for e in body.envelopes
+        ]
+        session.add_all(envelopes)
+        if not deliver_at:
+            m.last_read_id = msg.id
+        touch_sent(me)
+        await session.commit()
+    except IntegrityError:
+        await session.rollback()  # wave 3: two retries with one client_id at once; return the one that won
+        repeat = await find_repeat(session, GroupMessage, me_id, body.client_id, same) if body.client_id else None
+        if repeat is None:
+            raise
+        return (await _msgs_out(session, [repeat], dev_id))[0]
     by_device = {e.device_id: e for e in envelopes}
     await push_group(session, msg, me, att, by_device)
     return _msg_out(msg, me, att, by_device.get(my_device.id))

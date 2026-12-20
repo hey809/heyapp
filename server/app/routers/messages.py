@@ -1,5 +1,8 @@
+from datetime import timedelta
+
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, status
 from sqlalchemy import and_, case, delete, func, or_, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import push
@@ -9,6 +12,7 @@ from ..lifecycle import announce_pin, check_deliver_at, deliver_direct, delete_b
 from ..models import POLICY_KEYS, Attachment, Device, Envelope, GroupMessage, Message, User
 from ..realtime import hub
 from ..schemas import (
+    DEDUPE_HOURS,
     INT32_MAX,
     ContactOut,
     ConversationOut,
@@ -229,6 +233,10 @@ async def send_message(body: MessageIn, me: User = Depends(current_user), my_dev
     400 "Missing a device — refresh keys and retry" and the client refetches bundles and resends.
     v5.1: `deliver_at` schedules it (hidden from the recipient until the sweeper delivers it); `expires_at` is
     stamped from the chat's disappearing timer at delivery."""
+    if body.client_id:
+        repeat = await find_repeat(session, Message, me.id, body.client_id, lambda m: m.recipient_id == body.to and m.kind == body.kind)
+        if repeat is not None:
+            return await _repeat_out(session, repeat, me.id, my_device.id)
     deliver_at = check_deliver_at(body.deliver_at) if body.deliver_at is not None else None
     recipient = await session.get(User, body.to)
     if not recipient:
@@ -256,19 +264,46 @@ async def send_message(body: MessageIn, me: User = Depends(current_user), my_dev
     now = utcnow()
     seconds = 0 if deliver_at else row_disappearing(await pair_row(session, me.id, recipient.id))
     msg = Message(sender_id=me.id, recipient_id=recipient.id, kind=body.kind, text=None, attachment_id=body.attachment_id,
-                  created_at=now, deliver_at=deliver_at, expires_at=expiry(seconds, now))
-    session.add(msg)
-    await session.flush()
-    envelopes = [
-        Envelope(message_id=msg.id, device_id=e.dev, from_device_id=my_device.id, eph=e.eph, spk_id=e.spk, nonce=e.n, ciphertext=e.c)
-        for e in body.envelopes
-    ]
-    session.add_all(envelopes)
-    touch_sent(me)
-    await session.commit()
+                  created_at=now, deliver_at=deliver_at, expires_at=expiry(seconds, now), client_id=body.client_id)
+    me_id, dev_id = me.id, my_device.id  # a rollback below expires the ORM objects
+    try:
+        session.add(msg)
+        await session.flush()
+        envelopes = [
+            Envelope(message_id=msg.id, device_id=e.dev, from_device_id=my_device.id, eph=e.eph, spk_id=e.spk, nonce=e.n, ciphertext=e.c)
+            for e in body.envelopes
+        ]
+        session.add_all(envelopes)
+        touch_sent(me)
+        await session.commit()
+    except IntegrityError:
+        # wave 3: the same client_id from two retries in flight at once — the unique index let one through
+        await session.rollback()
+        repeat = await find_repeat(session, Message, me_id, body.client_id, lambda m: m.recipient_id == body.to and m.kind == body.kind) if body.client_id else None
+        if repeat is None:
+            raise
+        return await _repeat_out(session, repeat, me_id, dev_id)
     by_device = {e.device_id: e for e in envelopes}
     await push_direct(session, msg, recipient, att, by_device)
     return message_out(msg, me.id, recipient.read_receipts, att, by_device.get(my_device.id))
+
+
+async def find_repeat(session: AsyncSession, model, sender_id: str, client_id: str, same) -> object | None:
+    """Wave 3 idempotent sends: the message this sender already stored under `client_id`, if it is a retry of this
+    one (`same(row)`: same chat and kind) and less than DEDUPE_HOURS old. The same id for something else, or an old
+    one, is a 409 — a different message must not be answered with an earlier one."""
+    row = (await session.execute(select(model).where(model.sender_id == sender_id, model.client_id == client_id))).scalars().first()
+    if row is None:
+        return None
+    created = as_utc(row.created_at)
+    if not same(row) or (created is not None and utcnow() - created > timedelta(hours=DEDUPE_HOURS)):
+        raise HTTPException(status.HTTP_409_CONFLICT, "That message id was already used for another message. Send it with a new one.")
+    return row
+
+
+async def _repeat_out(session: AsyncSession, msg: Message, me_id: str, device_id: str) -> MessageOut:
+    other = await session.get(User, msg.recipient_id)
+    return (await messages_out(session, [msg], me_id, other.read_receipts if other else True, device_id))[0]
 
 
 async def push_direct(session: AsyncSession, msg: Message, recipient: User | None = None, att: Attachment | None = None,

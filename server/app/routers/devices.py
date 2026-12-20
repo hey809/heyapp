@@ -26,7 +26,7 @@ from ..db import as_utc, get_session, utcnow
 from ..e2ee import check_prekey, device_out
 from ..models import Device, LinkRequest, User
 from ..realtime import hub
-from ..schemas import DeviceOut, LinkApproveIn, LinkApproveOut, LinkKeysOut, LinkStartIn, LinkStartOut, LinkStatusOut
+from ..schemas import DeviceOut, LinkApproveIn, LinkApproveOut, LinkKeysOut, LinkPollIn, LinkStartIn, LinkStartOut, LinkStatusOut
 from ..security import auth_limit, create_token, current_device, current_user
 from ..services import me_out
 
@@ -51,6 +51,13 @@ async def link_start(body: LinkStartIn, session: AsyncSession = Depends(get_sess
     session.add(req)
     await session.commit()
     return LinkStartOut(link_id=req.id, qr_text=QR_PREFIX + req.secret, expires_in=LINK_MINUTES * 60)
+
+
+@router.post("/link/status", response_model=LinkStatusOut)
+async def link_status_post(body: LinkPollIn, session: AsyncSession = Depends(get_session)):
+    """First audit M3: the same poll with the link id in the body instead of the URL (URLs end up in proxy logs, and
+    this id is a bearer secret until the token is collected). GET /link/{link_id} stays for current web apps."""
+    return await link_status(body.link_id, session)
 
 
 @router.get("/link/{link_id}", response_model=LinkStatusOut)

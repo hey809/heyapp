@@ -17,6 +17,7 @@ shapes they already parse are unchanged, and only fields are ever ADDED:
 """
 
 import logging
+import re
 import uuid
 
 from fastapi import FastAPI, Request
@@ -117,7 +118,46 @@ async def _unexpected(request: Request, exc: Exception) -> JSONResponse:
     return JSONResponse({"detail": UNEXPECTED, "request_id": rid}, status_code=500, headers={"X-Request-ID": rid})
 
 
+# ---- first audit M3: no secret from a URL in the server's own log ------------------------------------------------
+# uvicorn logs every WebSocket handshake on "uvicorn.error" at INFO — '<ip> - "WebSocket /api/ws?token=<JWT>"
+# [accepted]' — and --no-access-log does not turn that off; its access log prints request paths, which include the
+# one-time link id the web app polls (GET /api/devices/link/<id>, which hands out a device token once approved).
+_SECRETS = (
+    (re.compile(r"(token=)[^&\s\"']+"), r"\1[redacted]"),
+    (re.compile(r"(/api/devices/link/)(?!start\b|approve\b|status\b)[^/?\s\"']+"), r"\1[redacted]"),
+)
+
+
+def redact(text: str) -> str:
+    for pattern, repl in _SECRETS:
+        text = pattern.sub(repl, text)
+    return text
+
+
+class RedactSecrets(logging.Filter):
+    """Attached to uvicorn's loggers (and ours): the formatted message with tokens and link ids blanked out."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            message = record.getMessage()
+        except Exception:  # noqa: BLE001  (a broken record is uvicorn's problem, not a reason to drop it)
+            return True
+        clean = redact(message)
+        if clean != message:
+            record.msg, record.args = clean, ()
+        return True
+
+
+def install_log_redaction() -> None:
+    f = RedactSecrets()
+    for name in ("uvicorn", "uvicorn.error", "uvicorn.access", "hey"):
+        logger = logging.getLogger(name)
+        if not any(isinstance(x, RedactSecrets) for x in logger.filters):
+            logger.addFilter(f)
+
+
 def install(app: FastAPI) -> None:
+    install_log_redaction()
     app.add_exception_handler(RequestValidationError, _validation)
     app.add_exception_handler(IntegrityError, _integrity)
     app.add_exception_handler(DataError, _data)

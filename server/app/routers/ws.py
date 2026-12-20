@@ -84,11 +84,44 @@ async def _leave_all_rooms(user_id: str) -> None:
         await hub.send_many(world.user_ids(group_id), {"type": "world_leave", "group_id": group_id, "user_id": user_id})
 
 
+SUBPROTOCOL = "hey.v1"
+TOKEN_PROTOCOL_PREFIX = "hey.token."
+AUTH_MESSAGE_SECONDS = 10
+
+
+def _token_from_subprotocols(ws: WebSocket) -> tuple[str, str | None]:
+    """First audit M3: the token off the URL. A client may offer `Sec-WebSocket-Protocol: hey.v1, hey.token.<JWT>`
+    (a JWT is base64url and dots, all legal in a subprotocol name). The server answers with `hey.v1` only — the
+    token is never echoed. Returns (token or "", subprotocol to accept or None)."""
+    offered = [p.strip() for p in ws.scope.get("subprotocols") or []]
+    token = next((p[len(TOKEN_PROTOCOL_PREFIX):] for p in offered if p.startswith(TOKEN_PROTOCOL_PREFIX)), "")
+    return token, (SUBPROTOCOL if SUBPROTOCOL in offered else None)
+
+
 @router.websocket("/api/ws")
 async def websocket(ws: WebSocket, token: str = ""):
     """Live events: message, read, opened, deleted, typing, presence, contacts_changed, requests_changed, call, signal,
     world_snapshot / world_update / world_leave (Fun Room). The socket is keyed by (user, device) so `message` and
-    `group_message` events carry this device's own envelope (PROTOCOL.md §5.3)."""
+    `group_message` events carry this device's own envelope (PROTOCOL.md §5.3).
+
+    The token, in order of preference (first audit M3: a token in the URL ends up in proxy and server logs):
+    1. `Sec-WebSocket-Protocol: hey.v1, hey.token.<token>` — answered with `hey.v1`;
+    2. no token at all in the handshake: the socket is accepted and the FIRST frame must be
+       {"type":"auth","token":"<token>"} within 10 s; the server answers {"type":"auth_ok"} (or closes 4401/4403);
+    3. `?token=` in the URL — what every current app sends; still accepted."""
+    proto_token, subprotocol = _token_from_subprotocols(ws)
+    token = token or proto_token
+    by_message = not token
+    if by_message:
+        await ws.accept(subprotocol=subprotocol)
+        try:
+            first = await asyncio.wait_for(ws.receive_json(), timeout=AUTH_MESSAGE_SECONDS)
+        except (asyncio.TimeoutError, WebSocketDisconnect, RuntimeError, ValueError):
+            first = None
+        token = first.get("token") if isinstance(first, dict) and first.get("type") == "auth" else None
+        if not isinstance(token, str) or not token:
+            await ws.close(code=4401)
+            return
     async with SessionLocal() as session:
         auth = await auth_from_token(token, session)
         if not auth:
@@ -105,7 +138,10 @@ async def websocket(ws: WebSocket, token: str = ""):
             phone_ver = auth.device.token_version if auth.device.kind == "phone" else None
         await session.commit()  # last_seen of the device
 
-    await ws.accept()
+    if by_message:
+        await ws.send_json({"type": "auth_ok"})
+    else:
+        await ws.accept(subprotocol=subprotocol)
     if await hub.add(user_id, ws, device_id, phone_version=phone_ver):
         async with SessionLocal() as session:
             u = await session.get(User, user_id)

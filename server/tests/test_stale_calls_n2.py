@@ -56,3 +56,61 @@ def test_a_call_still_inside_its_ring_time_is_left_alone(client):
     live = _ringing_call(client, _me(client, a), _me(client, b), 5)
     _sweep(client, utcnow())
     assert _status(client, live) == "ringing"
+
+
+# ---- wave 3: a "connected" call that both apps abandoned ------------------------------------------------------
+
+def _connected_call(client, caller_id, callee_id):
+    async def make(s):
+        c = Call(caller_id=caller_id, callee_id=callee_id, kind="audio", status="connected",
+                 created_at=utcnow(), answered_at=utcnow())
+        s.add(c)
+        await s.commit()
+        return c.id
+
+    return _db(client, make)
+
+
+def test_a_connected_call_nobody_is_on_any_more_is_ended(client):
+    """Both apps crashed mid-call: nothing ever calls /end, and both people got "You're already in a call" for good.
+    The sweeper ends it once NEITHER has had a live socket or made a request for ABANDON_SECONDS."""
+    from app.lifecycle import ABANDON_SECONDS
+
+    a = sign_in(client, "+919360000011", "Hang Alpha", "hangalpha")
+    b = sign_in(client, "+919360000012", "Hang Beta", "hangbeta")
+    _connect(client, a, b)
+    call = _connected_call(client, _me(client, a), _me(client, b))
+    later = utcnow() + timedelta(seconds=ABANDON_SECONDS + 60)
+    _sweep(client, later)  # first pass that sees nobody: starts the clock
+    assert _status(client, call) == "connected"
+    _sweep(client, later + timedelta(seconds=ABANDON_SECONDS + 1))
+    assert _status(client, call) == "ended"
+    assert client.get("/api/calls/active", headers=a).json() is None
+
+
+def test_a_connected_call_with_one_app_still_online_is_never_ended(client):
+    from e2ee_helpers import token_of
+
+    from app.lifecycle import ABANDON_SECONDS
+
+    a = sign_in(client, "+919360000013", "Hang Gamma", "hanggamma")
+    b = sign_in(client, "+919360000014", "Hang Delta", "hangdelta")
+    _connect(client, a, b)
+    call = _connected_call(client, _me(client, a), _me(client, b))
+    later = utcnow() + timedelta(seconds=ABANDON_SECONDS + 60)
+    with client.websocket_connect(f"/api/ws?token={token_of(a)}"):
+        _sweep(client, later)
+        _sweep(client, later + timedelta(seconds=10 * ABANDON_SECONDS))
+        assert _status(client, call) == "connected"
+
+
+def test_a_connected_call_whose_apps_were_seen_recently_is_left_alone(client):
+    """No socket (e.g. both apps in the background during a long call) but a request inside the window: a live
+    call, not an abandoned one."""
+    a = sign_in(client, "+919360000015", "Hang Eps", "hangeps")
+    b = sign_in(client, "+919360000016", "Hang Zeta", "hangzeta")
+    _connect(client, a, b)
+    call = _connected_call(client, _me(client, a), _me(client, b))
+    _sweep(client, utcnow())
+    _sweep(client, utcnow() + timedelta(seconds=30))
+    assert _status(client, call) == "connected"

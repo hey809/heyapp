@@ -116,6 +116,9 @@ _NEW_COLUMNS = [
     # v8.0 A: the accepted Terms/Privacy version (tests/test_store_80.py::test_an_existing_database_gains_the_consent_columns)
     ("users", "terms_accepted_version", "VARCHAR(32)"),
     ("users", "terms_accepted_at", "TIMESTAMPTZ"),
+    # wave 3 (night 2): the sender app's own message id, for idempotent sends (routers/messages.py, groups.py)
+    ("messages", "client_id", "VARCHAR(64)"),
+    ("group_messages", "client_id", "VARCHAR(64)"),
 ]
 # SQLite set-ups date from 6.0: only the columns added since then are checked
 _SQLITE_COLUMNS = _NEW_COLUMNS[_NEW_COLUMNS.index(("verify_sessions", "state", "TEXT")):]
@@ -136,6 +139,10 @@ _NEW_INDEXES = [
     "CREATE INDEX IF NOT EXISTS ix_group_messages_attachment_id ON group_messages (attachment_id)",
     "CREATE INDEX IF NOT EXISTS ix_attachments_owner_id ON attachments (owner_id)",
     "CREATE INDEX IF NOT EXISTS ix_attachments_recipient_id ON attachments (recipient_id)",
+    # wave 3: one stored message per (sender, client_id) — also what makes two simultaneous retries safe. NULLs
+    # (every message sent without a client_id) never collide, on SQLite or PostgreSQL.
+    "CREATE UNIQUE INDEX IF NOT EXISTS ix_messages_sender_client ON messages (sender_id, client_id)",
+    "CREATE UNIQUE INDEX IF NOT EXISTS ix_group_messages_sender_client ON group_messages (sender_id, client_id)",
 ]
 
 # Changes to columns that already exist. ADD COLUMN can't do these, so they are their own step, written to be safe

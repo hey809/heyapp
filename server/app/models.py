@@ -204,6 +204,8 @@ class Message(Base):
     # recipient; cleared on delivery, when created_at becomes the delivery time)
     expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
     deliver_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
+    # wave 3: the sender app's own id for this message (optional); unique per sender (db.py ix_messages_sender_client)
+    client_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
 
 class Call(Base):
@@ -358,6 +360,7 @@ class GroupMessage(Base):
     # v5.1 (same meaning as on Message)
     expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
     deliver_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
+    client_id: Mapped[str | None] = mapped_column(String(64), nullable=True)  # wave 3, as on Message
 
 
 # ---- v5.2 moderation -----------------------------------------------------------------------------------------

@@ -431,6 +431,47 @@ async def end_stale_calls(session: AsyncSession, now: datetime) -> int:
     return len(stale)
 
 
+# Wave 3: a "connected" call is ended once neither person has had a live socket, nor made a single request, for this
+# long. There is no call heartbeat, so without it a call whose two apps both crashed stayed "connected" for ever and
+# both people got "You're already in a call." A real call always has at least one app connected or talking to us.
+ABANDON_SECONDS = 180
+_nobody_since: dict[str, datetime] = {}  # call id -> first sweep that found neither person online
+
+
+async def end_abandoned_calls(session: AsyncSession, now: datetime) -> int:
+    from sqlalchemy import func  # noqa: PLC0415
+
+    from .models import Call  # noqa: PLC0415
+    from .routers.calls import _notify  # noqa: PLC0415
+
+    window = timedelta(seconds=ABANDON_SECONDS)
+    calls = list((await session.execute(select(Call).where(Call.status == "connected"))).scalars())
+    live = {c.id for c in calls}
+    for cid in [k for k in _nobody_since if k not in live]:
+        del _nobody_since[cid]
+    ended = []
+    for c in calls:
+        if hub.is_online(c.caller_id) or hub.is_online(c.callee_id):
+            _nobody_since.pop(c.id, None)
+            continue
+        first = _nobody_since.setdefault(c.id, now)
+        if now - first < window:
+            continue
+        seen = (await session.execute(
+            select(func.max(Device.last_seen)).where(Device.user_id.in_([c.caller_id, c.callee_id]))
+        )).scalar_one_or_none()
+        if seen is not None and now - as_utc(seen) < window:
+            continue
+        c.status, c.ended_at = "ended", now
+        ended.append(c)
+    if ended:
+        await session.commit()
+        for c in ended:
+            _nobody_since.pop(c.id, None)
+            await _notify(c, "ended")
+    return len(ended)
+
+
 # ---- the sweeper ---------------------------------------------------------------------------------------
 
 _sweep_lock = asyncio.Lock()
@@ -455,6 +496,7 @@ async def sweep_once(now: datetime | None = None) -> dict:
             stats["sos_warned"], stats["sos_wiped"] = await sos_due(session, now)
             stats["suspended"] = await close_suspended(session)
             stats["stale_calls"] = await end_stale_calls(session, now)
+            stats["abandoned_calls"] = await end_abandoned_calls(session, now)
             # v8.0 (SECURITY-AUDIT.md H2): collect blobs whose rows are gone — a failed unlink after a deletion,
             # or a crash between the commit and the unlink. Nothing else can ever find them.
             stats["unsent_uploads"] = await purge_unsent_uploads(session, now)

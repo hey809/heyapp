@@ -262,6 +262,12 @@ Sig64 = Field(min_length=86, max_length=86, pattern=B64U)
 Nonce24 = Field(min_length=32, max_length=32, pattern=B64U)
 
 
+# Wave 3: optional idempotency key for a send (e.g. a UUID made once per message and kept across retries).
+def _client_id():
+    return Field(default=None, min_length=8, max_length=64, pattern=r"^[A-Za-z0-9_-]+$")
+DEDUPE_HOURS = 24
+
+
 class EnvelopeIn(Strict):
     """One encrypted copy of a message for one device (PROTOCOL.md §2). The server never opens it."""
     dev: str = Field(min_length=1, max_length=32)  # recipient device id
@@ -288,6 +294,7 @@ class MessageIn(Strict):
     attachment_id: str | None = None
     envelopes: list[EnvelopeIn] = Field(default_factory=list, max_length=500)
     deliver_at: datetime | None = None  # v5.1: send later (1 minute .. 7 days ahead); hidden from the recipient until then
+    client_id: str | None = _client_id()  # wave 3: the app's own id for this message; a retry with it is not stored twice
 
 
 class MessageOut(BaseModel):
@@ -427,6 +434,10 @@ class LinkStatusOut(BaseModel):
     token: str | None = None  # given once, when approved
     user: MeOut | None = None
     device_id: str | None = None  # this device's id (also in the token's `dev` claim)
+
+
+class LinkPollIn(Strict):
+    link_id: str = Field(min_length=1, max_length=32)
 
 
 class LinkApproveIn(Strict):
@@ -583,6 +594,7 @@ class GroupMessageIn(Strict):
     attachment_id: str | None = None
     envelopes: list[EnvelopeIn] = Field(default_factory=list, max_length=500)
     deliver_at: datetime | None = None  # v5.1: send later
+    client_id: str | None = _client_id()  # wave 3: as on MessageIn
 
 
 class MembersIn(Strict):
