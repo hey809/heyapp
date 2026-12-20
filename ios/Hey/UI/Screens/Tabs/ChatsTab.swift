@@ -266,6 +266,7 @@ private struct NewChatSheet: View {
                     .foregroundColor(HeyColors.cobalt)
                     .frame(width: HeySpace.listAvatar, height: HeySpace.listAvatar)
                     .background(Circle().fill(HeyColors.cobaltSoft))
+                    .accessibilityHidden(true)
                 Text(label).font(HeyFont.body(HeyType.body, .semibold)).foregroundColor(HeyColors.ink)
                 Spacer(minLength: 0)
             }

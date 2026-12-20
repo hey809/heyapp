@@ -578,3 +578,19 @@ extension ShareLink where Label == Text {
     public init(_ title: String, item: String) {}
     public init(_ title: String, item: URL) {}
 }
+
+/// iOS 14+: scroll a ScrollView to a view by its `.id`.
+public struct ScrollViewProxy { public func scrollTo<ID: Hashable>(_ id: ID, anchor: UnitPoint? = nil) {} }
+public struct ScrollViewReader<Content: View>: View {
+    public init(@ViewBuilder content: @escaping (ScrollViewProxy) -> Content) {}
+    public var body: Never { fatalError() }
+}
+
+// Night 2 (iOS core): ShieldWindow
+open class UIHostingController<Content: View>: UIViewController {
+    public init(rootView: Content) { self.rootView = rootView; super.init() }
+    open var rootView: Content
+}
+extension View {
+    public func preferredColorScheme(_ colorScheme: ColorScheme?) -> some View { _M<Self>() }
+}

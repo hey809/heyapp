@@ -25,6 +25,7 @@ struct SettingsView: View {
                             if !sub.isEmpty { RowSubtitle(sub) }
                         } trailing: {
                             Image(systemName: "chevron.forward").font(.system(size: 13, weight: .semibold)).foregroundColor(HeyColors.slateLight)
+                                .accessibilityHidden(true)
                         }
                         .onTap { model.open(.me) }
                     }
@@ -222,6 +223,8 @@ struct DeleteAccountSheet: View {
             .padding(.horizontal, HeySpace.gutter)
             .padding(.vertical, 16)
         }
+        // The PIN's number pad has no return key: dragging the sheet's content puts it away.
+        .scrollDismissesKeyboard(.interactively)
         .background(HeyColors.surface)
         .interactiveDismissDisabled(busy)
     }
@@ -446,6 +449,7 @@ private struct WipeNowSheet: View {
             .padding(.horizontal, HeySpace.gutter)
             .padding(.vertical, 16)
         }
+        .scrollDismissesKeyboard(.interactively)
     }
 }
 
@@ -527,6 +531,7 @@ struct ScheduledView: View {
                                     .foregroundColor(HeyColors.slate)
                                     .frame(width: HeySpace.listAvatar, height: HeySpace.listAvatar)
                                     .background(Circle().fill(HeyColors.ground))
+                                    .accessibilityHidden(true)
                             } content: {
                                 RowTitle(s.chatName)
                                 RowSubtitle(s.preview)
@@ -610,6 +615,7 @@ struct LinkedDevicesView: View {
             List {
                 VStack(spacing: 12) {
                     Image(systemName: "laptopcomputer.and.iphone").font(.system(size: 34)).foregroundColor(HeyColors.slate)
+                        .accessibilityHidden(true)
                     Text("Use Hey in a browser: open Hey for web and scan its QR code.")
                         .font(HeyFont.body(HeyType.secondary)).foregroundColor(HeyColors.slate).multilineTextAlignment(.center)
                     HeyButton("Link a device", icon: "qrcode.viewfinder") { model.open(.scan(mode: .link, target: nil)) }
@@ -787,6 +793,7 @@ struct VisibilityPicker: View {
     var body: some View {
         HStack(spacing: 12) {
             Image(systemName: icon).font(.system(size: 19)).foregroundColor(HeyColors.slate).frame(width: 24)
+                .accessibilityHidden(true)
             Text(title).font(HeyFont.body(HeyType.body)).foregroundColor(HeyColors.ink)
             Spacer(minLength: 8)
             Menu {
@@ -808,6 +815,7 @@ struct VisibilityPicker: View {
                     Image(systemName: "chevron.up.chevron.down")
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundColor(HeyColors.cobalt)
+                        .accessibilityHidden(true)
                 }
             }
         }

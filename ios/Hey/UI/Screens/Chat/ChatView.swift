@@ -751,8 +751,9 @@ struct ChatView: View {
                 .contextMenu {
                     if !text.hasPrefix("/") {
                         Button {
+                            // Night 2: the draft stays in the composer until it is actually scheduled — closing the
+                            // "Send later" sheet used to throw the typed message away.
                             let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
-                            text = ""
                             sheet = .schedule(text: t, at: nil)
                         } label: { Label("Send later", systemImage: "clock") }
                         Button {
@@ -919,7 +920,10 @@ struct ChatView: View {
         case .locate: LocateSheet(ref: ref)
         case .help: CommandsSheet { pickSlash($0) }
         case .schedule(let t, let at):
-            ScheduleSheet(text: t, at: at) { value, date in model.scheduleText(ref, text: value, at: date) }
+            ScheduleSheet(text: t, at: at) { value, date in
+                model.scheduleText(ref, text: value, at: date)
+                text = ""
+            }
         case .link(let u): LinkCheckSheet(url: u)
         case .serverSees(let item): ServerSeesSheet(item: item)
         case .report(let target): ReportSheet(target: target)

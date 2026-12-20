@@ -204,3 +204,21 @@ struct Chip: View {
             .background(RoundedRectangle(cornerRadius: 6).fill(bg))
     }
 }
+
+/// The software keyboard (night 2: onboarding and profile screens).
+enum Keyboard {
+    /// Puts the keyboard away, whichever field has it (the fields keep their own private focus).
+    @MainActor static func dismiss() {
+        #if canImport(ObjectiveC)
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        #endif
+    }
+}
+
+extension View {
+    /// Calls `action(true)` as the keyboard starts to appear and `action(false)` as it starts to go.
+    func onKeyboardChange(_ action: @escaping (Bool) -> Void) -> some View {
+        onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in action(true) }
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in action(false) }
+    }
+}

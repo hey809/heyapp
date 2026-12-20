@@ -36,55 +36,69 @@ private struct WelcomeShell<Form: View, Footer: View>: View {
     }
 
     @Environment(\.dynamicTypeSize) private var typeSize
+    /// Night 2 (simulator walk, phone step): with the keyboard up the 300 pt header left the form ~110 pt, so the
+    /// server row was cut in half under the step's heading. While the keyboard is up the header steps aside.
+    @State private var keyboardUp = false
 
     var body: some View {
         // 8.1 (first simulator screenshots): at the accessibility text sizes the header was capped at 300 pt and every
         // line in it truncated ("Private by desi…"). There, the header takes its compact form and its text wraps.
         let tight = compact || typeSize.isAccessibilitySize
         VStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 10) {
-                if !tight {
-                    HeyLogo(size: 56, light: true)
-                    Spacer(minLength: 12)
-                }
-                Text("Private by design.")
-                    .font(HeyFont.display(HeyType.hero, relativeTo: .largeTitle))
-                    .tracking(-0.3)
-                    .foregroundColor(.white)
-                    .minimumScaleFactor(0.6)
-                    .fixedSize(horizontal: false, vertical: true)
-                if !tight {
-                    Text("Verified people. Private chats. Nothing you didn't accept.")
-                        .font(HeyFont.body(15))
-                        .foregroundColor(HeyColors.onDarkMuted)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 24)
-            .padding(.top, 20)
-            .padding(.bottom, 24)
-            .frame(maxHeight: tight ? nil : 300, alignment: .bottomLeading)
-
-            VStack(spacing: 0) {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 16) { form }
-                        .padding(.horizontal, 24)
-                        .padding(.top, 28)
-                        .padding(.bottom, 12)
-                }
-                VStack(spacing: 12) { footer }
-                    // The footer (button + helper line) always gets its full height; the form above scrolls instead.
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, 24)
-                    .padding(.top, 4)
-                    .padding(.bottom, 16)
-            }
-            .background(
-                UnevenTopRoundedRectangle(radius: 28).fill(HeyColors.surface).ignoresSafeArea(edges: .bottom)
-            )
+            if !keyboardUp { header(tight: tight) } else { Color.clear.frame(height: 8) }
+            card
         }
         .background(HeyColors.ink.ignoresSafeArea())
+        .animation(HeyMotion.medium, value: keyboardUp)
+        .onKeyboardChange { keyboardUp = $0 }
+    }
+
+    private func header(tight: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if !tight {
+                HeyLogo(size: 56, light: true)
+                Spacer(minLength: 12)
+            }
+            Text("Private by design.")
+                .font(HeyFont.display(HeyType.hero, relativeTo: .largeTitle))
+                .tracking(-0.3)
+                .foregroundColor(.white)
+                .minimumScaleFactor(0.6)
+                .fixedSize(horizontal: false, vertical: true)
+            if !tight {
+                Text("Verified people. Private chats. Nothing you didn't accept.")
+                    .font(HeyFont.body(15))
+                    .foregroundColor(HeyColors.onDarkMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 24)
+        .padding(.top, 20)
+        .padding(.bottom, 24)
+        .frame(maxHeight: tight ? nil : 300, alignment: .bottomLeading)
+    }
+
+    private var card: some View {
+        VStack(spacing: 0) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) { form }
+                    .padding(.horizontal, 24)
+                    .padding(.top, keyboardUp ? 20 : 28)
+                    .padding(.bottom, 12)
+            }
+            // The phone pad has no return key: dragging the form down puts the keyboard away.
+            .scrollDismissesKeyboard(.interactively)
+            VStack(spacing: 12) { footer }
+                // The footer (button + helper line) always gets its full height; the form above scrolls instead.
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 24)
+                .padding(.top, 4)
+                .padding(.bottom, 16)
+        }
+        .background(
+            UnevenTopRoundedRectangle(radius: 28).fill(HeyColors.surface).ignoresSafeArea(edges: .bottom)
+        )
     }
 }
 
@@ -149,6 +163,8 @@ struct HeyTextField: View {
 struct DobField: View {
     @Binding var date: Date?
     var hint: String = "Must match your ID"
+    /// Called after the wheel opens, so a scrolling parent can bring it into view.
+    var onOpen: (() -> Void)? = nil
 
     private var problem: Dob.Problem? { date.flatMap { Dob.problem($0) } }
 
@@ -157,7 +173,12 @@ struct DobField: View {
             Text("Date of birth").font(HeyFont.body(14)).foregroundColor(HeyColors.slate)
             Group {
                 if date == nil {
-                    Button { date = Dob.defaultDate() } label: {
+                    Button {
+                        // Night 2: the keyboard from the field above stayed up and covered the wheel that opened.
+                        Keyboard.dismiss()
+                        date = Dob.defaultDate()
+                        onOpen?()
+                    } label: {
                         HStack {
                             Text("Select your date of birth").font(HeyFont.body(HeyType.body)).foregroundColor(HeyColors.slate)
                                 .fixedSize(horizontal: false, vertical: true)
@@ -446,19 +467,20 @@ private struct CountryPickerSheet: View {
             List(filtered) { entry in
                 Button { onSelect(entry) } label: {
                     HStack(spacing: 12) {
-                        Text(entry.flag).font(.system(size: 22))
+                        Text(entry.flag).font(.system(size: 22)).accessibilityHidden(true) // "flag: India, India"
                         VStack(alignment: .leading, spacing: 2) {
                             Text(entry.name).font(HeyFont.body(15)).foregroundColor(HeyColors.ink)
                             Text(entry.dialCode).font(HeyFont.mono(14)).foregroundColor(HeyColors.slate)
                         }
                         Spacer()
                         if entry.dialCode == selected {
-                            Image(systemName: "checkmark").foregroundColor(HeyColors.cobalt)
+                            Image(systemName: "checkmark").foregroundColor(HeyColors.cobalt).accessibilityHidden(true)
                         }
                     }
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityAddTraits(entry.dialCode == selected ? .isSelected : [])
             }
             .listStyle(.plain)
             .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search by name or code")
@@ -800,8 +822,12 @@ struct ProfileBasicsView: View {
             && Dob.isValid(dob)
     }
 
+    /// Night 2 (simulator walk): with the keyboard up, Continue and its footnote sat over the date of birth.
+    @State private var keyboardUp = false
+
     var body: some View {
         VStack(spacing: 0) {
+            ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     VStack(alignment: .leading, spacing: 4) {
@@ -821,30 +847,43 @@ struct ProfileBasicsView: View {
                         HeyTextField(label: "Username", text: Binding(
                             get: { username },
                             set: { v in
-                                username = String(v.lowercased().filter { $0.isLetter || $0.isNumber || $0 == "_" || $0 == "." }.prefix(32))
+                                username = cleanUsername(v)
                                 model.error = nil
                             }
                         ), mono: true, keyboard: .asciiCapable, contentType: .username, capitalization: .never,
                                      prefix: "@", isError: check?.available == false)
                         usernameHint
                     }
-                    DobField(date: Binding(get: { dob }, set: { dob = $0; model.error = nil }))
+                    DobField(date: Binding(get: { dob }, set: { dob = $0; model.error = nil }), onOpen: {
+                        // After the keyboard has gone and the wheel has its height.
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                            withAnimation(HeyMotion.medium) { proxy.scrollTo("dob", anchor: .bottom) }
+                        }
+                    })
+                    .id("dob")
                     HeyTextField(label: "Headline (optional)", text: Binding(get: { headline }, set: { headline = String($0.prefix(120)) }),
                                  placeholder: "e.g. CEO at Peacehaven", onSubmit: submit)
                     FieldError(text: model.error)
                 }
                 .padding(.horizontal, 24)
-                .padding(.top, 40)
+                .padding(.top, keyboardUp ? 16 : 40)
                 .padding(.bottom, 16)
             }
+            .scrollDismissesKeyboard(.interactively)
+            }
             VStack(spacing: 12) {
-                HeyButton(model.busy ? "Saving…" : "Continue", enabled: canContinue, fullWidth: true, action: submit)
-                Text("You can add a photo, bio and work details later.")
-                    .font(HeyFont.body(13)).foregroundColor(HeyColors.slate)
+                HeyButton(model.busy ? "Saving…" : "Continue", enabled: canContinue, fullWidth: true, loading: model.busy, action: submit)
+                if !keyboardUp {
+                    Text("You can add a photo, bio and work details later.")
+                        .font(HeyFont.body(13)).foregroundColor(HeyColors.slate)
+                        .multilineTextAlignment(.center)
+                }
             }
             .padding(.horizontal, 24)
+            .padding(.top, 8)
             .padding(.bottom, 16)
         }
+        .onKeyboardChange { up in withAnimation(HeyMotion.medium) { keyboardUp = up } }
         .background(HeyColors.surface.ignoresSafeArea())
         .inkStatusBar()
         .toastHost(model.toast)
@@ -887,6 +926,13 @@ struct ProfileBasicsView: View {
         guard canContinue, let dob else { return }
         model.submitProfileBasics(name: name, username: username, headline: headline, dob: dob)
     }
+}
+
+/// What a username field keeps of what was typed or pasted: the server's alphabet (`USERNAME_RE` in
+/// server/app/routers/auth.py: a–z, 0–9, "_" and ".", at most 32), lower-cased. Night 2: ASCII only — `isLetter`
+/// also let "é" or "д" through, which the server then refused with a less helpful message.
+func cleanUsername(_ v: String) -> String {
+    String(v.lowercased().filter { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_" || $0 == ".") }.prefix(32))
 }
 
 // MARK: - 8.0 A. "We've updated our Terms" (re-consent)

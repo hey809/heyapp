@@ -41,6 +41,16 @@ struct ListRow<Leading: View, Content: View, Trailing: View>: View {
     }
 
     var body: some View {
+        // Night 2: a long-press is out of reach for VoiceOver, so a row's context actions (the chat list's pin / mute
+        // / mark read sheet, a member's actions…) are also offered as a named accessibility action.
+        if let longPress {
+            row.accessibilityAction(named: "More actions") { longPress() }
+        } else {
+            row
+        }
+    }
+
+    private var row: some View {
         HStack(spacing: 14) {
             leading
             VStack(alignment: .leading, spacing: 2) { content }
@@ -164,6 +174,9 @@ struct SettingsRow<Trailing: View>: View {
                     .font(.system(size: 19))
                     .foregroundColor(danger ? HeyColors.danger : HeyColors.slate)
                     .frame(width: 24)
+                    // Decoration: the row is one combined element, and the symbol's name ("bell.slash", "eraser")
+                    // was read before every title.
+                    .accessibilityHidden(true)
             }
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).font(HeyFont.body(HeyType.body)).foregroundColor(danger ? HeyColors.danger : HeyColors.ink)

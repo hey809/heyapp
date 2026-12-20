@@ -101,6 +101,10 @@ open class UIView: UIResponder {
     open func layoutSubviews() {}
     open func addSubview(_ view: UIView) {}
     open func setNeedsLayout() {}
+    // Night 2 (iOS core): ShieldWindow
+    open var window: UIWindow? { nil }
+    open func didMoveToWindow() {}
+    open var isUserInteractionEnabled = true
 }
 public protocol UIAppearance {}
 extension UIAppearance { public static func appearance() -> Self { fatalError() } }
@@ -192,4 +196,40 @@ open class UIScreen: NSObject {
     open var bounds: CGRect { .zero }
     open var scale: CGFloat { 3 }
     public static let capturedDidChangeNotification = Notification.Name("UIScreenCapturedDidChangeNotification")
+}
+
+// Keyboard notifications (onboarding/profile screens collapse chrome while the keyboard is up).
+extension UIResponder {
+    public static let keyboardWillShowNotification = Notification.Name("UIKeyboardWillShowNotification")
+    public static let keyboardWillHideNotification = Notification.Name("UIKeyboardWillHideNotification")
+}
+
+// Night 2 (iOS core): protected data (Keychain / data-protected files) readable yet — false before the first unlock.
+extension UIApplication {
+    public var isProtectedDataAvailable: Bool { true }
+    public static let protectedDataDidBecomeAvailableNotification = Notification.Name("UIApplicationProtectedDataDidBecomeAvailable")
+}
+
+// Night 2 (iOS core): ShieldWindow (Hey/App/ShieldWindow.swift) — a window above the app's own sheets and alerts.
+open class UIViewController: UIResponder {
+    public override init() {}
+    open var view: UIView! { UIView() }
+}
+open class UIScene: UIResponder {}
+open class UIWindowScene: UIScene {
+    open var windows: [UIWindow] { [] }
+}
+open class UIWindow: UIView {
+    public struct Level: RawRepresentable, Hashable {
+        public var rawValue: CGFloat
+        public init(rawValue: CGFloat) { self.rawValue = rawValue }
+        public static let normal = Level(rawValue: 0)
+        public static let alert = Level(rawValue: 2000)
+    }
+    public init(windowScene: UIWindowScene) { super.init() }
+    open var windowScene: UIWindowScene? { nil }
+    open var windowLevel: Level = .normal
+    open var rootViewController: UIViewController?
+    open var isKeyWindow: Bool { false }
+    open func makeKey() {}
 }

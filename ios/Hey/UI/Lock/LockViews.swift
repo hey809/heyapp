@@ -137,41 +137,57 @@ struct PinShell: View {
     var onFooter: (() -> Void)? = nil
 
     var body: some View {
-        VStack(spacing: 0) {
-            HeyLogo(size: 48, light: true).padding(.top, 32)
+        // Night 2: logo + title + subtitle + dots + four rows of 72 pt keys + button + footer need ~710 pt, and an
+        // iPhone SE has 647 — the stack was squeezed past its edges there (and at the larger text sizes). Below
+        // 720 pt the logo goes and the keys are 60 pt.
+        GeometryReader { geo in
+            shell(compact: geo.size.height < 720)
+                .frame(width: geo.size.width, height: geo.size.height)
+        }
+        .background(HeyColors.ink.ignoresSafeArea())
+    }
+
+    private func shell(compact: Bool) -> some View {
+        let keySize: CGFloat = compact ? 60 : 72
+        return VStack(spacing: 0) {
+            if compact {
+                Color.clear.frame(height: 12)
+            } else {
+                HeyLogo(size: 48, light: true).padding(.top, 32)
+            }
             Text(title)
                 .font(HeyFont.display(HeyType.hero, relativeTo: .largeTitle))
                 .tracking(-0.3)
                 .foregroundColor(.white)
                 .multilineTextAlignment(.center)
-                .padding(.top, 20)
+                .minimumScaleFactor(0.7)
+                .padding(.top, compact ? 8 : 20)
                 .accessibilityAddTraits(.isHeader)
             if let subtitle {
                 Text(subtitle)
                     .font(HeyFont.body(14))
                     .foregroundColor(HeyColors.onDarkMuted)
                     .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
                     .padding(.top, 8)
             }
-            dots.padding(.top, 28)
+            dots.padding(.top, compact ? 18 : 28)
             Text(error ?? " ")
                 .font(HeyFont.body(13))
                 .foregroundColor(HeyColors.alert)
                 .padding(.top, 14)
                 .accessibilityHidden(error == nil)
-            Spacer()
-            keypad
+            Spacer(minLength: 0)
+            keypad(keySize, spacing: compact ? 8 : 12)
             HeyButton(primary, variant: .white, enabled: primaryEnabled, fullWidth: true, action: onPrimary)
-                .padding(.top, 20)
+                .padding(.top, compact ? 12 : 20)
             if let footer, let onFooter {
                 HeyButton(footer, variant: .ghostLight, small: true, fullWidth: true, action: onFooter)
                     .padding(.top, 4)
             }
         }
         .padding(.horizontal, 24)
-        .padding(.bottom, 16)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(HeyColors.ink.ignoresSafeArea())
+        .padding(.bottom, compact ? 8 : 16)
     }
 
     /// Six dots: filled white for typed digits, outlined for the rest.
@@ -189,27 +205,27 @@ struct PinShell: View {
         .accessibilityLabel("\(pin.count) of \(pinMax) digits entered")
     }
 
-    /// 3 × 4 keypad of 72 pt circles. Bottom row: Face ID (when available) · 0 · delete.
-    private var keypad: some View {
-        VStack(spacing: 12) {
+    /// 3 × 4 keypad of `size` pt circles (72, or 60 on short screens). Bottom row: Face ID (when available) · 0 · delete.
+    private func keypad(_ size: CGFloat, spacing: CGFloat) -> some View {
+        VStack(spacing: spacing) {
             ForEach(["123", "456", "789"], id: \.self) { row in
                 HStack(spacing: 20) {
-                    ForEach(Array(row), id: \.self) { d in key(d) }
+                    ForEach(Array(row), id: \.self) { d in key(d, size: size) }
                 }
             }
             HStack(spacing: 20) {
                 if let onBiometric {
-                    IconBtn("faceid", label: "Unlock with \(AppLock.biometryName)", tint: .white, size: 72, action: onBiometric)
+                    IconBtn("faceid", label: "Unlock with \(AppLock.biometryName)", tint: .white, size: size, action: onBiometric)
                 } else {
-                    Color.clear.frame(width: 72, height: 72)
+                    Color.clear.frame(width: size, height: size)
                 }
-                key("0")
-                IconBtn("delete.left", label: "Delete", tint: .white, size: 72, action: onDelete)
+                key("0", size: size)
+                IconBtn("delete.left", label: "Delete", tint: .white, size: size, action: onDelete)
             }
         }
     }
 
-    private func key(_ d: Character) -> some View {
+    private func key(_ d: Character, size: CGFloat) -> some View {
         Button {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
             onDigit(d)
@@ -219,7 +235,7 @@ struct PinShell: View {
                 .foregroundColor(.white)
                 .lineLimit(1)
                 .minimumScaleFactor(0.6) // the keys can't grow (3 × 4 must fit), so the digit shrinks, never clips
-                .frame(width: 72, height: 72)
+                .frame(width: size, height: size)
                 .background(Circle().fill(HeyColors.inkSoft))
         }
         .buttonStyle(PressFadeStyle())

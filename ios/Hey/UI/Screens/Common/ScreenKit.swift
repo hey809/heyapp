@@ -84,6 +84,7 @@ struct ChoiceRow: View {
                     .font(.system(size: 22))
                     .foregroundColor(selected ? HeyColors.cobalt : HeyColors.control) // 8.1: 3:1, see HeyColors.control
                     .frame(width: 24)
+                    .accessibilityHidden(true) // the row's Selected trait says it; the symbol name only added noise
                 VStack(alignment: .leading, spacing: 2) {
                     Text(label).font(HeyFont.body(HeyType.body)).foregroundColor(HeyColors.ink)
                     if let detail {
@@ -328,6 +329,8 @@ struct GroundField: View {
     var capitalization: TextInputAutocapitalization = .sentences
     var keyboard: UIKeyboardType = .default
     var limit: Int = 1000
+    /// What VoiceOver calls the field when a visible label sits above it (`LabeledField`); else the placeholder.
+    var accessibilityName: String? = nil
 
     var body: some View {
         Group {
@@ -349,7 +352,7 @@ struct GroundField: View {
         .padding(.vertical, 14)
         .frame(minHeight: 52)
         .background(RoundedRectangle(cornerRadius: 14).fill(HeyColors.ground))
-        .accessibilityLabel(placeholder)
+        .accessibilityLabel(accessibilityName ?? placeholder)
         .onChange(of: text) { v in if v.count > limit { text = String(v.prefix(limit)) } }
     }
 }
@@ -406,6 +409,7 @@ struct AddRow: View {
                     .font(.system(size: 18, weight: .medium))
                     .foregroundColor(HeyColors.cobalt)
                     .frame(width: HeySpace.listAvatar, height: 40)
+                    .accessibilityHidden(true)
                 Text(label)
                     .font(HeyFont.body(15, .medium))
                     .foregroundColor(HeyColors.cobalt)

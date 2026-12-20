@@ -404,7 +404,11 @@ private struct AddMembersSheet: View {
         VStack(spacing: 0) {
             SheetHeading("Add members")
             if candidates.isEmpty {
-                EmptyState(icon: "person.2", title: "No one to add", message: "All your connections are already here.")
+                // Night 2: with no connections at all, "already here" was simply untrue.
+                let anyConnections = model.conversations.contains { !model.isSelf($0.contact.id) }
+                EmptyState(icon: "person.2", title: "No one to add",
+                           message: anyConnections ? "All your connections are already here."
+                                                   : "Connect with people first, then add them here.")
                 Spacer(minLength: 0)
             } else {
                 ScrollView {

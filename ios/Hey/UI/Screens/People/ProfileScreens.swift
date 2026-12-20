@@ -357,6 +357,7 @@ struct ExperienceRow: View {
                 .foregroundColor(HeyColors.slate)
                 .frame(width: 44, height: 44)
                 .background(RoundedRectangle(cornerRadius: 10).fill(HeyColors.ground))
+                .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(title.isEmpty ? company : title).font(HeyFont.body(HeyType.body, .semibold)).foregroundColor(HeyColors.ink)
                 if !title.isEmpty && !company.isEmpty {
@@ -425,6 +426,7 @@ struct PermissionsView: View {
         HStack(spacing: 12) {
             Image(systemName: on ? "checkmark.circle.fill" : "xmark.circle")
                 .foregroundColor(on ? HeyColors.success : HeyColors.slateLight)
+                .accessibilityHidden(true) // "Allowed" / "Not allowed" says it in words
             Text(label).font(HeyFont.body(15)).foregroundColor(on ? HeyColors.ink : HeyColors.slate)
             Spacer(minLength: 8)
             Text(on ? onLabel : offLabel).font(HeyFont.body(HeyType.secondary)).foregroundColor(HeyColors.slate)
@@ -546,9 +548,12 @@ struct LabeledField: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
+            // Night 2: VoiceOver named the field by its placeholder ("e.g. Founder, building Hey") and read the label
+            // above it as separate text; the field now carries the label.
             Text(label).font(HeyFont.body(14)).foregroundColor(HeyColors.slate)
+                .accessibilityHidden(true)
             GroundField(placeholder: placeholder.isEmpty ? label : placeholder, text: $text, multiline: multiline,
-                        capitalization: capitalization, keyboard: keyboard, limit: limit)
+                        capitalization: capitalization, keyboard: keyboard, limit: limit, accessibilityName: label)
         }
     }
 }
@@ -604,8 +609,10 @@ struct EditProfileView: View {
                 VStack(alignment: .leading, spacing: 14) {
                     LabeledField(label: "Name", text: $name, capitalization: .words, limit: 80)
                     VStack(alignment: .leading, spacing: 6) {
-                        LabeledField(label: "Username", text: $username, placeholder: "username", capitalization: .never,
-                                     keyboard: .asciiCapable, limit: 30)
+                        // Night 2: filtered like the sign-up step (and Android's edit screen), and 32 like the server —
+                        // the limit was 30, which cut a 31–32 character username short the moment the screen opened.
+                        LabeledField(label: "Username", text: Binding(get: { username }, set: { username = cleanUsername($0) }),
+                                     placeholder: "username", capitalization: .never, keyboard: .asciiCapable, limit: 32)
                         usernameHint
                     }
                     LabeledField(label: "Headline", text: $headline, placeholder: "e.g. Founder, building Hey", limit: 120)
