@@ -76,7 +76,8 @@ This is the part that usually gets waved at, so here is the whole list.
   days regardless.
 - **Your full document number is never stored.** At most the last four characters, plus a *keyed
   fingerprint* — a code made from the number with a secret key, which lets the server recognise the same
-  document again but cannot be turned back into the number.
+  document again but cannot be turned back into the number without that key (which is kept out of the database
+  and its backups — the key is the protection, as the privacy policy says).
 - **Your Aadhaar number is never stored or shared.** We use offline verification only — the signed QR code
   printed on the card, or the printed text. We do not contact UIDAI and do not use Aadhaar authentication
   or e-KYC. You may use a passport, a national ID card or a driving licence instead.
@@ -198,8 +199,9 @@ This is the question we most want asked.
    and key fingerprints, whether the line is sealed, and "What the server holds for this line" — the raw
    envelope of the last message.
 3. **Compare codes with the person you are talking to.** Every conversation has a pair alias,
-   `PAIR-XXXX-XXXX-XXXX-XXXX`, computed independently on both phones from both identity keys. The server
-   never produces it. If the two of you read the same code aloud, nobody is in the middle. Scanning the
+   `PAIR-XXXX-XXXX-XXXX-XXXX`, computed independently on both phones from both identity keys. The phone
+   apps never ask the server for it. If the two of you read the same code aloud, nobody is in the middle of
+   your chat. (A call has no code of its own yet; its set-up passes through the server.) Scanning the
    other person's QR code seals the line.
 4. **Watch for a re-issued line.** Each phone remembers the identity key of every contact it has seen. If
    the server ever returns a different key for someone, the app says so — *"{Name}'s line was re-issued —
@@ -217,8 +219,8 @@ This is the question we most want asked.
 7. **Check the vectors agree.** `tools/check-vectors.sh` confirms that the Android app, the iPhone app and
    the server all assert byte-identical protocol test vectors. Three copies drifting apart would each pass
    their own tests and fail in the real world; this is the check that stops that.
-8. **Read the code.** The repository is public: `github.com/hey809/heyapp`. The server is 750 tests, the
-   Android app 60 JVM tests, the iPhone app 38.
+8. **Read the code.** The repository is public: `github.com/hey809/heyapp`. The server has more than 900 tests,
+   the Android app over 130 JVM unit tests, the iPhone app over 100 (20 Dec 2026).
 
 **A caveat we have to give you:** the repository has no licence file yet, so the source is readable but it
 is not formally open source — you cannot legally fork or redistribute it until that changes. You can read
@@ -336,8 +338,8 @@ messages still open. So a stolen prekey opens at most the last two weeks. There 
 v1, which means no post-compromise healing. `PROTOCOL.md` §2 states this; we are not hiding it in a
 footnote.
 
-**Has this been audited?** No. Not by anyone. The server has 750 tests, the Android app 60, the iPhone app
-38, and all three assert byte-identical protocol vectors — that is evidence the three implementations
+**Has this been audited?** No. Not by anyone. The server has more than 900 tests, the Android app over 130, the
+iPhone app over 100, and all three assert byte-identical protocol vectors — that is evidence the three implementations
 agree with each other, not that an expert has reviewed the design.
 
 **Is Hey for children?** No. You must be at least 13, and older where your country requires it. The date

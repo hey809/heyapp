@@ -6,9 +6,10 @@ Signal and Telegram.
 This plan assumes three things that are true of the code at version 8.0 and that no amount of copywriting
 changes:
 
-1. **A Hey server is an island.** There is no federation. The Android app asks the user to type in a
-   server address. The first person on a fresh server has nobody to talk to.
-2. **Neither app has ever been compiled.** The first real build is still ahead of the owner.
+1. **A Hey server is an island.** There is no federation. (Store builds have the operator's server address built
+   in since 20 Dec, so users no longer type one.) The first person on a fresh server has nobody to talk to.
+2. **Both apps compile and walk sign-up → first message in CI (19–20 Dec), but neither has run on a physical
+   phone.** The first real-device test is still ahead of the owner.
 3. **Nothing has been tested with a real user, a real ID card or a real phone camera.**
    `VERIFICATION.md` §7 lists what must happen before real users, and it has not happened.
 
@@ -136,8 +137,9 @@ E2EE messenger with a verified-identity layer — here is the protocol and what 
 instructions that work; a frank list of what is missing. **What kills it:** screenshots with no
 deployment instructions, a feature list, and the word "revolutionary".
 
-**Related, same week or later:** r/degoogle (frame: no Google Play Services dependency for the core, no
-contacts upload), r/android (frame: the permission list, which is unusually short), r/privacytoolsIO.
+**Related, same week or later:** r/degoogle (frame: no contacts upload, no analytics; **be exact about push** — a Firebase-on
+Android build uses Google's FCM and Google Play services for notifications, a Firebase-off build has no Google
+dependency at run time; the core messaging works on either), r/android (frame: the permission list, which is unusually short), r/privacytoolsIO.
 **Not** r/opensource until a licence exists — posting there without one gets you corrected publicly and
 deservedly.
 

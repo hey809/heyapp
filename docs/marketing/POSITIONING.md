@@ -69,10 +69,10 @@ That third row is the product. That fourth row is the price, and it is a real pr
 Not "everyone". Not even "privacy-conscious people". The first audience is constrained by a fact about
 the code that marketing does not get to argue with:
 
-> **A Hey server is an island, and the Android app asks the user to type in a server address**
-> (`android/app/src/main/java/co/peacehaven/hey/ui/screens/SignIn.kt`; `android/PLAYSTORE.md` §2 tells the
-> Play reviewer: *"Hey connects to a Hey server that you run."*). There is no federation between servers.
-> The first person on a fresh server has nobody to talk to.
+> **A Hey server is an island.** There is no federation between servers. The first person on a fresh server has
+> nobody to talk to. *(20 Dec: the store builds of both apps now have the operator's server address built in —
+> `hey.serverUrl` on Android, `HEY_SERVER_URL` on iPhone — so a store user no longer types one. A self-hoster's
+> own build, or a debug build, still shows the server-address box.)*
 
 A messenger that is not one global network cannot be sold to individuals one at a time. So the first
 audience must be people who **arrive in groups** and for whom **"type in a server address" reads as a
@@ -155,7 +155,7 @@ Each of these is in the copy because leaving it out is what gets a privacy produ
   was, how big a file was, and which device. There is no sealed sender and no private contact discovery.
   `PROTOCOL.md` opens with that sentence; the privacy page repeats it. Signal is better here and we say so.
 - **Not audited.** No external security audit has been done. The protocol is one person's composition of
-  libsodium primitives, with 750 server tests, 60 Android JVM tests, 38 iOS tests, and three byte-identical
+  libsodium primitives, with more than 900 server tests, over 130 Android JVM tests, over 100 iOS tests, and three byte-identical
   copies of the protocol test vectors — which is evidence of internal consistency, not of an auditor's
   signature.
 - **Not a double ratchet.** `PROTOCOL.md` §2: per-envelope ephemeral keys on the sender side, prekeys
@@ -170,8 +170,8 @@ Each of these is in the copy because leaving it out is what gets a privacy produ
 - **Not "we can never see anything".** We can see metadata. We can see what a reporter chooses to disclose
   in a report. We can see a review operator's queue. We hold an encrypted face template and the name printed
   on your ID. This is a better deal than the alternatives, and it is not nothing.
-- **Not proven at scale.** It has never been run with real users. Both apps had never been compiled at the
-  time this was written.
+- **Not proven at scale.** It has never been run with real users. Both apps now build and walk sign-up →
+  first message in CI on an emulator and a simulator (20 Dec); neither has run on a physical phone yet.
 - **Not a replacement for WhatsApp.** Nobody is moving three billion contacts. Hey is the second messenger
   on the phone, for the conversations where it matters who is on the other end.
 

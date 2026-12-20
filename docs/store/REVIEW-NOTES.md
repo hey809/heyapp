@@ -39,8 +39,18 @@ check they are connected to each other, and check that the second device is onli
 
 ### App content → App access
 
-Choose **"All functionality is restricted"** and add one instruction with the following. The Play reviewer sees the
-server-address screen first, so the address comes first.
+Choose **"All functionality is restricted"** and add one instruction with the following. The store bundle has the
+server address built in (`hey.serverUrl`), so the reviewer never sees a server-address screen — do not tell them to
+type one.
+
+> **Two lines below depend on the build (re-checked 20 Dec 2026).**
+> - **Report** — the Android app has **no Report today** (Block only). Google Play's UGC policy requires in-app
+>   reporting, so the Android build cannot be submitted until the Android UI owner adds it (`PRE-SUBMIT.md` #11).
+>   The "WHERE TO FIND" lines assume it has been added with the same entry points as iPhone; **check them against
+>   the build you upload** and correct the path if the Android UI puts it elsewhere.
+> - **Notifications** — keep the "no push service" bullet only for a **Firebase-off** build. For a **Firebase-on**
+>   build replace it with: `• Notifications arrive even when Hey is closed. They say only "New message" — never the
+>   text, and not the sender unless the person turns that on.`
 
 ```
 This build connects to our Hey server, which we keep running for review. Please sign in with:
@@ -72,7 +82,9 @@ TWO THINGS THAT ARE DESIGNED THIS WAY, NOT BROKEN
 WHERE TO FIND WHAT YOU WILL LOOK FOR
 • Report: open a chat, a profile or a group > menu > Report. Long-press a message to include it in the report.
 • Block: same menu > Block, or "Report and block".
-• Delete account: Settings > Delete account — in the app, immediate and permanent. Also a public web page:
+• Delete account: top-right menu > Settings > Delete account, type DELETE (and the app PIN) — in the app,
+  immediate and permanent.
+  Also a public web page:
   https://<server>/legal/delete-account
 • Terms and Privacy Policy: in the sign-in checkbox, and in Settings.
 
@@ -118,16 +130,16 @@ verified badge next to their name. That is the entire function of it: a badge.
   • The photos are checked and then deleted. Camera frames of the face and the photo of the document are used for
     the check and deleted as soon as it answers. If an automatic check is uncertain and a person has to look, the
     document photos are kept encrypted for at most 7 days and then deleted automatically.
-  • The document number is never stored. We keep at most its last four characters and a keyed one-way fingerprint,
-    which lets us see that the same document has already verified another account but cannot be turned back into the
-    number. Aadhaar numbers are never stored and we do not contact UIDAI — only the signed QR code printed on the
+  • The full document number is never stored. We keep at most its last four characters and a keyed one-way
+    fingerprint, which lets us see that the same document has already verified another account; without the
+    server's secret key (kept out of the database and its backups) it cannot be turned back into the number. Aadhaar numbers are never stored and we do not contact UIDAI — only the signed QR code printed on the
     card is read, offline.
   • A separate consent comes first. Before the first face photo, the app shows its own consent screen explaining
     what is collected, that the photos are deleted, that an encrypted face template is kept, and that it is deleted
     with the account. Agreeing to the Terms does NOT give that consent.
   • Nothing is sent to a third party. Both checks run on our own server with software we host. No identity-
     verification vendor, no cloud face API, no data broker. The face template is a list of numbers, not a
-    photograph, and cannot be turned back into one.
+    photograph; Hey has no feature that turns it back into one, and it is stored encrypted.
   • It is never used for age verification, advertising, profiling or training models.
 
 HOW TO REACH THE VERIFICATION FLOW, IF YOU WANT TO SEE IT
@@ -149,11 +161,12 @@ TO TEST MESSAGES AND CALLS
 WHERE TO FIND WHAT YOU WILL LOOK FOR
 • Report a person or messages: open a chat or a profile > ... > Report (long-press a message to include it).
 • Block: same menu > Block. "Report and block" does both.
-• Delete account: Settings > Delete account, in the app, immediate and permanent. Public web page explaining it:
+• Delete account: ... > Settings > Delete account, type DELETE and the app PIN — in the app, immediate and
+  permanent. Public web page explaining it:
   https://<server>/legal/delete-account
 • Terms and Privacy Policy: in the sign-in checkbox, and in Settings > Privacy policy / Terms / Support.
 • Our Terms carry zero tolerance for objectionable content and abusive users. Reports are reviewed within 24 hours
-  and offending accounts are suspended; a suspended account is signed out and told why.
+  and offending accounts are suspended; a suspended account is signed out and told that it has been suspended.
 
 PRIVACY
 Messages, photos, files and voice notes are end-to-end encrypted; our server stores only sealed envelopes it cannot

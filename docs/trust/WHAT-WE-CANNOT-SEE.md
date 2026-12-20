@@ -181,14 +181,11 @@ the nearest thing to a face to compare a document portrait with — `app/routers
 You can make your account private (`discoverable = false`), which keeps you out of people search, and you can set
 who sees your photo, your last-seen and your "about" to everyone / connections / nobody.
 
-> **⚠️ Known gap — do not claim photo visibility is enforced end to end.** The visibility setting is applied when
-> the server *describes* you: `person_out`, `profile_out`, `contact_out` and the group member list all hide the
-> `has_avatar` flag according to `profile_photo_visibility` (`app/services.py:201`, `:277`;
-> `app/routers/groups.py:244`). But `GET /api/users/{user_id}/avatar` (`app/routers/auth.py:327`) performs **no
-> visibility check at all**. Any signed-in Hey user who knows your user id can fetch the image bytes, whatever
-> your setting says. The apps hide the photo; the endpoint does not. This is reported as a launch blocker. Until
-> it is fixed, the only honest statement is: *"Your profile photo is visible to signed-in Hey users. The
-> visibility setting controls where apps display it."*
+> **Fixed 20 Dec 2026 (SECURITY-AUDIT H1).** The visibility setting used to be applied only where the server
+> *describes* you (the `has_avatar` flag), while `GET /api/users/{user_id}/avatar` served the image to any signed-in
+> user. That endpoint now applies the same check and answers "No photo." to anyone your setting excludes
+> (`app/routers/auth.py:367-380`). So "you choose who sees your photo" is true — with the qualifier above: the server
+> itself can still open it, because it is not end-to-end encrypted.
 
 ---
 
@@ -265,7 +262,9 @@ which rule decided, the times, and **at most the last four characters** of the d
 **What is never stored:** your full Aadhaar number or any other full document number. In its place the server
 keeps a keyed fingerprint — `HMAC-SHA256(VERIFY_KEY, "type|country|NUMBER")` (`app/verify/store.py`,
 `fingerprint`). Because it is keyed, nobody without `VERIFY_KEY` can test a guessed number against the database.
-It lets the server recognise the same document on a second account; it cannot be turned back into the number.
+It lets the server recognise the same document on a second account. Without `VERIFY_KEY` it cannot be turned back
+into the number; *with* the key, someone could test guessed numbers against it — so the key is the protection, which
+is why it lives in `.env`, never in the database or its backups (the privacy policy says the same).
 The date of birth read from your document is compared with your profile's and is **not** stored a second time.
 
 Aadhaar is handled offline only: the signed QR code or the printed text. The server does not contact UIDAI and

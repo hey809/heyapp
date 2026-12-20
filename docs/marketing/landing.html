@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Hey — an encrypted messenger you can check</title>
 <meta name="claude:search" content="A landing page for Hey, an end-to-end encrypted messenger whose pitch is that users can check its privacy claims rather than trust them. It explains the pair alias, what the server can and cannot see, and why it asks for identity verification. Product homepage, launch page, marketing site.">
-<meta name="description" content="An end-to-end encrypted messenger that ties accounts to a real identity document, and shows you the exact record the server keeps. Published protocol, public source, documented limits.">
+<meta name="description" content="An end-to-end encrypted messenger where you can tie your account to a real identity document, and shows you the exact record the server keeps. Published protocol, public source, documented limits.">
 <meta name="color-scheme" content="light dark">
 <script>document.documentElement.className = 'js';</script>
 <style>
@@ -489,8 +489,9 @@
           <h3>It does not leave this server</h3>
           <p>The face and document checks run here, with models we host — no KYC vendor, no cloud vision
             API, nobody else. We keep an encrypted face template, the name printed on your ID, the
-            document type, country and expiry, the scores, and a keyed fingerprint of the number that
-            cannot be turned back into the number. Not the photographs, and not the number.</p>
+            document type, country and expiry, the scores, and the last four characters of the number and a
+            keyed fingerprint of it, which cannot be turned back into the number without a secret key kept out of the
+            database. Not the photographs, and not the full number.</p>
         </div>
         <div>
           <h3>What the badge does not prove</h3>
@@ -518,8 +519,8 @@
         than find it later.</p>
 
       <ul class="nots">
-        <li><b>Not audited</b><span>No external security review has been done, by anyone. There are 750
-          server tests, 60 Android tests, 38 iPhone tests, and three byte-identical copies of the protocol
+        <li><b>Not audited</b><span>No external security review has been done, by anyone. There are more
+          than 900 server tests, over 130 Android unit tests, over 100 iPhone tests, and three byte-identical copies of the protocol
           test vectors — evidence that the implementations agree with each other, not that an expert has
           reviewed the design.</span></li>
         <li><b>Not a double ratchet</b><span>Each message uses a fresh ephemeral key, and prekeys rotate
@@ -528,6 +529,9 @@
           so.</span></li>
         <li><b>Not metadata-private</b><span>See the right-hand column above. No sealed sender, no private
           contact discovery.</span></li>
+        <li><b>Not checkable on calls</b><span>Call audio and video go directly between the two devices and are
+          never recorded, but the two phones swap their connection details through the server and a call has no
+          code to compare. A chat is the stronger promise; the privacy policy says so too.</span></li>
         <li><b>Not backed up</b><span>Keys never leave your phone and the app disables cloud backup of its
           own data. Lose the phone and the old messages cannot be opened again — not by you, not by us,
           not by anyone. WhatsApp is more convenient here and this is the trade.</span></li>
@@ -563,8 +567,9 @@
         <li>
           <h3>Compare codes with the other person</h3>
           <p>Every conversation has a pair alias, <code>PAIR-XXXX-XXXX-XXXX-XXXX</code>, computed
-            independently on both phones from both identity keys. The server never produces it. Read it
-            aloud to each other; if it matches, nobody is in the middle.</p>
+            independently on both phones from both identity keys. The phone apps never ask the server for
+            it. Read it aloud to each other; if it matches, nobody is in the middle of your chat. (Calls have
+            no code to compare yet — see what Hey is not, below.)</p>
         </li>
         <li>
           <h3>Watch for a re-issued line</h3>

@@ -63,9 +63,9 @@ Push, and these run themselves. Results under the **Actions** tab.
 
 | Workflow | What it does | Needs an Apple/Play account? |
 |---|---|---|
-| [`server.yml`](.github/workflows/server.yml) | 749 tests on SQLite **and** PostgreSQL, plus the protocol-vector check | no |
-| [`android.yml`](.github/workflows/android.yml) | 60 unit tests, lint, debug APK, **and the crypto test on an emulator** | no |
-| [`ios.yml`](.github/workflows/ios.yml) | Compiles with real Xcode, runs 38 tests, builds an unsigned `.ipa` | no |
+| [`server.yml`](.github/workflows/server.yml) | The full server suite (901 tests on 20 Dec) on SQLite **and** PostgreSQL, plus the protocol-vector check | no |
+| [`android.yml`](.github/workflows/android.yml) | Unit tests, lint, debug APK, 16 KB alignment check, **the crypto test on an emulator**, and a sign-up walk with screenshots | no |
+| [`ios.yml`](.github/workflows/ios.yml) | Compiles with real Xcode, runs the unit tests, builds an unsigned `.ipa`, and a simulator sign-up walk (`HeyUITests/SignUpWalkTests.swift`) with screenshots | no |
 | `ios.yml` / `android.yml`, manual | Signed `.ipa` to TestFlight · signed `.aab` | yes |
 
 Each workflow only runs when its own folder changes, because **GitHub bills macOS runners at 10× the Linux
@@ -74,7 +74,7 @@ rate** — so an Android commit never spends iOS minutes.
 ### The one test that matters most
 
 `android.yml`'s *Crypto on a real Android* job runs `HeyProtocolAndroidTest` on an emulator. It is the only
-check that the `libsodium.so` actually packaged in the APK produces the protocol's exact bytes. The 60 JVM
+check that the `libsodium.so` actually packaged in the APK produces the protocol's exact bytes. The JVM
 unit tests use *desktop* libsodium, so they would stay green even with the shipped native library broken.
 All three platforms assert a byte-identical `PROTOCOL-vectors.json`, so when it passes, it is also evidence
 that Android, iPhone and server agree with each other.
@@ -101,9 +101,19 @@ the git history, and automated scanners find published credentials within minute
 [`docs/PROTOCOL.md`](docs/PROTOCOL.md) is the specification. In short: Ed25519 identity keys converted to
 X25519, weekly-rotated signed prekeys, a fresh ephemeral key per message, XChaCha20-Poly1305 for the
 payload, BLAKE2b throughout. Every conversation has a pair alias — `PAIR-XXXX-XXXX-XXXX-XXXX` — that both
-sides can read aloud to confirm nobody is sitting in the middle. The server stores ciphertext it cannot
-read; message context is sealed *inside* the encrypted payload so the server cannot relabel or replay a
-message either.
+sides can read aloud to confirm nobody is sitting in the middle of the chat (calls have no such code yet: their
+set-up is relayed by the server). The server stores ciphertext it cannot read; message context is sealed
+*inside* the encrypted payload so the server cannot relabel or replay a message either. Forward secrecy is
+bounded at about two weeks — there is no double ratchet in version 1.
+
+What the server *can* see (metadata, profiles, group names, profile photos) is listed in
+[`docs/trust/WHAT-WE-CANNOT-SEE.md`](docs/trust/WHAT-WE-CANNOT-SEE.md). Every public claim about Hey is checked
+against the code in [`docs/trust/CLAIMS-CHECK.md`](docs/trust/CLAIMS-CHECK.md).
+
+### Licence
+
+There is **no `LICENSE` file**. The source is public to read, but no rights to use, modify or redistribute it have
+been granted, so Hey is *source-available*, not open source. Choosing a licence is the owner's decision.
 
 ---
 
@@ -120,11 +130,17 @@ message either.
 | [`ios/APPSTORE.md`](ios/APPSTORE.md) | App Store submission: privacy labels, export compliance |
 | [`android/ENCRYPTION.md`](android/ENCRYPTION.md) | How the Android app uses the protocol |
 | [`ios/README-CI.md`](ios/README-CI.md) | Building the iPhone app without a Mac |
+| [`docs/store/`](docs/store/) | Paste-ready store listings, Data safety / privacy label answers, review notes, checklist |
+| [`docs/trust/`](docs/trust/) | How the encryption works, what the server cannot see, how to check it, every claim checked |
+| [`docs/legal/`](docs/legal/) | Data map and the list to hand a lawyer (the pages themselves are served by the server at `/legal/*`) |
 
 ---
 
 ## Status
 
-Version 8.0. Server and both apps are written, tested and store-packaged. Known open items are tracked in
-`PLAYSTORE.md` and `APPSTORE.md`; the significant ones are an Apple Developer account, a permanent HTTPS
-domain, Twilio SMS compliance approval, and legal review of the consent and privacy pages.
+Version 8.0 (Android `versionName 8.0` / `versionCode 18`, iOS `8.0` / build 19). Server and both apps build and
+pass their tests in CI, and both apps walk sign-up → first message on an emulator / simulator; nothing has run on a
+physical phone yet. Current state: [`docs/STATUS.md`](docs/STATUS.md). Store submission pack and its blockers:
+[`docs/store/PRE-SUBMIT.md`](docs/store/PRE-SUBMIT.md) — the significant ones are an Apple Developer account, a
+permanent HTTPS domain, Twilio SMS compliance approval, legal review of the consent and privacy pages, and a Report
+feature in the Android app (Google Play requires it).

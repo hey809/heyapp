@@ -3,13 +3,30 @@
 Play's **Data safety** form and Apple's **App Privacy** label, question by question, with the answer, the reason, and
 the file that proves it.
 
+> **Re-checked against the code on 20 Dec 2026 (night 2) — read this box first.** Two things changed since this
+> pack was written, and one answer now depends on a build decision:
+>
+> 1. **The Android app now contains Firebase Cloud Messaging** (`firebase-messaging` through the Firebase BoM,
+>    `android/app/build.gradle.kts:193-194`; `notify/HeyPush.kt`, `notify/HeyMessagingService.kt`). It is
+>    **switched on only when the build has the four `hey.firebase.*` values**; without them Firebase is never
+>    initialised (`FirebaseInitProvider` is removed in the manifest). So the Play answers below come in two
+>    versions — **"Firebase off"** and **"Firebase on"** — and you must fill the form for the bundle you actually
+>    upload. See "Device or other IDs" and "App info and performance" below. iOS is not affected: it uses APNs
+>    directly, with no SDK.
+> 2. **Before you upload a Firebase-on bundle, the privacy policy must change.** `/legal/privacy` (version
+>    2026-12-18) still says *"the current Android app does not use it yet, so an Android phone's details are not
+>    sent to Google for notifications"*, and `/legal/support` says Android can only notify while the app is running.
+>    Both become false the moment a Firebase-on build ships. That is the server owner's file; the request is in
+>    [`CONFLICTS.md`](CONFLICTS.md) #9 and [`../trust/CLAIMS-CHECK.md`](../trust/CLAIMS-CHECK.md).
+> 3. Resolved since writing: the location sentence in the policy (CONFLICTS #1) and the Audio Data row in
+>    `PrivacyInfo.xcprivacy` (CONFLICTS #3) are both fixed in the code.
+
 **A false Data safety answer gets an app removed, not warned.** Google compares the form with the app's behaviour and
 with the privacy policy. So: every answer below was checked against `server/app/models.py`,
 `server/app/routers/legal.py` (the policy the listing links to), `android/app/src/main/AndroidManifest.xml`,
 `android/app/build.gradle.kts` and `ios/Hey/Resources/PrivacyInfo.xcprivacy`. Where those sources disagree with each
 other, it is recorded in [`CONFLICTS.md`](CONFLICTS.md) rather than smoothed over — **read that file before you fill
-either form in.** One of its items (the policy's claim that "Hey has no location feature") bears directly on the
-Location answer below.
+either form in.**
 
 Two definitions do all the work, and they are not the same:
 
@@ -30,7 +47,7 @@ That is why some rows below differ between the two stores on purpose. Do not "fi
 |---|---|---|
 | Does your app collect or share any of the required user data types? | **Yes** | a phone number alone would make it Yes |
 | Is all of the user data collected by your app encrypted in transit? | **Yes** | see below — this is true of the transport, not only of the messages |
-| Do you provide a way for users to request that their data be deleted? | **Yes** | in-app: Settings → Delete account, immediate and permanent (`DELETE /api/me`, confirmation string `"DELETE"`). Also a public web page |
+| Do you provide a way for users to request that their data be deleted? | **Yes** | in-app: ⋮ menu → Settings → Delete account, immediate and permanent (`DELETE /api/me` with `{"confirm":"DELETE"}`; both apps ask you to type DELETE and your app PIN — Android `ui/screens/Profile.kt` `DeleteAccountDialog` (changed 20 Dec), iPhone, `ios/Hey/UI/Screens/Settings/SettingsScreens.swift:178`). Also a public web page |
 | Does your app have a data-deletion URL? | **Yes** | `https://hey.your-domain.com/legal/delete-account`. Play requires a **web page**, not only an in-app button. The route exists in `server/app/routers/legal.py` (`@router.get("/delete-account")`) — confirm it loads on the live host before you submit |
 
 ### "Encrypted in transit — Yes" rests on one attribute
@@ -128,29 +145,49 @@ form is about data that leaves the device, so the answer is No.
    server seeing an IP, as any web server does, not the app sending a location. The policy already describes it
    exactly that way and says it is not stored.
 
-> **Before you answer this one, read [`CONFLICTS.md`](CONFLICTS.md) #1.** The privacy policy currently says "Hey has
-> no location feature", which is wrong about the app even though it is right about the server. The form answer below
-> stays **No**; the policy sentence is what needs fixing, and it is not this role's file.
+> The privacy policy (version 2026-12-18, "What Hey cannot see → Where you are") now describes place locks
+> correctly: the app asks for location only for that feature and the place never leaves the phone. The old
+> "Hey has no location feature" sentence is gone, so the form, the policy and the permission now agree.
 
-### Device or other IDs — **No**
+### Device or other IDs — **depends on the build: No (Firebase off) / Yes (Firebase on)**
 
-No advertising ID, no Android ID, no IMEI, no MAC. The `Device` rows on the server hold an **app-generated** id and
-public keys for one install, created by Hey rather than read from the phone. There is no `AD_ID` permission in the
-manifest and no ads SDK in `android/app/build.gradle.kts`.
+**Firebase off** (no `hey.firebase.*` values in the build): **No.** No advertising ID, no Android ID, no IMEI, no
+MAC. The `Device` rows on the server hold an **app-generated** id and public keys for one install, created by Hey
+rather than read from the phone. There is no `AD_ID` permission in the manifest and no ads SDK.
+
+**Firebase on**: **Yes — Collected, not shared, required (for notifications while Hey is closed), purpose App
+functionality.** Two identifiers now leave the phone:
+
+- the **FCM registration token**, which the app sends to the Hey server (`POST /api/push/register`,
+  `net/Api.kt:180`; stored as `Device.push_token`) and Google holds to route pushes;
+- the **Firebase installation ID (FID)**, which the Firebase Installations SDK (pulled in by `firebase-messaging`)
+  generates and sends to Google. Firebase's own disclosure page says it *"generates and collects a per-installation
+  identifier (FID)"*, and that Cloud Messaging *"collects the app's version"* and a "Firebase user agent" —
+  [Prepare for Google Play's data disclosure requirements](https://firebase.google.com/docs/android/play-data-disclosure).
+
+"Shared" stays **No**: Google processes this as Hey's service provider for push, which Play's definition of
+sharing excludes. The same page says Firebase does not transfer the data to third parties except subprocessors.
+Delivery-metrics export to BigQuery is **off** (it needs `setDeliveryMetricsExportToBigQuery(true)`, which Hey never
+calls) and there is no Google Analytics SDK, so no notification-interaction events are logged.
 
 Note that **Apple's label says Device ID = Yes** for the same app (see Part 2). That is not an inconsistency to fix:
-Apple's "Device ID" type covers the push token, Play's "Device or other IDs" type covers identifiers read *from* the
-device. Both answers are right under their own definitions.
+Apple's "Device ID" type covers the push token. With Firebase on, Play's answer becomes Yes too, for the same reason.
 
-### App info and performance — **No**
+### App info and performance — **No (both builds)**
 
 No crash reporting, no performance monitoring, no analytics, no attribution SDK. Checked by reading
-`android/app/build.gradle.kts`: the dependency list is AndroidX, Compose, CameraX, kotlinx-serialization, OkHttp,
-biometric, fragment, exifinterface, zxing, stream-webrtc, onnxruntime, lazysodium, JNA and security-crypto. No
-Firebase, no Crashlytics, no Google Analytics.
+`android/app/build.gradle.kts` (20 Dec): AndroidX, Compose, CameraX, kotlinx-serialization, OkHttp, biometric,
+fragment, exifinterface, zxing, stream-webrtc, onnxruntime, lazysodium, JNA, security-crypto — **and
+`firebase-messaging` (via the Firebase BoM)**. No Crashlytics, no Google Analytics, no Performance Monitoring.
 
-**Re-check before every release** with `./gradlew :app:dependencies`. If Firebase, Crashlytics or an analytics library
-ever appears, this answer changes — and so does the label.
+With Firebase on, Firebase sends Google the app version and a "Firebase user agent" (platform and SDK versions),
+which its disclosure page says is *"never linked to a user or device identifier"* and is used for "platform and
+version adoption". That is SDK housekeeping, not diagnostics Hey receives; the answer stays **No**. If you prefer the
+cautious reading, answering **Other app performance data — collected, not shared, App functionality** is also
+defensible; do not answer "Crash logs" or "Diagnostics" — none exist.
+
+**Re-check before every release** with `./gradlew :app:dependencies`. If Crashlytics, Analytics or any other
+Firebase product ever appears, this answer changes — and so does the label.
 
 ### Financial info, Health and fitness, Calendar — **No**
 
@@ -168,14 +205,16 @@ which is recorded with the acceptance and is NOT implied by agreeing to the Term
 What is processed: a few camera frames of the face while following on-screen prompts, and a photo of an identity
 document (Aadhaar card, passport, national ID card or driving licence).
 
-What the server keeps: a face template (a list of numbers, not a photograph, and it cannot be turned back into one)
-encrypted with a key held apart from the database; the name printed on the ID; document type, issuing country, expiry;
-the check results and scores; at most the last four characters of the document number; a keyed HMAC fingerprint of the
-document number, so one document can verify only one account and the number cannot be recovered from it; and whether
-the date of birth on the document agreed with the profile.
+What the server keeps: a face template (a list of numbers, not a photograph; Hey has no feature that turns it back
+into a picture) encrypted with a key held apart from the database; the name printed on the ID; document type, issuing
+country, expiry; the check results and scores; at most the last four characters of the document number; a keyed HMAC
+fingerprint of the document number, so one document can verify only one account (the number cannot be recovered from
+it without the server's secret key, which is kept out of the database and its backups); and whether the date of
+birth on the document agreed with the profile. To catch one person opening several verified accounts, the face
+template is also compared with other accounts' templates; a match goes to a human reviewer, never an automatic block.
 
 What is never kept: the camera frames, the photos of the ID (except encrypted for at most 7 days while a human review
-is pending), the full document number, the Aadhaar number, and the date of birth read from the document.
+is pending), the full document number, the full Aadhaar number, and the date of birth read from the document.
 
 Purpose: fraud prevention, security and compliance — never advertising, profiling, model training, sale or sharing.
 The checks run on the Hey server itself with self-hosted software; the face and the ID are never sent to any other
@@ -198,8 +237,9 @@ you list in it.** That is a pre-submission item, not a post-launch one.
 Starting point: `ios/APPSTORE.md` §4, which was derived from the server models rather than guessed. The table below is
 that one, **with two corrections** and the reasons for them.
 
-**Tracking:** "Do you or your third-party partners use data for tracking?" → **No.** There are no third-party SDKs, no
-analytics, no ads, no attribution. `PrivacyInfo.xcprivacy` sets `NSPrivacyTracking` to false with an empty
+**Tracking:** "Do you or your third-party partners use data for tracking?" → **No.** The iOS app's only packages are
+`swift-sodium` and `WebRTC` (`ios/project.yml`); there is no analytics, ads, attribution or crash SDK, and push goes
+straight to APNs with no Firebase. `PrivacyInfo.xcprivacy` sets `NSPrivacyTracking` to false with an empty
 `NSPrivacyTrackingDomains`.
 
 Unless a row says otherwise: purpose **App Functionality**, **Linked to the user: Yes**, **Used for tracking: No**.
@@ -214,7 +254,7 @@ Unless a row says otherwise: purpose **App Functionality**, **Linked to the user
 | Contacts | No | The address book is never read |
 | User Content → **Photos or Videos** | Yes | Profile and group photos are stored in readable form (`Attachment.purpose` = `avatar` \| `group`); chat photos and videos are end-to-end encrypted and the operator cannot open them; the optional checks upload face frames and ID photos, deleted when the check answers, except ID photos under review (encrypted, ≤ 7 days: `VerifyState.review_blob` / `review_until`) |
 | User Content → **Emails or Text Messages** | Yes | Message *contents* are end-to-end encrypted (`Message.text` always NULL; only `Envelope` ciphertext stored) — but Apple's definition of this type includes **sender and recipients**, which the server must know to deliver, and **reports** (`Report.messages`) carry the message text a reporter chose to disclose. Purposes: **App Functionality and Other Purposes** (safety / moderation) |
-| User Content → **Audio Data** | **Yes — corrected** | `ios/APPSTORE.md` §4 answered **No** here, on the grounds that voice notes are end-to-end encrypted and calls are never recorded. The second half is right; the first half does not follow. A voice note is a recording the user created, it leaves the device, and the developer holds it (as ciphertext) for as long as the chat lasts — which is exactly the test Apple's definition applies, and exactly the reasoning §4 itself used to answer **Yes** for Emails or Text Messages and for Photos or Videos. Answer Yes, and say in the purpose string that calls are never recorded. **This also needs a row adding to `ios/Hey/Resources/PrivacyInfo.xcprivacy` — that file is the iOS build's, not this role's; see `CONFLICTS.md` #3** |
+| User Content → **Audio Data** | **Yes — corrected** | `ios/APPSTORE.md` §4 answered **No** here, on the grounds that voice notes are end-to-end encrypted and calls are never recorded. The second half is right; the first half does not follow. A voice note is a recording the user created, it leaves the device, and the developer holds it (as ciphertext) for as long as the chat lasts — which is exactly the test Apple's definition applies, and exactly the reasoning §4 itself used to answer **Yes** for Emails or Text Messages and for Photos or Videos. Answer Yes, and say in the purpose string that calls are never recorded. `PrivacyInfo.xcprivacy` now has the matching `NSPrivacyCollectedDataTypeAudioData` row (checked 20 Dec) |
 | User Content → **Other User Content** | Yes | `User.headline / bio / company / title / location / website`, group names and descriptions (not end-to-end encrypted), `Report.note`, the profile snapshot in a report |
 | User Content → Customer Support | No | Support is by email, outside the app |
 | User Content → Gameplay Content | No | — |
@@ -254,7 +294,7 @@ A mismatch between these is the commonest privacy rejection:
 2. the answers above, typed into App Store Connect
 3. what `/legal/privacy` says
 
-They are currently in step on every row **except Audio Data** (correction 1). Generate the privacy report in Xcode
+They are in step on every row, Audio Data included, as of 20 Dec 2026. Generate the privacy report in Xcode
 (Organizer ▸ Generate Privacy Report) before each upload and read it against this table — `ios/APPSTORE.md` §10 lists
 the required-reason APIs it should show (`CA92.1`, `C617.1`, `35F9.1`).
 </content>

@@ -44,7 +44,9 @@ do not cover:
       can reach the server, and it is on the screenshot the reviewer takes.
 - [ ] **STOP — the four legal pages load over https with no TODO banner and no `[placeholder]` left:**
       `/legal/privacy`, `/legal/terms`, `/legal/delete-account`, `/legal/support`. Fill `LEGAL_COMPANY`,
-      `LEGAL_ADDRESS`, `CONTACT_EMAIL`, `LEGAL_JURISDICTION`, `LEGAL_UPDATED`, `BACKUP_DAYS` and restart. The pages
+      `LEGAL_ADDRESS`, `CONTACT_EMAIL`, `LEGAL_JURISDICTION` and `BACKUP_DAYS` (30 or less — a larger value puts
+      a "not ready" banner on the pages, because it breaks the 30-day deletion promise) and restart.
+      (`LEGAL_UPDATED` is no longer used — `server/app/config.py`.) The pages
       show a loud banner naming any key still missing, on purpose. **Open all four in a browser; do not infer it.**
       (The `/legal/delete-account` route now exists in `server/app/routers/legal.py` — `PLAYSTORE.md` blocker 3 was
       written while it was being added. Existing in the code is not the same as reachable on the host.)
@@ -52,9 +54,11 @@ do not cover:
       a **date** for both (it was `2026-12-16`, then `2026-12-18`, while this pack was written — the legal pages are
       being edited). Read the current one off `GET /api/legal/version` on the day; never write "8.0 A" in a store
       form. See `DATA-SAFETY.md`, "Correction 2".
-- [ ] **Consider fixing the location sentence in `/legal/privacy` now** — [`CONFLICTS.md`](CONFLICTS.md) #1. It costs
-      a new dated legal version, which before launch inconveniences nobody and after launch asks every user to
-      re-consent. It will never be cheaper than it is today.
+- [ ] ~~Fix the location sentence in `/legal/privacy`~~ — done in version 2026-12-18 ([`CONFLICTS.md`](CONFLICTS.md) #1).
+- [ ] **STOP (Android, Firebase-on builds only) — the privacy policy and support page describe Android push.**
+      Version 2026-12-18 still says the Android app does not use Google's push service. Publish the corrected pages
+      (a new dated version) **before** uploading a bundle built with the `hey.firebase.*` values —
+      [`CONFLICTS.md`](CONFLICTS.md) #9. Doing it before launch costs one re-consent screen for nobody.
 - [ ] `REVIEW_PHONE`, `REVIEW_CODE`, `REVIEW_PHONE_2`, `REVIEW_CODE_2` set to **one** pair, used in both stores, with
       numbers that cannot belong to a real person — [`REVIEW-NOTES.md`](REVIEW-NOTES.md) §0 and
       [`CONFLICTS.md`](CONFLICTS.md) #2.
@@ -71,12 +75,12 @@ do not cover:
 
 Follow the existing checklists; the two things most likely to stop you:
 
-- [ ] **STOP (Android) — 16 KB page size reported clean, per library**, in Play Console's app bundle explorer. The
-      four native libraries were raised for 8.0 and **nobody has measured the ELF headers** — the Console is the
-      proof. `onnxruntime-android` is the one most likely to fail. (`android/PLAYSTORE.md` blocker 1.)
-- [ ] **STOP (Android) — `./gradlew connectedAndroidTest` passes on a device.** It is the only test that sees the
-      `libsodium.so` the APK actually ships. Run it before anything else after a native-library change.
-      (`android/PLAYSTORE.md`, "The crypto safety net".)
+- [ ] (Android) 16 KB page size: CI now checks the ELF alignment of every native library on each push
+      (`android.yml`, "Native libraries are 16 KB aligned and uncompressed" — green per `docs/STATUS.md`). Glance at
+      Play Console's app bundle explorer once anyway; it is Google's own verdict. (`android/PLAYSTORE.md` blocker 1.)
+- [ ] **STOP (Android) — the crypto test on a real Android is green for the commit you build from.** CI's
+      "Crypto on a real Android" job runs `HeyProtocolAndroidTest` on an emulator against the `libsodium.so` the APK
+      ships; it passed all 18 checks on 19 Dec. A physical phone once before launch is still worth it.
 - [ ] **STOP (iOS) — `HEY_SERVER_URL` is set** in Codemagic. A TestFlight or App Store build with no built-in address
       opens on a server-address screen a reviewer cannot fill in. `codemagic.yaml` fails the build without it, which
       is the safety net, not the plan. (`ios/APPSTORE.md` §11.1.)
@@ -102,7 +106,7 @@ Work through [`LISTING-COPY.md`](LISTING-COPY.md) top to bottom; every field has
 - [ ] No tablet screenshots, and **do not opt into tablets, Chromebooks or Play for large screens** — the portrait
       lock on large screens rests on an opt-out that stops working at API 37.
 - [ ] App content → Data safety, from [`DATA-SAFETY.md`](DATA-SAFETY.md) Part 1, including the verification
-      free-text box.
+      free-text box — **the "Firebase on" or "Firebase off" answers, matching the bundle you upload.**
 - [ ] App content → Content rating questionnaire, from [`CONTENT-RATING.md`](CONTENT-RATING.md) Part 1; certificate
       issued.
 - [ ] App content → Target audience: 13 and over. **Not** in Designed for Families.
@@ -117,9 +121,8 @@ Work through [`LISTING-COPY.md`](LISTING-COPY.md) top to bottom; every field has
 - [ ] Version: promotional text, description, keywords (**98 bytes — paste it, do not retype it**), What's New.
 - [ ] Screenshots: **1320 × 2868 and 1206 × 2622**, no alpha channel. Not the 6.9" set alone —
       [`CONFLICTS.md`](CONFLICTS.md) #4.
-- [ ] App Privacy from [`DATA-SAFETY.md`](DATA-SAFETY.md) Part 2 — **including Audio Data = Yes**, which is a change
-      from `APPSTORE.md` §4 and needs a matching row in `PrivacyInfo.xcprivacy` from the iOS build owner
-      ([`CONFLICTS.md`](CONFLICTS.md) #3).
+- [ ] App Privacy from [`DATA-SAFETY.md`](DATA-SAFETY.md) Part 2 — **including Audio Data = Yes** (a change from
+      `APPSTORE.md` §4; the matching row is now in `PrivacyInfo.xcprivacy`).
 - [ ] Age rating questionnaire → 16+.
 - [ ] URLs: privacy policy, support, account deletion, optional marketing.
 - [ ] App Review Information: sign-in required Yes, Account 1 in the fields, the full notes from
@@ -135,7 +138,9 @@ Work through [`LISTING-COPY.md`](LISTING-COPY.md) top to bottom; every field has
       that is not in that table, it has not been checked against the code. Delete it or check it.
 - [ ] **STOP — no forbidden phrase anywhere** in either listing: no "military-grade", no "unhackable", no "nobody can
       ever read it", no forward secrecy, no competitor's name, and nothing about Android notifications arriving while
-      the app is closed. The table in `LISTING-COPY.md` §3 is the list.
+      the app is closed **unless the bundle is Firebase-on**. The table in `LISTING-COPY.md` §3 is the list.
+- [ ] **STOP (Android) — Report exists in the build.** Open a chat and a profile; find Report. Google Play requires it
+      for apps with user-to-user content. (Blocker #11 below.)
 - [ ] **STOP — the Data safety answers match the build you are uploading.** Specifically: "encrypted in transit =
       Yes" is only true while `android/app/src/main/res/xml/network_security_config.xml` says
       `cleartextTrafficPermitted="false"`. If it was ever flipped to demo against a laptop, check it is back.
@@ -154,7 +159,9 @@ Work through [`LISTING-COPY.md`](LISTING-COPY.md) top to bottom; every field has
 - [ ] (Android) Read the pre-launch report. There should be no cleartext-traffic advisory; if one appears, a debug
       resource leaked into the release bundle.
 - [ ] Check reports daily. `ios/APPSTORE.md` §8 and the Apple notes both commit to reviewing them within 24 hours,
-      and nothing in the code enforces that — a person does. (`python -m app.tools.reports`, or `/admin`.)
+      and nothing in the code enforces that — a person does. (`python -m app.tools.reports list` — the `/admin` site
+      covers verification reviews only, not reports. Nothing alerts the operator when a report arrives, so this has
+      to be a daily habit.)
 
 ---
 
@@ -165,15 +172,15 @@ is false; these are the ones that cannot be fixed by typing.
 
 | # | Blocker | Owner | Status |
 |---|---|---|---|
-| 1 | **16 KB page size**, four native libraries, unmeasured — the Console is the only proof | `android/PLAYSTORE.md` blocker 1 | Open. Needs a device and an upload |
+| 1 | ~~**16 KB page size**~~ | `android/PLAYSTORE.md` blocker 1 | **Verified in CI** (`android.yml` "Native libraries are 16 KB aligned and uncompressed", `docs/STATUS.md`). Still look at the Console's bundle explorer once |
 | 2 | **Apple Developer Program membership** (+ D-U-N-S for an organisation), App ID, APNs key | `ios/APPSTORE.md` §11.5 | Open. Longest lead time of anything here |
 | 3 | **A permanent HTTPS address**, kept up through every review | `docs/DEPLOY.md`, `android/PLAYSTORE.md` blocker 2 | Open |
-| 4 | **The legal pages finished** — `.env` filled, no TODO banner, all four reachable | `android/PLAYSTORE.md` blocker 3, `ios/APPSTORE.md` §11.3 | Route for `/legal/delete-account` now exists in code; reachability unconfirmed |
+| 4 | **The legal pages finished** — `.env` filled, no TODO banner, all four reachable | `android/PLAYSTORE.md` blocker 3, `ios/APPSTORE.md` §11.3 | Route for `/legal/delete-account` exists in code; reachability unconfirmed |
 | 5 | **China mainland excluded** (CallKit) | `ios/APPSTORE.md` §11.6 | A tick box, but easy to forget |
-| 6 | **Android 16 target tested on a device** | `android/PLAYSTORE.md` blocker 4 | Open. Needs a device |
-| 7 | **Neither app has ever been compiled** | `docs/TEAM-BRIEF.md` | Open. Everything above is downstream of the first successful build |
-| 8 | **A lawyer has not read the privacy policy or the biometric consent text** for the launch countries | `docs/VERIFICATION.md` §6 | Open. Blocks the country list, not the upload |
-| 9 | **The privacy policy contradicts the app about location** | [`CONFLICTS.md`](CONFLICTS.md) #1 | Open. Cheapest to fix before launch; needs a new dated legal version |
-| 10 | **Android has no push client** — the server half is done, the app half is not | [`CONFLICTS.md`](CONFLICTS.md) #5 | Open, and **not a blocker**: the listing tells the truth about it instead |
-</content>
-</invoke>
+| 6 | **Android 16 target tested on a device** | `android/PLAYSTORE.md` blocker 4 | Open. Emulator walk passes in CI; no physical phone yet |
+| 7 | ~~**Neither app has ever been compiled**~~ | `docs/STATUS.md` | **Closed 19–20 Dec**: both compile, test and walk sign-up → first message in CI |
+| 8 | **A lawyer has not read the privacy policy or the biometric consent text** for the launch countries | `docs/VERIFICATION.md` §6, `docs/legal/REVIEW-NOTES.md` | Open. Blocks the country list, not the upload |
+| 9 | ~~**The privacy policy contradicts the app about location**~~ | [`CONFLICTS.md`](CONFLICTS.md) #1 | **Closed** in legal version 2026-12-18 |
+| 10 | **Android push: the app half now exists (FCM, Firebase-on builds only); the policy still says it does not** | [`CONFLICTS.md`](CONFLICTS.md) #9 | Open. Blocker **only for a Firebase-on bundle**: new policy version first |
+| 11 | **The Android app has no Report** (Block only) | [`CONFLICTS.md`](CONFLICTS.md) #10 | **Open — STOP for Play.** Play's UGC policy requires in-app reporting; the Terms and support page promise it on "every chat and profile". Android UI owner |
+| 12 | **Placeholders the owner must fill** — `hey.your-domain.com` (LISTING-COPY, DATA-SAFETY, REVIEW-NOTES), `[Company legal name]` (copyright line), `<phone/code 1,2>`, `<contact …>`, `<hours, time zone>` (REVIEW-NOTES), and the four `.env` legal keys | owner | Open. Each is listed in `docs/trust/CLAIMS-CHECK.md` §6 |

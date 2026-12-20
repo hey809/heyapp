@@ -17,8 +17,16 @@ and that combination has consequences the owner should understand before clickin
    abusive users; every profile, chat, group and individual message can be reported (`POST /api/reports`, up to 20
    messages per report, and the reporter is told the disclosed messages go to the operator in readable form); every
    user can be blocked (`POST /api/users/{id}/block`); the operator reviews reports and can suspend an account
-   (`python -m app.tools.reports`, or the review site at `/admin`); a suspended account is signed out and told why
-   (403 `"This account has been suspended."`, socket close 4403). That is exactly the set of four things Play's
+   (`python -m app.tools.reports list|show|resolve --ban` — the `/admin` review site handles **verification** reviews
+   only, not reports: `server/app/routers/admin.py` has no report view); a suspended account is signed out and told
+   that it is suspended (403 `"This account has been suspended."`, socket close 4403) — it is not told the reason.
+
+   ⛔ **Re-checked 20 Dec 2026: the server and the iPhone app have Report; the Android app does not.** Android has
+   Block (chat menu, profile) but no Report screen and no call to `POST /api/reports`. Until the Android UI owner adds
+   it, every "can be reported" sentence in this file is true of iPhone only, and the Android build fails Play's UGC
+   requirement for "an in-app system for reporting and blocking objectionable UGC and users"
+   ([Play UGC policy](https://support.google.com/googleplay/android-developer/answer/9876937)). Do not answer the
+   IARC moderation question for Android until it ships. `PRE-SUBMIT.md` #11. That is exactly the set of four things Play's
    User Generated Content policy and App Store guideline 1.2 ask for: a published content policy, in-app reporting,
    in-app blocking, and acting on reports.
 
@@ -65,7 +73,7 @@ What exists instead: our Terms set zero tolerance for objectionable content and 
 group or individual message can be reported from inside the app (a report discloses only the messages the reporter
 chooses, which their own device sends to us in readable form); any user can be blocked, and "Report and block" does
 both at once; reports are reviewed by the operator and an account that breaks the Terms is suspended, after which it
-is signed out and told why. Profiles, group names and group descriptions are not end-to-end encrypted and can be
+is signed out and told it has been suspended. Profiles, group names and group descriptions are not end-to-end encrypted and can be
 acted on directly.
 ```
 
@@ -90,7 +98,19 @@ Interactive elements to expect: **Users Interact** = yes. **Shares Location** = 
 # Part 2 — App Store: the age rating questionnaire
 
 The current questionnaire rates **4+, 9+, 13+, 16+, 18+** — 12+ and 17+ are gone — and the capability answers are
-mandatory.
+mandatory. Apple's notice: *"Provide responses to the updated age rating questions for each of your apps by January
+31, 2026, to avoid an interruption when submitting your app updates in App Store Connect"*
+([Age Rating Updates](https://developer.apple.com/support/upcoming-requirements/requirement-20260131a)). A new app
+record answers them on creation; there is nothing to migrate.
+
+Apple guideline 1.2 asks UGC apps for four things: *"A method for filtering objectionable material from being posted
+to the app; A mechanism to report offensive content and timely responses to concerns; The ability to block abusive
+users from the service; Published contact information"*
+([App Review Guidelines](https://developer.apple.com/app-store/review/guidelines/)). Hey has the last three. For the
+first, message content cannot be filtered by design (end-to-end encrypted); the server-visible text (names, usernames,
+bios, group names and descriptions) is **not** filtered today either. Say so honestly in the review notes if asked;
+a server-side word filter on those fields is the cheap mitigation (requested from the server owner in
+`docs/trust/CLAIMS-CHECK.md`).
 
 | Question | Answer | Reasoning |
 |---|---|---|

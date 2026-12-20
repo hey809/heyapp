@@ -12,7 +12,9 @@ answers, and the legal pages.** If a claim is not in here, do not ship it — ad
 Accuracy outranks persuasiveness. A claim that is 80% as exciting and 100% true is worth more than the reverse,
 because the reverse has a cost that arrives later and all at once.
 
-Everything below was checked against the code at version 8.0 on 18 December 2026. Re-check before each release.
+Everything below was checked against the code at version 8.0 on 18 December 2026, and **re-checked on 20 December
+2026** — the re-check changed four entries (marked *20 Dec*). The claim-by-claim audit of every public text, with
+file:line evidence, is [CLAIMS-CHECK.md](CLAIMS-CHECK.md). Re-check before each release.
 
 ---
 
@@ -45,7 +47,7 @@ Everything below was checked against the code at version 8.0 on 18 December 2026
 
 | Claim | Where it is verified |
 |---|---|
-| **"No ads, no tracking, no analytics, no crash reporting, no third-party SDKs."** | No analytics, Crashlytics, Firebase, Sentry, Mixpanel, Amplitude or AppsFlyer dependency exists in `android/app/build.gradle.kts`, `ios/project.yml` or `server/requirements.txt`. |
+| **"No ads, no tracking, no analytics, no crash reporting."** *(20 Dec: "no third-party SDKs" removed)* | No analytics, Crashlytics, Sentry, Mixpanel, Amplitude or AppsFlyer dependency exists in `android/app/build.gradle.kts`, `ios/project.yml` or `server/requirements.txt`. **But the Android app now links Google's `firebase-messaging`** (`build.gradle.kts:193-194`) for push, started only when the build has Firebase values (`notify/HeyPush.kt`). So "no third-party SDKs" / "no Google code" is **false for Android** — do not say it. iOS: only `swift-sodium` and `WebRTC`. |
 | **"Hey never uploads your address book."** | No contacts permission and no contact-upload endpoint. You find people by @username or invite code. |
 | **"The server stores no location. Place locks never leave your phone."** | No latitude/longitude/coordinate field exists in `app/schemas.py` or `app/models.py`. Coordinates live in `EncryptedSharedPreferences` (Android `security/LocationLock.kt`) or the Keychain (iOS `LocalStores.swift`); the distance check runs on the device. |
 | **"We never store your Aadhaar number or any other full document number."** | `app/verify/store.py` `fingerprint()` stores `HMAC-SHA256(VERIFY_KEY, "type\|country\|NUMBER")`; `VerifyState.id_number_masked` holds at most the last four characters. |
@@ -89,8 +91,13 @@ over. Never imply the app refuses to send.
 
 ### 3. "All three platforms assert the test vectors byte for byte"
 
-**Qualifier: the assertions exist and are pinned to one identical file; the Android and iOS ones have not been
-run yet.**
+*20 Dec: largely resolved.* Android's `HeyProtocolAndroidTest` passed all 18 protocol checks on an emulator through
+the `libsodium.so` the APK ships (CI "Crypto on a real Android", `docs/STATUS.md`), and the iOS CI job runs the
+`Hey` scheme's tests with real Xcode (`.github/workflows/ios.yml:123-129`), which include `ProtocolVectorTests.swift`.
+**Remaining qualifier: CI, not a physical phone.** The text below is the 18 Dec state, kept for the record.
+
+~~**Qualifier: the assertions exist and are pinned to one identical file; the Android and iOS ones have not been
+run yet.**~~
 The Android Linux harness only type-checks `ProtocolVectorChecks.kt` against a libsodium stub and says so in its
 own header: *"It asserts no bytes."* The iOS Linux harness runs `CoreTests.swift` (38 tests, passing) but not
 `ProtocolVectorTests.swift` (18 tests). Running them needs a device or Xcode. Until then, say: *"The
@@ -113,9 +120,9 @@ both halves in the same breath, every time.
 
 ### 6. "Your profile photo is private / you choose who sees it"
 
-**Qualifier: do not say this at all until the gap below is fixed.** See ⛔ #2.
-The only currently honest wording is: *"Your profile photo is visible to signed-in Hey users. The visibility
-setting controls where apps display it."*
+*20 Dec: the gap is fixed — see ⛔ #2.* **Qualifier now: you choose who sees it; it is not end-to-end encrypted.**
+`GET /api/users/{id}/avatar` checks `profile_photo_visibility` (`server/app/routers/auth.py:367-380`) and answers
+404 "No photo." to anyone the setting excludes. The server itself can still open the image, as the policy says.
 
 ### 7. "The server does not know what you say"
 
@@ -170,6 +177,13 @@ keep it in any shorter summary too.
 
 ## ⛔ DO NOT MAKE — not supported by the code today
 
+### 0. "Report anyone, from any chat" — on Android *(20 Dec)*
+
+🚩 **LAUNCH BLOCKER (Play).** The Android app has Block but **no Report** — no screen and no call to
+`POST /api/reports` anywhere in `android/`. iPhone has it (`ios/Hey/UI/Screens/Chat/ChatTools.swift:576`). The Terms
+("Every chat and profile has Report and Block") and the support page promise it on every platform. Fix the app
+(`docs/store/CONFLICTS.md` #10); until then the claim is iPhone-only.
+
 ### 1. "The pair alias is never produced by the server" — as an unqualified claim, while the web app contradicts it
 
 🚩 **LAUNCH BLOCKER.** `app/services.py:21` `new_pair_alias()` generates a random `PAIR-XXXXXXXXXXXX` string per
@@ -191,7 +205,11 @@ in this repository.
 
 ### 2. "You control who can see your profile photo"
 
-🚩 **LAUNCH BLOCKER for this claim.** `GET /api/users/{user_id}/avatar` (`app/routers/auth.py:327`) performs **no
+✅ **RESOLVED 20 Dec (SECURITY-AUDIT H1).** `get_avatar` now applies the visibility setting
+(`server/app/routers/auth.py:367-380`). The claim may be made with QUALIFIED #6's qualifier. Original finding kept
+below for the record.
+
+~~🚩 **LAUNCH BLOCKER for this claim.**~~ `GET /api/users/{user_id}/avatar` (`app/routers/auth.py:327`) performs **no
 visibility check**. `profile_photo_visibility` is applied only where the server *describes* a person
 (`app/services.py:201`, `:277`; `app/routers/groups.py:244`), hiding the `has_avatar` flag. Any signed-in user who
 knows a user id can fetch the image bytes regardless of the setting. The server tests only assert the flag
@@ -202,7 +220,12 @@ Store privacy answers will be read against it. Either add the check to that endp
 
 ### 3. "Push notifications work on Android"
 
-**The Android app has no FCM client.** No Firebase dependency in `android/app/build.gradle.kts`, no
+⚠️ **CHANGED 20 Dec.** The Android app now has an FCM client (`notify/HeyPush.kt`, `notify/HeyMessagingService.kt`,
+`Api.registerPush`), **active only in a build that carries the four `hey.firebase.*` values**. So: say it of a
+Firebase-on build, never of a Firebase-off one — and before a Firebase-on build ships, the privacy policy's "the
+current Android app does not use it yet" must be replaced (`docs/store/CONFLICTS.md` #9). Original finding below.
+
+~~**The Android app has no FCM client.**~~ No Firebase dependency in `android/app/build.gradle.kts`, no
 `google-services.json`, no messaging service in the manifest, and no call to `POST /api/push/register` anywhere in
 the Android source. `notify/HeyNotifications.kt:17` says so itself: *"FCM push (for when the app is killed) is a
 separate future task."* The server side (`app/fcm.py`) is complete and waiting. Today only iOS receives push.

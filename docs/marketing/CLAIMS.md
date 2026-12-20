@@ -18,13 +18,18 @@ two are now stronger, because the 7-day review retention and the 128-number face
 constants (`REVIEW_DAYS`, `TEMPLATE_NUMBERS`) rather than numbers typed into prose. Re-check this register
 after the push settles, because the server was still moving when it was written.
 
+**20 Dec 2026 re-check:** the counts in this register and in `landing.html`, `FAQ.md`, `POSITIONING.md` were
+updated, the keyed-fingerprint sentence now carries its "without the key" qualifier, the landing page's meta
+description no longer implies an ID is required, and the Android server-address and "never compiled" statements were
+corrected. Full audit: [`../trust/CLAIMS-CHECK.md`](../trust/CLAIMS-CHECK.md).
+
 ---
 
 ## Verified by running something
 
 | Claim | How it was checked | Result |
 |---|---|---|
-| "750 server tests" | `cd server && python -m pytest -q tests -p no:cacheprovider` | **750 passed** in 80.7 s |
+| "More than 900 server tests" *(was "750", 18 Dec)* | GitHub Actions `server.yml`, 20 Dec (`docs/STATUS.md`: "901 tests, green on SQLite and PostgreSQL 16") | **901 passed** on both databases. Android: 136 `@Test` in `android/app/src/test`; iPhone: 104 `func test` in `ios/HeyTests` (counted 20 Dec) — copy says "over 130" / "over 100" |
 | "Android, iPhone and server assert byte-identical protocol vectors" | `./tools/check-vectors.sh` | **All three copies identical** (`8b5d2d1f1c75…`) |
 | Android pure-logic checks pass | `/home/claude/kc/run-pure.sh` | **ALL PURE CHECKS PASSED** |
 | Android crypto sources type-check | `/home/claude/kc/run-crypto.sh` | `HeyCrypto.kt` + shared protocol-vector checks type-check |

@@ -124,7 +124,7 @@ review can tell.
 | Who | What they get | What is needed |
 |---|---|---|
 | **Twilio** (US) | Your phone number. Twilio generates, sends and holds the sign-in code | DPA + transfer mechanism (SCCs / UK addendum); India: TRAI DLT entity registration before Indian SMS works at all |
-| **Apple** (APNs) / **Google** (FCM) | Push token, the content-free message alert, and for a call the **caller's display name and account id**. Google: not today — the Android app has no FCM client yet | DPA, transfer mechanism, and a decision on whether a call push naming the caller is acceptable |
+| **Apple** (APNs) / **Google** (FCM) | Push token, the content-free message alert, and for a call the **caller's display name and account id**. Google: in a Firebase-on Android build (client added 19–20 Dec), plus the Firebase installation ID and app version sent by Google's SDK | DPA, transfer mechanism, and a decision on whether a call push naming the caller is acceptable |
 | **Cloudflare / hosting** | Cloudflare terminates TLS: IP addresses, request paths and timing, and the **phone number at sign-in**. Message contents stay sealed. Also supplies the country header | DPA, transfer mechanism |
 | **Google public STUN** (`stun.l.google.com`) | Your **IP address**, by default, on every call | **No contract of any kind.** Either run your own TURN server (`ICE_SERVERS` in `.env`) or get counsel's view on relying on a free public service to carry users' IP addresses |
 
@@ -288,9 +288,11 @@ engineering fixes land. Counsel and the owner should both know these exist.
   on-device-only location still needs declaring in Play's Data safety form and Apple's privacy label — the stores'
   definitions of "collected" differ, and `android/PLAYSTORE.md` currently answers "location never leaves the
   phone".
-- **Android notifications do not go through Google today.** The Android app has no FCM client. The page says so,
-  and that the policy will be updated before it does. **When the Android FCM client ships, publish a new policy
-  version first** — otherwise the page will understate who receives data.
+- **Android notifications through Google — the client now exists (20 Dec).** The Android app has an FCM client,
+  switched on only when the build carries Firebase values (`android/.../notify/HeyPush.kt`). The page still says the
+  Android app does not use it. **Before a Firebase-on build ships, publish a new policy version** — otherwise the
+  page understates who receives data, and breaks its own promise to update first. Proposed wording:
+  `docs/store/CONFLICTS.md` #9. Also add Google (Firebase) to the processor list for the DPA.
 - **Notification previews.** Off by default; when on, the phone adds the sender's name locally. All three pages
   that mentioned notifications now say this, instead of "never who sent it".
 - **Cloudflare** terminates TLS and sees the phone number at sign-in. Disclosed, with the note that Cloudflare's

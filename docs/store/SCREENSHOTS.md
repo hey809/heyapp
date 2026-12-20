@@ -78,6 +78,37 @@ that one `PLAYSTORE.md` has right.)
   contrast. At thumbnail size in search results the caption is often more legible than the UI behind it — write it to
   be read on its own.
 
+### What the CI screenshots are good for — and why none of them can be uploaded as-is
+
+Since 19–20 Dec every push produces screenshots of both apps (`docs/STATUS.md`):
+
+| | Where | What it captures |
+|---|---|---|
+| Android | `android.yml` → "Crypto on a real Android" job → artifact **`android-screenshots`** (made by `tools/android-screens.sh`) | launch, sign-up phone/number/terms/code, date-of-birth picker, profile, PIN, the app, each tab, the ⋮ menu, Find people, New chat, Settings, an empty chat, a sent message, and launch at large text — PNG plus the UI tree (what TalkBack reads) |
+| iPhone | `ios.yml` → artifacts **`ios-screenshots`** (`tools/ios-screens.sh`, normal and largest text) and the walk's screenshots exported from `walk.xcresult` (`ios/HeyUITests/SignUpWalkTests.swift`) | launch, phone filled, profile filled, the chats list, each tab, a chat after sending "Message yourself" |
+
+**Use them for:** choosing frames (they show exactly what each screen looks like in the current build), checking that
+every screen in §3 actually exists and is reachable, catching truncation at large text before you design around it,
+and the accessibility record. They are the fastest way to plan the shoot without a phone.
+
+**Do not upload them.** Every one of them is disqualified by at least one of these:
+
+1. **They are debug builds against a throwaway CI server with `DEMO_OTP` on.** The Android code step shows the demo
+   code and "Skip for now" (the §2 rule above), and a debug Android build always shows the server-address row
+   (`SignIn.kt:572` — `BuildConfig.DEBUG` forces it). A reviewer comparing that with the release build sees a screen
+   that does not exist.
+2. **Wrong sizes.** The emulator and the runner's simulator are whatever the CI image carries; none is 1080 × 1920
+   (Play) or 1206 × 2622 / 1320 × 2868 (App Store). Re-shoot at the sizes in §1.
+3. **Content.** Names like "Message yourself" with no second person, empty chat lists and the CI phone number make
+   poor marketing and §3's key frames (the Line page, permissions, view-once, verification explainer) are not in the
+   walks at all.
+
+**How to get store frames with the least effort:** sign two fictional review accounts into a **release-configured**
+build (server address built in, `DEMO_OTP=false` on the server, §2), seed one believable chat, and capture §3's eight
+screens on a device or simulator at the §1 sizes — then composite the captions. If someone extends the walks to do
+this automatically, they need a release-like build flavour and a server with `DEMO_OTP` off plus the two
+`REVIEW_PHONE` accounts; that is a CI change for the Android/iOS owners, not a docs one.
+
 ---
 
 ## 3. The order

@@ -7,6 +7,11 @@ Written for Hey **8.0** — Android `versionCode 18` / `versionName "8.0"`, iOS 
 `CURRENT_PROJECT_VERSION 19` (both read from `android/app/build.gradle.kts` and `ios/project.yml`), against server
 8.0, with the biometric consent version **2026-11** (`CONSENT_VERSION` in `server/app/routers/verify.py`).
 
+**One build decision changes several answers: is the Android bundle built with Firebase (push) or without?** The
+Android app now contains Firebase Cloud Messaging, started only when the build has the four `hey.firebase.*`
+values. `DATA-SAFETY.md`, `LISTING-COPY.md` and `REVIEW-NOTES.md` give both versions; a Firebase-on bundle also needs a
+new privacy-policy version first (`CONFLICTS.md` #9).
+
 **Read the legal page version off the server, not off this pack.** `LEGAL_VERSIONS` in
 `server/app/routers/legal.py` is a pair of **dates**, and it was being changed while this was written (it read
 `2026-12-16` and moved to `2026-12-18`). Whatever `GET /api/legal/version` answers on the day is the string the app
@@ -23,6 +28,7 @@ records and the string to quote; the only fixed rule is that it is a date and ne
 | [`REVIEW-NOTES.md`](REVIEW-NOTES.md) | What the human reviewer reads, both stores | Play Console → App access + Notes; ASC → App Review Information |
 | [`PRE-SUBMIT.md`](PRE-SUBMIT.md) | The ordered checklist to work down before pressing Submit | — |
 | [`CONFLICTS.md`](CONFLICTS.md) | Places where the code, the privacy policy and the store docs disagree, and which one is wrong | — read this before filling in Data safety |
+| [`../trust/CLAIMS-CHECK.md`](../trust/CLAIMS-CHECK.md) | Every public claim (store, legal pages, in-app copy, trust, marketing) checked against the code on 20 Dec 2026, with file:line evidence and the fix | — the audit behind this pack |
 
 ## What stays where it already is
 
@@ -48,8 +54,8 @@ explicitly rather than quietly disagreeing.
    journalist is the whole brand.
 3. **No forward-secrecy claim.** Hey does not use a double ratchet yet; the app says so on its own Line page. The
    listing must not say or imply otherwise.
-4. **The limitations are in the listing, not hidden from it.** No push on Android, no backups, calls that end when
-   you leave the app, English only. A one-star review that says "notifications don't work" costs more than the
+4. **The limitations are in the listing, not hidden from it.** No push on a Firebase-off Android build, no backups,
+   Android calls that end when you leave the app, English only. A one-star review that says "notifications don't work" costs more than the
    installs the omission would have won.
 5. **Nothing that names a competitor.** No "WhatsApp" or "Signal" in any field — Apple rejects trademark use in
    metadata and Play's Misrepresentation policy covers it too.
