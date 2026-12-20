@@ -413,11 +413,16 @@ fun ChatScreen(vm: HeyViewModel, userId: String) {
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             Icon(Icons.Outlined.Lock, contentDescription = null, tint = HeyColors.Slate, modifier = Modifier.size(12.dp))
-                            T(
-                                if (self) "Notes, links and files only your devices can read" else "End-to-end encrypted with $first",
-                                size = HeyType.Caption, color = HeyColors.Slate, align = TextAlign.Center,
-                            )
-                            if (alias != null) T(alias, size = HeyType.Caption, family = Mono, color = HeyColors.Ink, maxLines = 1)
+                            // Night 2 (walk 35-peer-chat.png): the pair alias sat to the right of the sentence in the same
+                            // row, and on a 320 dp phone the sentence took the whole width — the alias, the thing to compare
+                            // in person, was not shown at all. It goes under the sentence, as on iPhone.
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                T(
+                                    if (self) "Notes, links and files only your devices can read" else "End-to-end encrypted with $first",
+                                    size = HeyType.Caption, color = HeyColors.Slate, align = TextAlign.Center,
+                                )
+                                if (alias != null) T(alias, size = HeyType.Caption, family = Mono, color = HeyColors.Ink, maxLines = 1)
+                            }
                         }
                         if (reissued) {
                             Row(
@@ -667,7 +672,8 @@ private fun LockLine(text: String) {
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Icon(Icons.Outlined.Lock, contentDescription = null, tint = HeyColors.Slate, modifier = Modifier.size(12.dp))
-        T(text, size = HeyType.Caption, color = HeyColors.Slate, maxLines = 1)
+        // Two lines, not one: at 320 dp "…only you and Meera can read this" was cut to "can read t…" (walk 35).
+        T(text, size = HeyType.Caption, color = HeyColors.Slate, maxLines = 2)
     }
 }
 

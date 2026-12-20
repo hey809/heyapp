@@ -609,7 +609,7 @@ fun MeScreen(vm: HeyViewModel) {
                 Icon(Icons.Outlined.Phone, contentDescription = null, tint = HeyColors.Slate, modifier = Modifier.size(HeySpace.Icon))
                 Column(Modifier.weight(1f)) {
                     T(me.phone, size = 15.sp, family = Mono, color = HeyColors.Ink, maxLines = 1)
-                    T("Mobile · only your connections can call you", size = HeyType.Secondary, color = HeyColors.Slate, maxLines = 1)
+                    T("Mobile · only your connections can call you", size = HeyType.Secondary, color = HeyColors.Slate, lineHeight = 19.sp) // wraps: at 320 dp it was cut to "…can…" (walk 40)
                 }
             }
             SettingsRow(Icons.Outlined.QrCode2, "Invite code & QR", onClick = openCode)
