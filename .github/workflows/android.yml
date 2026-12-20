@@ -13,9 +13,9 @@ name: Android
 on:
   push:
     branches: [main]
-    paths: ['android/**', 'tools/android-screens.sh', '.github/workflows/android.yml']
+    paths: ['android/**', 'tools/android-screens.sh', 'server/tools/e2e_*.py', '.github/workflows/android.yml']
   pull_request:
-    paths: ['android/**', 'tools/android-screens.sh', '.github/workflows/android.yml']
+    paths: ['android/**', 'tools/android-screens.sh', 'server/tools/e2e_*.py', '.github/workflows/android.yml']
   workflow_dispatch:
     inputs:
       release:
@@ -250,6 +250,13 @@ jobs:
             nohup python -m uvicorn app.main:app --host 0.0.0.0 --port 8000 > /tmp/heyci/server.log 2>&1 &
           for i in $(seq 1 30); do curl -sf localhost:8000/api/health >/dev/null && break; sleep 1; done
           curl -s localhost:8000/api/health || { echo "::warning::CI server did not start"; tail -30 /tmp/heyci/server.log; }
+          # Two scripted people for the walk to meet (server/tools/e2e_peer.py): @peer_asks asks the walk's user
+          # (@asha_ci, made by tools/android-screens.sh) to connect, @peer_accepts accepts requests; both send sealed
+          # greetings and seal a reply to every message they open. They keep answering for the rest of the job.
+          python tools/e2e_peer.py --check-vectors | tail -1
+          nohup python tools/e2e_peer.py --server http://127.0.0.1:8000 --target asha_ci --minutes 58 --interval 3 \
+            --status /tmp/heyci/peer-status.json > /tmp/heyci/peer.log 2>&1 &
+          sleep 5; cat /tmp/heyci/peer.log || true
 
       - name: Enable KVM
         # Without this the emulator falls back to software rendering and takes far longer, or times out.
@@ -300,7 +307,12 @@ jobs:
         # printed here too (base64, between markers) so they can be read from the log alone.
         if: always()
         run: |
-          echo "::group::CI server log (last 60 lines)"; tail -60 /tmp/heyci/server.log 2>/dev/null; echo "::endgroup::"
+          # The peers poll every 3 s, so the plain tail of the server log is all 200s; errors are shown first.
+          echo "::group::CI server log: errors and non-2xx answers"; { grep -vE '" 20[0-9] ' /tmp/heyci/server.log 2>/dev/null | tail -150; } || true; echo "::endgroup::"
+          echo "::group::CI server log (last 60 lines)"; tail -60 /tmp/heyci/server.log 2>/dev/null || true; echo "::endgroup::"
+          echo "::group::Scripted peers (server/tools/e2e_peer.py)"; cat /tmp/heyci/peer.log 2>/dev/null || true; echo; cat /tmp/heyci/peer-status.json 2>/dev/null || true; echo "::endgroup::"
+          # The walk's own summary of steps whose control was missing (soft failures), outside any group.
+          grep -E '\[screens\] (SUMMARY|MISSING)' screens/walk.log 2>/dev/null || true
           ls -la screens 2>/dev/null || { echo "no screenshots"; exit 0; }
           for f in screens/*.png; do echo "=====SHOT $(basename "$f")====="; base64 -w 76 "$f"; echo "=====END====="; done
 

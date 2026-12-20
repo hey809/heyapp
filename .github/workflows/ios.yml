@@ -18,9 +18,9 @@ name: iOS
 on:
   push:
     branches: [main]
-    paths: ['ios/**', 'codemagic.yaml', '.github/workflows/ios.yml']
+    paths: ['ios/**', 'codemagic.yaml', 'server/tools/e2e_*.py', '.github/workflows/ios.yml']
   pull_request:
-    paths: ['ios/**', 'codemagic.yaml', '.github/workflows/ios.yml']
+    paths: ['ios/**', 'codemagic.yaml', 'server/tools/e2e_*.py', '.github/workflows/ios.yml']
   workflow_dispatch:
     inputs:
       testflight:
@@ -172,6 +172,13 @@ jobs:
             nohup python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 > /tmp/heyci/server.log 2>&1 &
           for i in $(seq 1 30); do curl -sf localhost:8000/api/health >/dev/null && break; sleep 1; done
           curl -s localhost:8000/api/health || { echo "::warning::CI server did not start"; tail -30 /tmp/heyci/server.log; }
+          # Two scripted people for the walk to meet (server/tools/e2e_peer.py): @peer_asks asks the walk's user
+          # (@ravi_ios_ci, made by SignUpWalkTests) to connect, @peer_accepts accepts requests; both send sealed
+          # greetings and seal a reply to every message they open. They keep answering for the rest of the job.
+          python tools/e2e_peer.py --check-vectors | tail -1
+          nohup python tools/e2e_peer.py --server http://127.0.0.1:8000 --target ravi_ios_ci --minutes 45 --interval 3 \
+            --status /tmp/heyci/peer-status.json > /tmp/heyci/peer.log 2>&1 &
+          sleep 5; cat /tmp/heyci/peer.log || true
 
       - name: Sign-up walk (XCUITest) with screenshots
         # HeyUITests/SignUpWalkTests.swift. Its screenshots are exported from the result bundle and printed into
@@ -187,7 +194,7 @@ jobs:
             -clonedSourcePackagesDirPath "$SPM_DIR" \
             -resultBundlePath walk.xcresult \
             CODE_SIGNING_ALLOWED=NO \
-            test 2>&1 | tee walk.log | grep -E "error:|XCTAssert|failed|Test Case .* (passed|failed)|TEST (SUCCEEDED|FAILED)" || true
+            test 2>&1 | tee walk.log | grep -E "error:|XCTAssert|failed|WALK (MISSING|SUMMARY|NOTE)|Test Case .* (passed|failed)|TEST (SUCCEEDED|FAILED)" || true
           mkdir -p walkshots/raw
           xcrun xcresulttool export attachments --path walk.xcresult --output-path walkshots/raw || echo "attachment export failed"
           python3 - <<'PY'
@@ -210,7 +217,11 @@ jobs:
             j="${f%.png}.jpg"; sips -Z 1300 -s format jpeg -s formatOptions 70 "$f" --out "$j" >/dev/null 2>&1 || continue
             echo "=====SHOT $(basename "$j")====="; base64 -b 76 -i "$j"; echo "=====END====="
           done
+          # The peers poll every 3 s, so the plain tail of the server log is all 200s; errors are shown first.
+          echo "::group::CI server log: errors and non-2xx answers"; grep -vE '" 20[0-9] ' /tmp/heyci/server.log | tail -150 || true; echo "::endgroup::"
           echo "server log tail:"; tail -40 /tmp/heyci/server.log || true
+          echo "::group::Scripted peers (server/tools/e2e_peer.py)"; cat /tmp/heyci/peer.log 2>/dev/null || true; echo; cat /tmp/heyci/peer-status.json 2>/dev/null || true; echo "::endgroup::"
+          grep -E "WALK (MISSING|SUMMARY|NOTE)" walk.log || true
           grep -q "TEST SUCCEEDED" walk.log
 
       - name: Show the errors plainly

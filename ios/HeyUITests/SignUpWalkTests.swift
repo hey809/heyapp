@@ -8,6 +8,13 @@ import XCTest
 ///
 /// The walk is deliberately forgiving: a step that cannot find its control records a screenshot and an issue,
 /// and the walk carries on, so one changed label costs one screen, not the whole run.
+///
+/// Then other people (`walkWithPeers`): ios.yml runs server/tools/e2e_peer.py on the same server — two scripted
+/// users with real keys. @peer_asks has asked this user to connect; @peer_accepts accepts any request and seals a
+/// reply to every message. The walk accepts one, connects with the other, opens the chat, sends a message, waits for
+/// the reply to open on this phone, then visits the profile, locks and unlocks Hey with the PIN, and signs out.
+/// Those steps are softer still: a missing control is a "missing-…" screenshot and a "WALK MISSING" line in the log
+/// (summed up at the end), never a test failure. Only the app no longer running (a crash) fails the test.
 final class SignUpWalkTests: XCTestCase {
     private var app: XCUIApplication!
     private var step = 0
@@ -61,7 +68,8 @@ final class SignUpWalkTests: XCTestCase {
         tap(["Not now"], "notifications", wait: 10)
         shot("chats")
 
-        for tab in ["Groups", "Calls", "Settings", "Chats"] {
+        // iOS has four tabs (RootView.MainView); Settings is in the ⋮ menu, visited in walkWithPeers.
+        for tab in ["Groups", "People", "Calls", "Chats"] {
             if app.buttons[tab].firstMatch.waitForExistence(timeout: 3) {
                 app.buttons[tab].firstMatch.tap()
                 shot("tab-\(tab.lowercased())")
@@ -75,6 +83,214 @@ final class SignUpWalkTests: XCTestCase {
         tap(["Send"], "chat-sent", wait: 5)
         sleep(3)
         shot("chat-after-send")
+
+        walkWithPeers()
+    }
+
+    // MARK: - other people (server/tools/e2e_peer.py)
+
+    private let peerA = (name: "Meera Peer", username: "peer_accepts")  // accepts requests, replies to messages
+    private let peerB = (name: "Kiran Peer", username: "peer_asks")     // has asked this user to connect
+    private var missing: [String] = []
+
+    private func walkWithPeers() {
+        backToTabs()
+
+        // 1. People: Kiran's request is waiting. Accept it (found by username, so the button is the row's own).
+        softTap(["People"], "people-tab")
+        sleep(2)
+        shot("people-requests")
+        if search(peerB.username) {
+            shot("people-search-asks")
+            rowAction(peerB.name, button: "Accept", step: "accept-request")
+        }
+
+        // 2. Find Meera, connect, look at her profile.
+        if search(peerA.username) {
+            shot("people-search-accepts")
+            rowAction(peerA.name, button: "Connect", step: "connect")
+            if let row = element(containing: peerA.name, wait: 3) {
+                row.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0.5)).tap()
+                sleep(2)
+                shot("peer-profile")
+                softTap(["Back"], "back-from-peer-profile", shotAfter: false)
+            } else { soft("peer-profile") }
+        }
+        dismissKeyboard()
+
+        // 3. Meera accepts within seconds and sends a sealed greeting; both new chats show in the list.
+        sleep(8)
+        softTap(["Chats"], "chats-tab", shotAfter: false)
+        sleep(3)
+        shot("chats-with-peers")
+
+        // 4. Open Meera's chat, write, send, and wait for her sealed reply to open on this phone.
+        if let row = element(containing: peerA.name, wait: 10) {
+            row.tap()
+            sleep(3)
+            shot("peer-chat")
+            if softType(into: "Message", "Hello Meera, this is the CI iPhone") { softTap(["Send"], "peer-chat-sent") }
+            if element(containing: "Got it", wait: 25) != nil { shot("peer-chat-reply") } else { soft("peer-reply-not-shown") }
+            backToTabs()
+        } else {
+            soft("peer-chat")
+        }
+
+        // 5. My profile.
+        if openMenuItem("My profile", step: "my-profile") { sleep(2); shot("my-profile"); backToTabs() }
+
+        // 6. Lock and unlock: App lock ▸ Immediately, leave Hey, come back, type the PIN.
+        if openMenuItem("Settings", step: "settings") {
+            sleep(2)
+            shot("settings")
+            if let lock = scrollTo(prefix: "App lock") {
+                lock.tap()
+                sleep(2)
+                shot("app-lock")
+                if let now = element(containing: "Immediately", wait: 4) { now.tap(); sleep(1); shot("app-lock-immediately") }
+                else { soft("lock-immediately") }
+            } else { soft("app-lock") }
+        }
+        backToTabs()
+        XCUIDevice.shared.press(.home)
+        sleep(3)
+        app.activate()
+        sleep(3)
+        shot("locked")
+        if element(containing: "Enter your PIN", wait: 5) != nil {
+            enterPin("1357")
+            let unlock = app.buttons["Unlock"].firstMatch
+            if unlock.exists && unlock.isHittable && unlock.isEnabled { unlock.tap() }
+            sleep(2)
+            if element(containing: "Enter your PIN", wait: 1) != nil { soft("still-locked") } else { shot("unlocked") }
+        } else {
+            soft("lock-screen")
+        }
+
+        // 7. Sign out (last: it ends the session). Settings ▸ Sign out ▸ confirm in the alert.
+        backToTabs()
+        if openMenuItem("Settings", step: "settings-for-sign-out") {
+            sleep(2)
+            if let out = scrollTo(prefix: "Sign out") {
+                out.tap()
+                sleep(1)
+                shot("sign-out-confirm")
+                let confirm = app.alerts.buttons["Sign out"].firstMatch
+                if confirm.waitForExistence(timeout: 4) { confirm.tap() } else { soft("sign-out-confirm-button") }
+                sleep(4)
+                shot("signed-out")
+                if find(["Create account", "Log in"], wait: 8) == nil { soft("welcome-after-sign-out") }
+            } else { soft("sign-out") }
+        }
+
+        print("WALK SUMMARY: " + (missing.isEmpty ? "every peer step found its control" : "missing: " + missing.joined(separator: ", ")))
+        // The one hard failure: Hey is no longer running, i.e. it crashed somewhere in the walk.
+        XCTAssertEqual(app.state, .runningForeground, "Hey is not running at the end of the walk (crash?)")
+    }
+
+    /// A step whose control is not there: screenshot + a log line, and the walk carries on (no test failure).
+    private func soft(_ step: String) {
+        missing.append(step)
+        print("WALK MISSING: \(step)")
+        shot("missing-\(step)")
+    }
+
+    private func softTap(_ labels: [String], _ step: String, wait: TimeInterval = 6, shotAfter: Bool = true) {
+        guard let e = find(labels, wait: wait) else { soft(step); return }
+        e.tap()
+        sleep(2)
+        if shotAfter { shot(step) }
+    }
+
+    private func softType(into label: String, _ text: String) -> Bool {
+        let candidates = [app.textFields[label].firstMatch, app.textViews[label].firstMatch]
+        for _ in 0..<15 {
+            if let f = candidates.first(where: { $0.exists && $0.isHittable }) {
+                f.tap()
+                f.typeText(text)
+                return true
+            }
+            usleep(400_000)
+        }
+        soft("field-\(label.lowercased())")
+        return false
+    }
+
+    /// Any element whose label contains `text` (rows combine their texts into one label: "Meera Peer, @peer_accepts, …").
+    private func element(containing text: String, wait: TimeInterval) -> XCUIElement? {
+        let q = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", text))
+        let deadline = Date().addingTimeInterval(wait)
+        repeat {
+            let e = q.firstMatch
+            if e.exists && e.isHittable { return e }
+            usleep(400_000)
+        } while Date() < deadline
+        return nil
+    }
+
+    /// A settings row (label "App lock, After 1 minute"), scrolling down until it is on screen.
+    private func scrollTo(prefix: String) -> XCUIElement? {
+        let q = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@ OR label BEGINSWITH %@", prefix, prefix + ","))
+        for _ in 0..<8 {
+            let e = q.firstMatch
+            if e.exists && e.isHittable { return e }
+            app.swipeUp()
+            usleep(500_000)
+        }
+        return nil
+    }
+
+    /// Clears the People search field and types `text`. False (with a soft miss) if there is no field.
+    private func search(_ text: String) -> Bool {
+        var field = app.textFields.matching(NSPredicate(format: "placeholderValue == %@", "Search name, @username, company")).firstMatch
+        if !field.waitForExistence(timeout: 4) { field = app.textFields.firstMatch }
+        guard field.waitForExistence(timeout: 2) else { soft("people-search-field"); return false }
+        field.tap()
+        if let current = field.value as? String, !current.isEmpty, current != "Search name, @username, company" {
+            field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: current.count))
+        }
+        field.typeText(text)
+        sleep(3)
+        return true
+    }
+
+    /// Taps a row's trailing button ("Connect", "Accept"): by its own label if it is exposed separately, else at the
+    /// row's trailing edge, where it is drawn (the row combines its children into one accessibility element).
+    private func rowAction(_ name: String, button: String, step: String) {
+        let own = app.buttons[button].firstMatch
+        if own.waitForExistence(timeout: 3) && own.isHittable {
+            print("WALK NOTE: \(step): '\(button)' is its own accessibility element")
+            own.tap()
+        } else if let row = element(containing: name, wait: 3) {
+            // Evidence for VoiceOver too: if this branch runs, the button is merged into the row's label.
+            print("WALK NOTE: \(step): no separate '\(button)' button; row label is '\(row.label)' — tapping its trailing edge")
+            row.coordinate(withNormalizedOffset: CGVector(dx: 0.88, dy: 0.5)).tap()
+        } else {
+            soft(step)
+            return
+        }
+        sleep(3)
+        shot(step)
+    }
+
+    /// ⋮ ("More options") on the current tab, then one of its items.
+    private func openMenuItem(_ item: String, step: String) -> Bool {
+        guard let menu = find(["More options"], wait: 5) else { soft("menu-for-\(step)"); return false }
+        menu.tap()
+        sleep(1)
+        guard let e = find([item], wait: 4) else { soft(step); return false }
+        e.tap()
+        return true
+    }
+
+    /// Back to the tab bar: Back buttons until the Chats tab is on screen (at most four).
+    private func backToTabs() {
+        dismissKeyboard()
+        for _ in 0..<4 {
+            if app.tabBars.buttons["Chats"].firstMatch.exists && app.tabBars.buttons["Chats"].firstMatch.isHittable { return }
+            let back = app.buttons["Back"].firstMatch
+            if back.exists && back.isHittable { back.tap(); sleep(1) } else { break }
+        }
     }
 
     // MARK: - helpers

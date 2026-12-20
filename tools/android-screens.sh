@@ -5,8 +5,13 @@
 # and a UI tree dump to android/screens/. It never fails the build: a screenshot is a bonus, not a gate.
 #
 # What it does: install the debug APK, open Hey, capture the first screen, then walk the first-run flow by
-# tapping buttons found by their on-screen text (via uiautomator), capturing after each step. No server is
-# reachable from CI, so screens past "enter your phone number" are not reachable here.
+# tapping buttons found by their on-screen text (via uiautomator), capturing after each step.
+#
+# With HEY_CI_SERVER=1 (android.yml runs a throwaway server, and server/tools/e2e_peer.py on it) the walk signs a
+# real account up, then does what people do with OTHER people: accepts @peer_asks's connection request, finds
+# @peer_accepts and connects, opens the chat, sends a message and screenshots the peer's sealed reply; then the
+# profile, settings, locking and unlocking with the PIN, and signing out. A control that is not on screen costs
+# one "missing-…" screenshot and a line in the summary at the end; the walk carries on.
 
 set -u
 OUT=screens
@@ -14,7 +19,7 @@ mkdir -p "$OUT"
 APK=app/build/outputs/apk/debug/app-debug.apk
 PKG=co.peacehaven.hey
 
-log() { echo "[screens] $*"; }
+log() { echo "[screens] $*"; echo "[screens] $*" >> "$OUT/walk.log"; }
 
 if [ ! -f "$APK" ]; then
   log "no debug APK at $APK — building it"
@@ -106,6 +111,151 @@ for n in re.findall(r"<node [^>]*>", sys.stdin.read()):
   adb shell input tap $coords
 }
 
+# ---- forgiving steps: a missing control = a "missing-<name>" screenshot + a line in the summary, never a stop ----
+MISSING=""
+missing() { log "MISSING: $1"; MISSING="$MISSING $1"; shot "missing-$1" 1; }
+step() { tap_text "$2" || { missing "$1"; return 1; }; }
+back() { adb shell input keyevent KEYCODE_BACK; sleep "${1:-2}"; }
+hide_keyboard() { adb shell dumpsys input_method | grep -q 'mInputShown=true' && adb shell input keyevent KEYCODE_BACK; sleep 1; }
+
+# Swipe the content up by about half a screen (for rows further down a scrolling screen).
+swipe_up() {
+  local size w h
+  size=$(adb shell wm size 2>/dev/null | grep -oE '[0-9]+x[0-9]+' | tail -1)
+  w=${size%x*}; h=${size#*x}; [ -n "$w" ] && [ -n "$h" ] || { w=1080; h=1920; }
+  adb shell input swipe $((w / 2)) $((h * 3 / 4)) $((w / 2)) $((h / 4)) 300; sleep 1
+}
+
+# Like `step`, but scrolls down (up to 6 swipes) until the control is on screen.
+step_scroll() {
+  local i
+  for i in 1 2 3 4 5 6 7; do
+    tap_text "$2" && return 0
+    [ "$i" -lt 7 ] && swipe_up
+  done
+  missing "$1"; return 1
+}
+
+# Taps the LAST node matching the regex: a confirm dialog's button comes after the row that opened it.
+tap_last() {
+  local re="$1" coords
+  adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1 || return 1
+  coords=$(adb exec-out cat /sdcard/ui.xml 2>/dev/null | python3 -c '
+import re, sys
+xml = sys.stdin.read(); pat = re.compile(sys.argv[1], re.I); last = None
+for m in re.finditer(r"<node [^>]*>", xml):
+    n = m.group(0)
+    t = (re.search(r"\btext=\"([^\"]*)\"", n) or [None, ""])[1]
+    d = (re.search(r"content-desc=\"([^\"]*)\"", n) or [None, ""])[1]
+    b = re.search(r"bounds=\"\[(\d+),(\d+)\]\[(\d+),(\d+)\]\"", n)
+    if b and (pat.search(t) or pat.search(d)):
+        x1, y1, x2, y2 = map(int, b.groups()); last = ((x1 + x2) // 2, (y1 + y2) // 2)
+if last: print(*last)
+' "$re")
+  [ -n "$coords" ] || { log "no element matching /$re/"; return 1; }
+  log "tap (last) /$re/ at $coords"
+  adb shell input tap $coords
+}
+
+# True if some node's text or content-desc matches the regex.
+on_screen() {
+  adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1 || return 1
+  adb exec-out cat /sdcard/ui.xml 2>/dev/null | python3 -c '
+import re, sys
+xml = sys.stdin.read(); pat = re.compile(sys.argv[1], re.I)
+vals = re.findall(r"(?:text|content-desc)=\"([^\"]*)\"", xml)
+sys.exit(0 if any(pat.search(v) for v in vals) else 1)
+' "$1"
+}
+
+# Other people: server/tools/e2e_peer.py runs two scripted users on the CI server. @peer_asks has asked this user to
+# connect; @peer_accepts accepts any request and answers every message with a sealed reply.
+PEER_A_NAME='Meera Peer'; PEER_A_USER='peer_accepts'
+
+# Back to the tab bar from wherever the walk is (BACK on a tab itself would close the app, so look first).
+to_tabs() {
+  local i
+  for i in 1 2 3 4; do on_screen '^people$' && return 0; back; done
+  log "tab bar not found; reopening Hey"
+  adb shell am start -n "$PKG/.MainActivity" >/dev/null 2>&1; sleep 4
+}
+
+peer_walk() {
+  log "peers: connections and a real conversation"
+  hide_keyboard
+  to_tabs
+  # 1. People: Kiran's request is waiting. Accept it.
+  step people-tab '^people$' && shot people-requests 4
+  step accept-request '^accept$' && shot request-accepted 4
+  # 2. Find Meera by username and connect; look at her profile.
+  if step people-search '^search name'; then
+    sleep 1; adb shell input text "$PEER_A_USER"; sleep 4
+    hide_keyboard
+    shot people-search-peer 1
+    step connect '^connect$' && shot connect-sent 3
+    if step peer-profile "^$PEER_A_NAME\$"; then shot peer-profile 3; back; fi
+  fi
+  # 3. Meera accepts within seconds and sends a sealed greeting: the chat list shows both new conversations.
+  sleep 8
+  step chats-tab '^chats$' && shot chats-with-peers 4
+  # 4. Open Meera's chat (from the list, or from New chat ▸ Your connections), write, send, wait for her reply.
+  if tap_text "^$PEER_A_NAME" || { tap_text '^new chat$' && sleep 2 && tap_text "^$PEER_A_NAME"; }; then
+    shot peer-chat 4
+    if step peer-message-field '^message$'; then
+      adb shell input text 'Hello%sMeera,%sthis%sis%sthe%sCI%semulator'
+      shot peer-chat-typed 1
+      step peer-send '^send' && shot peer-chat-sent 3
+      hide_keyboard
+      # The reply is sealed by the peer on the server's side of the world and must be opened by this phone.
+      for i in 1 2 3 4 5 6; do on_screen '^Got it' && break; sleep 3; done
+      if on_screen '^Got it'; then shot peer-chat-reply 1; else missing peer-reply-not-shown; fi
+    fi
+  else
+    missing peer-chat
+  fi
+  to_tabs
+  # 5. My profile.
+  if step menu-for-profile '^more options$'; then sleep 1; step my-profile '^my profile$' && shot my-profile 3; fi
+  to_tabs
+  # 6. Lock and unlock: App lock ▸ Immediately, leave the app, come back, type the PIN.
+  if step menu-for-lock '^more options$'; then
+    sleep 1
+    if step settings-for-lock '^settings$'; then
+      shot settings-top 2
+      if step_scroll app-lock '^app lock$'; then
+        shot app-lock 2
+        step lock-immediately '^immediately$' && shot app-lock-immediately 1
+      fi
+    fi
+  fi
+  to_tabs
+  adb shell input keyevent KEYCODE_HOME; sleep 3
+  adb shell am start -n "$PKG/.MainActivity" >/dev/null 2>&1
+  shot locked 4
+  if on_screen '^enter your pin$'; then
+    # The LAST "1": an unread badge under the lock screen can also read "1", and the keypad is drawn on top.
+    for d in 1 3 5 7; do tap_last "^$d\$"; done
+    on_screen '^enter your pin$' && tap_text '^unlock$'
+    sleep 2
+    if on_screen '^enter your pin$'; then missing still-locked; else shot unlocked 2; fi
+  else
+    missing lock-screen
+  fi
+  to_tabs
+  # 7. Sign out (last: it ends the session). Settings ▸ Sign out ▸ confirm.
+  if step menu-for-sign-out '^more options$'; then
+    sleep 1
+    if step settings-for-sign-out '^settings$'; then
+      if step_scroll sign-out '^sign out$'; then
+        shot sign-out-confirm 2
+        tap_last '^sign out$' || missing sign-out-confirm-button
+        shot signed-out 5
+        on_screen '^create account$|^log in$' || missing welcome-after-sign-out
+      fi
+    fi
+  fi
+}
+
 adb shell am start -W -n "$PKG/.MainActivity" >/dev/null 2>&1
 shot launch 6
 
@@ -179,6 +329,9 @@ if [ "${HEY_CI_SERVER:-}" = "1" ]; then
     fi
   fi
   log "sign-up walk finished"
+  peer_walk
+  log "peer walk finished"
+  if [ -n "$MISSING" ]; then log "SUMMARY: steps whose control was not found:$MISSING"; else log "SUMMARY: every step found its control"; fi
   exit 0
 fi
 
