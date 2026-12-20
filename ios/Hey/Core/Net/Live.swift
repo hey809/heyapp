@@ -278,13 +278,29 @@ final class Live: NSObject, URLSessionWebSocketDelegate, @unchecked Sendable {
                 closeCode: (t as? URLSessionWebSocketTask)?.closeCode.rawValue ?? 0)
     }
 
-    private func dropped(_ t: URLSessionTask, rejected: Bool) {
+    /**
+     * Night 2 (server V1: re-registering the identity closes sockets opened with the old token version, 4401): a
+     * refusal only says the session ended if the socket was opened with the token in use NOW. One opened with a token
+     * that has since been replaced (the sign-in token, before the keys were registered) is just reopened with the
+     * current one — never a reason to check the session, let alone sign out.
+     */
+    static func refusalCounts(refused: Bool, openedWith: URL?, current: URL?) -> Bool {
+        refused && openedWith == current
+    }
+
+    private func dropped(_ t: URLSessionTask, rejected refused: Bool) {
         guard t === task else { return }
         task = nil
         stopPing()
         _isOpen = false
+        let rejected = Self.refusalCounts(refused: refused, openedWith: t.originalRequest?.url, current: urlProvider())
         continuation.yield(.closed(rejected: rejected))
-        retryLater()
+        if refused && !rejected {
+            attempts = 0 // a replaced token: reopen now with the current one
+            connect()
+        } else {
+            retryLater()
+        }
     }
 
     private func retryLater() {

@@ -443,6 +443,17 @@ final class SessionTests: XCTestCase {
         XCTAssertEqual(AppLock.cooldown(failed: 5, lastFailedAt: t0, now: t0.addingTimeInterval(10),
                                         failedUptime: nil, uptimeNow: 110), 20)
     }
+
+    /// Server V1: sockets opened with a token that the key registration has since replaced are closed with 4401. That
+    /// is not the session ending — the socket is reopened with the current token.
+    func testARefusalOfASocketOpenedWithAReplacedTokenIsNotASessionEnd() {
+        let old = URL(string: "wss://hey.test/api/ws?token=sign-in")!
+        let new = URL(string: "wss://hey.test/api/ws?token=device")!
+        XCTAssertTrue(Live.refusalCounts(refused: true, openedWith: new, current: new), "the current token refused: check the session")
+        XCTAssertFalse(Live.refusalCounts(refused: true, openedWith: old, current: new), "a replaced token: just reconnect")
+        XCTAssertFalse(Live.refusalCounts(refused: false, openedWith: new, current: new))
+        XCTAssertFalse(Live.refusalCounts(refused: true, openedWith: new, current: nil), "signed out meanwhile: nothing to check")
+    }
 }
 
 /// A server stand-in for `Api`'s URLSession: records the last request and answers with `answer`.
