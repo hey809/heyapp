@@ -8,6 +8,20 @@
 {
 	# Let's Encrypt writes here about expiring certificates and problems with the account.
 	email {$ACME_EMAIL}
+
+	# Caddy keeps no access log, but it does log ERRORS (e.g. a 502 while the server restarts), and an error entry
+	# carries the whole request: URI, headers, client IP. Today's apps put the sign-in token in the WebSocket URL
+	# (?token=); newer ones send it as Sec-WebSocket-Protocol "hey.token.<jwt>"; device-link codes are in paths.
+	# None of that may land in a log, so the request is dropped from every log entry; the error itself stays.
+	log default {
+		output stderr
+		format filter {
+			wrap json
+			fields {
+				request delete
+			}
+		}
+	}
 }
 
 {$HEY_DOMAIN} {
@@ -37,6 +51,8 @@
 	handle {
 		# Caddy replaces any X-Forwarded-For a client sends with the real address, and sets X-Forwarded-Proto.
 		# The server trusts those headers from Caddy's fixed address only (FORWARDED_ALLOW_IPS in compose).
+		# Every other request header goes through untouched — including the WebSocket upgrade and
+		# Sec-WebSocket-Protocol ("hey.v1, hey.token.<jwt>"), and the server's "hey.v1" answer comes back as is.
 		reverse_proxy hey:8000 {
 			# Keep open WebSockets (chat events, calls) alive for 5 minutes across a Caddy reload.
 			stream_close_delay 5m

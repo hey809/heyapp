@@ -62,9 +62,13 @@ lines from `deploy/secrets/README.md` to `.env`.
 
 **9. Start.** The first build downloads ~500 MB of Python packages and takes a few minutes.
 ```bash
+docker compose run --rm --no-deps caddy caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
 docker compose up -d --build
 docker compose ps                 # all three "running"; hey becomes "healthy" within a minute
 ```
+The first line checks the Caddyfile before anything starts (it was written without a Caddy binary to test it on).
+If it complains about the `log default` block, delete that block and tell whoever maintains this kit: the
+rest of the file does not depend on it, but without it Caddy's error lines can contain sign-in tokens.
 
 **10. Check it from outside.** On your phone, on mobile data, open `https://hey.example.com/api/health` — it must
 show `"status":"ok"`, `"db":"ok"`, `"sms":"twilio"`, `"verify":true`. Then on the server:
@@ -116,8 +120,12 @@ every user's IP address. Caddy keeps no access log either.
 cd /opt/hey && git pull && deploy/upgrade.sh
 ```
 It backs up first, builds an image tagged with the commit, starts it, waits for the health check, and prints the
-rollback command. Database changes are additive (new tables/columns only), so the previous image still runs on the
-upgraded database.
+rollback command. Database changes are additive (new tables, nullable columns and indexes, made at start-up), so the
+previous image still runs on the upgraded database. Sign-ins survive an upgrade: nobody is signed out.
+
+Checked on 21 Dec 2026 against PostgreSQL 16: a database made by the server as it was before night 2 (ad04a05)
+upgraded in place: `messages.client_id`, `group_messages.client_id` and their two unique indexes appeared, user
+rows were untouched, a token issued by the old server still worked, and a second start changed nothing.
 
 ## Roll back
 
@@ -125,6 +133,11 @@ upgraded database.
 docker image ls hey-server                 # the tags you have, newest first
 /opt/hey/deploy/upgrade.sh --rollback <tag>
 ```
+Rolling back keeps whatever the newer version added to the database — e.g. the `client_id` columns and indexes
+from the night-2 release. That is harmless: the older server never reads them, and it ran normally against them in
+the same check above (health 200, old sign-ins valid, new sign-ups work). It does take you back to the older
+server's behaviour, security fixes included, so roll forward again as soon as the fix is out.
+
 Disaster recovery (database lost or corrupted): `deploy/restore.sh --live /var/backups/hey/db/<dump>` — replaces
 the live database and files with that night's copy; everything after it is lost. It asks you to type the domain.
 

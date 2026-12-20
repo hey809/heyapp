@@ -252,6 +252,9 @@ There is no halt button once a version is live. What you have:
 
 The server is the one piece you control completely, and the fastest lever you have. On the Docker setup:
 `deploy/upgrade.sh --rollback <tag>` puts the previous server image back in about a minute (`deploy/README.md`).
+The database is not rolled back with it: columns a release added stay (night 2 added the nullable
+`client_id` columns and two indexes) and the older server ignores them — checked, not assumed. People stay signed in
+across both the upgrade and the rollback. What a rollback does undo is that release's fixes, so treat it as a bridge.
 
 Most "the app is broken" problems after a release are actually the server, and the server can be fixed in
 minutes without anybody's review. Before you go anywhere near the stores, check `READY-CHECK.bat` and the
