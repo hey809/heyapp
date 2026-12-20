@@ -82,11 +82,41 @@ final class Api: @unchecked Sendable {
         set { lock.lock(); _token = newValue; lock.unlock() }
     }
 
+    private var _epoch = 0
+
+    /**
+     * Night 2: which signed-in session this client is serving; `endSession()` moves it on. A request remembers the
+     * session it was sent in, and an answer that arrives after that session ended is thrown away as a
+     * `CancellationError` (which `AppModel.run` keeps quiet). Before this, a request in flight at sign-out still
+     * delivered its answer and the caller wrote it into the app's state: the old account's chat list, requests or
+     * profile sat there for whoever signed in next, and a late 401 put "Your session ended" on the sign-in screen.
+     */
+    var sessionEpoch: Int { lock.lock(); defer { lock.unlock() }; return _epoch }
+
+    /// Sign-out: forgets the token and disowns every request still in flight.
+    func endSession() {
+        lock.lock()
+        _epoch &+= 1
+        _token = nil
+        lock.unlock()
+    }
+
+    /// Puts `newToken` in place only if the session that asked for it (`epoch`) is still the current one — for the
+    /// device registration (§4.1), whose answer replaces the token: a sign-out while it was on its way must stay a
+    /// sign-out. False (and nothing changed) when the session ended.
+    @discardableResult
+    func replaceToken(_ newToken: String, ifSession epoch: Int) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard _epoch == epoch else { return false }
+        _token = newToken
+        return true
+    }
+
     /// The URLSession every request uses (no cookies, no cache: nothing about the person is kept by the system).
     let session: URLSession
 
-    /// A client for `base`, signed in with `token` if given.
-    init(base: String, token: String?) {
+    /// A client for `base`, signed in with `token` if given. `protocolClasses`: tests only (a stand-in server).
+    init(base: String, token: String?, protocolClasses: [AnyClass]? = nil) {
         _base = base
         _token = token
         let cfg = URLSessionConfiguration.ephemeral
@@ -97,6 +127,7 @@ final class Api: @unchecked Sendable {
         cfg.urlCache = nil
         cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
         cfg.waitsForConnectivity = false
+        if let protocolClasses { cfg.protocolClasses = protocolClasses }
         session = URLSession(configuration: cfg)
     }
 
@@ -170,18 +201,21 @@ final class Api: @unchecked Sendable {
 
     /// Sends a request; returns the body of a 2xx answer, throws `ApiError` otherwise.
     func send(_ req: URLRequest) async throws -> Data {
+        let epoch = sessionEpoch
         let data: Data
         let response: URLResponse
         do {
             (data, response) = try await session.data(for: req)
         } catch let e as URLError {
-            if e.code == .cancelled { throw CancellationError() }
+            if e.code == .cancelled || sessionEpoch != epoch { throw CancellationError() }
             if e.code == .appTransportSecurityRequiresSecureConnection {
                 throw ApiError("Use the https:// server address. iPhones only talk to Hey servers over https.")
             }
             if e.code == .badURL || e.code == .unsupportedURL { throw ApiError("The server address doesn't look right.") }
             throw ApiError("Can't reach the server. Check the server address and that the laptop is running.")
         }
+        // Night 2: the person signed out while this was on its way — the answer belongs to nobody now.
+        guard sessionEpoch == epoch else { throw CancellationError() }
         guard let http = response as? HTTPURLResponse else { throw ApiError("Can't reach the server.") }
         guard (200..<300).contains(http.statusCode) else {
             let retry = http.statusCode == 429 ? Self.retryAfter(http.value(forHTTPHeaderField: "Retry-After")) : nil
@@ -336,6 +370,15 @@ final class Api: @unchecked Sendable {
     }
     /// Ends this token on the server.
     func logout() async throws { try await postIgnore("/api/auth/logout") }
+
+    /// Night 2: ends `token` on the server — for sign-out, which clears `self.token` before this request can be built
+    /// (it runs in a Task after `signOut` returns), so the token has to travel with the call.
+    func logout(token: String) async throws {
+        var r = try request("POST", "/api/auth/logout")
+        r.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        try body(&r, EmptyBody())
+        _ = try await send(r)
+    }
 
     /// 8.0 A: `GET /api/legal/version` — the version strings `/legal/terms` and `/legal/privacy` declare. Needs no
     /// token (it is read on the sign-in screen).

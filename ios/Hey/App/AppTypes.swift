@@ -32,6 +32,16 @@ enum Stage: Equatable {
  * two verification steps are optional and carry their own label, so neither is counted. Pure, so it is testable
  * (HeyTests/UITests.swift); it lives here rather than in the view for that reason.
  */
+/**
+ * Night 2: what a failed profile / group photo download means. Only the server's "No photo." (404 — also its answer
+ * for a photo that is hidden from me) is final and remembered; anything else (offline, a 502 from the tunnel, a
+ * cancelled request) is asked again the next time the avatar is drawn. Every failure used to be remembered as "no
+ * photo" for the rest of the process, so a start without a connection left every avatar blank until Hey was closed.
+ */
+enum AvatarMiss {
+    static func isFinal(_ error: Error) -> Bool { (error as? ApiError)?.code == 404 }
+}
+
 enum SignUpStep {
     /// How many steps a new account takes.
     static let total = 3

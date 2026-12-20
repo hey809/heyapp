@@ -141,11 +141,13 @@ actor E2ee {
                 throw ApiError("Couldn't make this phone's keys.")
             }
             let cert = try HeyCrypto.makeCert(accountSignSk: mine.sk, deviceId: userId, deviceSignPk: mine.pk)
+            let session = api.sessionEpoch
             let out = try await api.registerDevice(DeviceKeysIn(
                 kind: "phone", name: String(deviceName.prefix(80)), signPk: pk, spkId: keys.currentSpkId(),
                 spkPk: HeyCrypto.b64(spkPk), spkSig: HeyCrypto.b64(spkSig), cert: HeyCrypto.b64(cert)
             ))
-            api.token = out.token
+            // Night 2: only for the session that asked — a sign-out meanwhile must not be undone by the new token.
+            guard api.replaceToken(out.token, ifSession: session) else { throw CancellationError() }
             keys.markRegistered(userId: userId)
             bundles.invalidate(userId)
             tokenChanged = true

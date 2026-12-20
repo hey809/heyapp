@@ -387,11 +387,17 @@ final class KeyStore: @unchecked Sendable {
     /**
      * Keychain items survive deleting the app; UserDefaults do not. On the first launch after an install, everything Hey
      * ever put in the Keychain is erased, so deleting Hey really deletes its keys (as uninstalling does on Android).
+     *
+     * Night 2: not while `protectedDataAvailable` is false. Before the first unlock after a restart (a VoIP push can
+     * start Hey then) the preferences file can't be read, every `bool(forKey:)` answers false, and the marker looks
+     * missing on a phone that has had Hey for years — that launch must not erase the identity keys, nor write the
+     * marker into preferences it can't read. The next launch that can read them decides.
      */
-    static func wipeIfFreshInstall(defaults: UserDefaults = .standard, services: [String]) {
+    static func wipeIfFreshInstall(defaults: UserDefaults = .standard, services: [String], protectedDataAvailable: Bool = true,
+                                   removeAll: (String) -> Void = { Keychain(service: $0).removeAll() }) {
         let marker = "hey.installed"
-        guard !defaults.bool(forKey: marker) else { return }
-        for s in services { Keychain(service: s).removeAll() }
+        guard protectedDataAvailable, !defaults.bool(forKey: marker) else { return }
+        for s in services { removeAll(s) }
         defaults.set(true, forKey: marker)
     }
 }

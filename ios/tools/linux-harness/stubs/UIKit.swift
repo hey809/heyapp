@@ -233,3 +233,14 @@ open class UIWindow: UIView {
     open var isKeyWindow: Bool { false }
     open func makeKey() {}
 }
+
+// Night 2 (iOS core): background time for a send in progress.
+public struct UIBackgroundTaskIdentifier: Hashable {
+    public var rawValue: Int
+    public init(rawValue: Int) { self.rawValue = rawValue }
+    public static let invalid = UIBackgroundTaskIdentifier(rawValue: 0)
+}
+extension UIApplication {
+    public func beginBackgroundTask(withName taskName: String?, expirationHandler handler: (() -> Void)? = nil) -> UIBackgroundTaskIdentifier { .invalid }
+    public func endBackgroundTask(_ identifier: UIBackgroundTaskIdentifier) {}
+}

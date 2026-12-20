@@ -12,6 +12,28 @@ struct RootView: View {
     @State private var pendingLink: String?
     /// 8.1: PushCenter says the notification explanation is due (`.heyPushPrimerDue`).
     @State private var primerDue = false
+    /// Night 2: a `hey://` link that arrived while Hey was locked, acted on once it is unlocked.
+    @State private var linkWhileLocked: URL?
+
+    /// Night 2: the privacy cover is due (the app switcher, a recording / mirroring of the chats).
+    private var coverMessage: String?? {
+        if scenePhase != .active { return .some(nil) }
+        if captured && model.blockScreenshots && model.stage == .app && !model.locked {
+            return .some("Hey is hidden while the screen is recorded or mirrored.")
+        }
+        return nil
+    }
+
+    /// Night 2: the lock screen and the privacy cover, shown in `ShieldWindow` above every sheet and alert.
+    private var shield: some View {
+        ZStack {
+            if model.locked { LockView() }
+            if let message = coverMessage { PrivacyCover(message: message) }
+        }
+        .environmentObject(model)
+        .preferredColorScheme(.light)
+        .tint(HeyColors.cobalt)
+    }
 
     /// 8.1: the explanation waits behind anything more important — the lock, the PIN setup, the updated Terms.
     private var primerShowable: Bool {
@@ -33,16 +55,21 @@ struct RootView: View {
             if model.suspended {
                 SuspendedNotice { model.suspended = false }.transition(.opacity).zIndex(15)
             }
+            // Night 2: the lock screen itself is in ShieldWindow (above sheets and alerts, which used to cover it).
+            // This opaque layer stays under it, so nothing of the app shows in the first frame before that window exists.
             if model.locked {
-                LockView().transition(.opacity).zIndex(10)
+                PrivacyCover(message: nil).zIndex(10)
             }
-            if scenePhase != .active {
-                PrivacyCover(message: nil).zIndex(20)
-            } else if captured && model.blockScreenshots && model.stage == .app && !model.locked {
-                PrivacyCover(message: "Hey is hidden while the screen is recorded or mirrored.").zIndex(20)
+            if let message = coverMessage {
+                PrivacyCover(message: message).zIndex(20)
             }
         }
+        .background(ShieldWindow(shown: model.locked || coverMessage != nil, shield: shield))
         .animation(HeyMotion.small, value: model.locked)
+        .onChange(of: model.locked) { locked in
+            // Night 2: a link that came in while locked is acted on only now, after the PIN / Face ID.
+            if !locked, let url = linkWhileLocked { linkWhileLocked = nil; handle(url) }
+        }
         .onAppear { model.onForeground() }
         .onChange(of: scenePhase) { phase in
             switch phase {
@@ -75,7 +102,7 @@ struct RootView: View {
             .presentationDetents([.medium, .large])
             .presentationDragIndicator(.visible)
         }
-        .confirmDialog(isPresented: Binding(get: { pendingLink != nil }, set: { if !$0 { pendingLink = nil } }),
+        .confirmDialog(isPresented: Binding(get: { pendingLink != nil && !model.locked }, set: { if !$0 { pendingLink = nil } }),
                        title: "Link this device?",
                        message: "It will be able to read and send your messages from now on. You can remove it in Linked devices.",
                        confirmLabel: "Link", danger: false) {
@@ -97,6 +124,10 @@ struct RootView: View {
     /// `hey://invite/…` → connection request; `hey://link/…` → confirm, then link; `hey://verify/<id>/<pk>` → seal the line.
     private func handle(_ url: URL) {
         guard model.stage == .app, !model.needsPinSetup else { return }
+        // Night 2 bug fix: links were acted on behind the lock screen — `hey://link/…` put "Link this device?" (an
+        // alert, so ABOVE the lock screen) in front of whoever held the phone, and one tap linked their browser to the
+        // account; invites were sent and lines sealed without the PIN. Held until Hey is unlocked.
+        if model.locked { linkWhileLocked = url; return }
         let text = url.absoluteString
         if text.hasPrefix("hey://invite/") {
             model.joinWithAlias(text)

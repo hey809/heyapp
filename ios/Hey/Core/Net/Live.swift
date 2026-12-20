@@ -256,10 +256,26 @@ final class Live: NSObject, URLSessionWebSocketDelegate, @unchecked Sendable {
                     if let data, let event = LiveEvent.parse(data) { self.continuation.yield(.event(event)) }
                     self.receive(t)
                 case .failure:
-                    self.dropped(t, rejected: false)
+                    // Night 2: this callback can come before the delegate's, so it must spot a refusal too.
+                    self.dropped(t, rejected: Self.refused(t))
                 }
             }
         }
+    }
+
+    /**
+     * Night 2: the server refused this token — HTTP 401/403 at the handshake (it closes before accepting) or a close
+     * with 4401 (session ended) / 4403 (suspended). The socket reports a failure through up to three callbacks in no
+     * fixed order and only the first counts, so all of them use this one rule; the receive callback used to report
+     * every failure as an ordinary drop, and when it came first the app retried forever with a dead token.
+     */
+    static func refused(httpStatus: Int, closeCode: Int) -> Bool {
+        httpStatus == 401 || httpStatus == 403 || closeCode == 4401 || closeCode == 4403
+    }
+
+    private static func refused(_ t: URLSessionTask) -> Bool {
+        refused(httpStatus: (t.response as? HTTPURLResponse)?.statusCode ?? 0,
+                closeCode: (t as? URLSessionWebSocketTask)?.closeCode.rawValue ?? 0)
     }
 
     private func dropped(_ t: URLSessionTask, rejected: Bool) {
@@ -317,12 +333,11 @@ final class Live: NSObject, URLSessionWebSocketDelegate, @unchecked Sendable {
 
     func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask,
                     didCloseWith closeCode: URLSessionWebSocketTask.CloseCode, reason: Data?) {
-        dropped(webSocketTask, rejected: closeCode.rawValue == 4401 || closeCode.rawValue == 4403) // 4403 = suspended
+        dropped(webSocketTask, rejected: Self.refused(httpStatus: 0, closeCode: closeCode.rawValue)) // 4403 = suspended
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         // A refused handshake (bad token: the server closes before accepting → HTTP 403) lands here.
-        let status = (task.response as? HTTPURLResponse)?.statusCode ?? 0
-        dropped(task, rejected: status == 401 || status == 403)
+        dropped(task, rejected: Self.refused(task))
     }
 }

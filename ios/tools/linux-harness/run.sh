@@ -35,7 +35,7 @@ FILES=(
   Hey/Core/E2ee.swift Hey/Core/Security/AppLock.swift Hey/Core/Security/FlipDetector.swift Hey/Core/Security/LocalStores.swift
   Hey/Core/Links/LinkAnalyser.swift Hey/Core/Links/Punycode.swift
   Hey/Core/Onboarding.swift Hey/Core/Legal.swift Hey/Media/ViewOnceGuard.swift Hey/Core/MessageOrder.swift
-  Hey/App/AppTypes.swift Hey/App/AppModel.swift
+  Hey/App/AppTypes.swift Hey/App/AppModel.swift Hey/App/ShieldWindow.swift
   Hey/UI/Theme.swift Hey/UI/Kit/Controls.swift Hey/UI/Kit/Rows.swift Hey/UI/Kit/Feedback.swift Hey/UI/Kit/TopBars.swift
   Hey/UI/Kit/Seal.swift Hey/UI/Kit/Avatar.swift
   Hey/UI/Onboarding/OnboardingView.swift

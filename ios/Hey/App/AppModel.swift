@@ -1,6 +1,16 @@
 import SwiftUI
 import UIKit
 
+/// Night 2: one `beginBackgroundTask` grant, ended exactly once (`AppModel.withBackgroundTime`). Main actor only.
+private final class BackgroundTask: @unchecked Sendable {
+    var id = UIBackgroundTaskIdentifier.invalid
+    @MainActor func end() {
+        guard id != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(id)
+        id = .invalid
+    }
+}
+
 /// Forwards E2ee's "line seen" callback (any thread) to the model on the main actor, without a retain cycle.
 private final class LineSeenRelay: @unchecked Sendable {
     weak var model: AppModel?
@@ -220,7 +230,7 @@ final class AppModel: ObservableObject {
 
     private let imageCache = NSCache<NSString, UIImage>()
     private var avatarCache: [String: UIImage?] = [:]
-    private var avatarTasks: [String: Task<UIImage?, Never>] = [:]
+    private var avatarTasks: [String: Task<(image: UIImage?, final: Bool), Never>] = [:]
     private var liveListener: Task<Void, Never>?
     private var tickTask: Task<Void, Never>?
     private var searchTask: Task<Void, Never>?
@@ -251,7 +261,8 @@ final class AppModel: ObservableObject {
 
     /// Builds the app state from what this phone stored; nothing touches the network until `onForeground()`.
     init() {
-        KeyStore.wipeIfFreshInstall(services: AppModel.keychainServices)
+        KeyStore.wipeIfFreshInstall(services: AppModel.keychainServices,
+                                    protectedDataAvailable: UIApplication.shared.isProtectedDataAvailable)
         let d = UserDefaults.standard
         let sess = SessionStore()
         let lock = AppLock()
@@ -827,14 +838,17 @@ final class AppModel: ObservableObject {
     /// Signs out on this phone (keys stay: the same account signing in again keeps its identity). `message` shows on
     /// the sign-in screen.
     func signOut(_ message: String? = nil) {
-        if api.token != nil {
+        // Night 2 bug fix: the logout request used to be built inside the Task — which runs after this function has
+        // returned, i.e. after `api.token = nil` below — so it went out without a bearer, got a 401, and the server
+        // never revoked the session. The token now travels with the call (as Android's request is built at once).
+        if let token = api.token {
             let a = api
-            Task { try? await a.logout() }
+            Task { try? await a.logout(token: token) }
         }
         endCallLocally()
         stopLive()
         stopTicker()
-        api.token = nil
+        api.endSession() // clears the token and disowns every request still in flight (their answers are dropped)
         session.clear()
         me = nil
         conversations = []; threads = [:]; groupThreads = [:]; hasMoreHistory = [:]; requests = Requests(); people = []
@@ -1440,14 +1454,29 @@ final class AppModel: ObservableObject {
         Plain(t: "text", text: value, sentAt: nowMillis(), silent: silent ? true : nil)
     }
 
-    /// Sends a text to a chat (1:1 or group). `silent`: the recipient gets no notification (/silent).
-    func sendText(_ text: String, to ref: ChatRef, silent: Bool = false) {
+    /**
+     * Sends a text to a chat (1:1 or group). `silent`: the recipient gets no notification (/silent).
+     *
+     * Night 2: `onFailure` runs when the send didn't happen (after which the error is still shown as a toast), so the
+     * composer can put the text back — it clears itself on Send, and Hey has no outbox, so a failed text was simply
+     * gone. Android's `sendText(onFailed:)` does the same. Not called for a send cancelled by signing out.
+     */
+    func sendText(_ text: String, to ref: ChatRef, silent: Bool = false, onFailure: (() -> Void)? = nil) {
         let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !value.isEmpty else { return }
         let plain = textPlain(value, silent: silent)
         run { [self] in
-            if let gid = ref.groupId { _ = try await sendGroupSealed(gid, kind: "text", attachmentId: nil, plain: plain) }
-            else if let uid = ref.userId { _ = try await sendSealed(uid, kind: "text", attachmentId: nil, plain: plain) }
+            do {
+                try await withBackgroundTime("Hey send") {
+                    if let gid = ref.groupId { _ = try await sendGroupSealed(gid, kind: "text", attachmentId: nil, plain: plain) }
+                    else if let uid = ref.userId { _ = try await sendSealed(uid, kind: "text", attachmentId: nil, plain: plain) }
+                }
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                onFailure?()
+                throw error // `run` still says what went wrong (and signs out on a 401)
+            }
         }
     }
 
@@ -1512,6 +1541,13 @@ final class AppModel: ObservableObject {
     /// §2.2: encrypted once here, uploaded as an octet-stream blob, key/nonce/hash/name/type inside the sealed message.
     private func sendFile(_ bytes: Data, name: String, mime: String, kind: String, to ref: ChatRef, durationMs: Int = 0,
                           voice: VoiceStyle? = nil, caption: String? = nil) async throws {
+        try await withBackgroundTime("Hey upload") {
+            try await sendFileNow(bytes, name: name, mime: mime, kind: kind, to: ref, durationMs: durationMs, voice: voice, caption: caption)
+        }
+    }
+
+    private func sendFileNow(_ bytes: Data, name: String, mime: String, kind: String, to ref: ChatRef, durationMs: Int,
+                             voice: VoiceStyle?, caption: String?) async throws {
         try await ensureDevice()
         if let gid = ref.groupId {
             let up = try await e2ee.uploadGroupFile(groupId: gid, bytes: bytes, kind: kind)
@@ -1823,18 +1859,21 @@ final class AppModel: ObservableObject {
 
     private func cachedAvatar(_ key: String, fetch: @escaping () async throws -> Data) async -> UIImage? {
         if let hit = avatarCache[key] { return hit }
-        if let t = avatarTasks[key] { return await t.value }
+        if let t = avatarTasks[key] { return await t.value.image }
         let epoch = accountEpoch
-        let t = Task<UIImage?, Never> {
-            guard let d = try? await fetch() else { return nil }
-            return ImageTools.downsample(d, maxPixel: 400)
+        let t = Task<(image: UIImage?, final: Bool), Never> {
+            do {
+                return (ImageTools.downsample(try await fetch(), maxPixel: 400), true)
+            } catch {
+                return (nil, AvatarMiss.isFinal(error)) // Night 2: offline / 5xx is asked again next time, not "no photo"
+            }
         }
         avatarTasks[key] = t
-        let img = await t.value
+        let out = await t.value
         guard epoch == accountEpoch else { return nil } // the account changed while it downloaded
         avatarTasks[key] = nil
-        avatarCache[key] = .some(img)
-        return img
+        if out.final { avatarCache[key] = .some(out.image) }
+        return out.image
     }
 
     private func forgetAvatar(_ key: String) {
@@ -2991,6 +3030,23 @@ final class AppModel: ObservableObject {
                 self?.showToast("Something went wrong: \(error.localizedDescription)")
             }
         }
+    }
+
+    /**
+     * Night 2: keeps Hey running while `body` finishes after the person leaves the app. A send (sealing, the upload of
+     * a photo or a 60 MB file, the message itself) used to be cut off when iOS suspended Hey a few seconds after it
+     * went to the background — the text or file was lost, with a toast nobody saw. iOS grants the extra time it can
+     * (usually about 30 s); the task is always ended, on success, on failure and when that time runs out.
+     */
+    func withBackgroundTime<T>(_ name: String, _ body: () async throws -> T) async rethrows -> T {
+        let task = BackgroundTask()
+        task.id = UIApplication.shared.beginBackgroundTask(withName: name) {
+            // Time is up: let iOS suspend Hey (the request then fails and is reported when Hey is back).
+            // iOS calls this on the main thread and needs the task ended before it returns.
+            MainActor.assumeIsolated { task.end() }
+        }
+        defer { task.end() }
+        return try await body()
     }
 
     /// Past the code step (a token was issued): a 401 now means the session ended.

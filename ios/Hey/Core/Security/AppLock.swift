@@ -14,6 +14,8 @@ final class AppLock {
         var salt: String
         var hash: String
         var failed: Int = 0
+        /// Night 2: when the last wrong PIN was typed (seconds since 1970); nil before 8.2 and after a right one.
+        var failedAt: Double? = nil
     }
 
     private let keychain: Keychain
@@ -66,12 +68,32 @@ final class AppLock {
         stored = Stored(salt: HeyCrypto.hex(salt), hash: HeyCrypto.hex(Self.hash(pin: pin, salt: salt)), failed: 0)
     }
 
-    /// True when `pin` is the PIN; counts failures.
+    /// Seconds before another PIN may be tried (0 = now). See `cooldown(failed:lastFailedAt:now:)`.
+    func cooldownRemaining(now: Date = Date()) -> TimeInterval {
+        guard let s = stored else { return 0 }
+        return Self.cooldown(failed: s.failed, lastFailedAt: s.failedAt.map { Date(timeIntervalSince1970: $0) }, now: now)
+    }
+
+    /**
+     * Night 2: the wait after wrong PINs — the lock screen's own schedule (3 s × (failures − 2) from the third, at most
+     * 30 s), measured from the last failure. It used to live only in the lock screen's state, so closing and reopening
+     * Hey cleared it; it is now kept with the failure count in the Keychain and enforced by `checkPin`. A clock turned
+     * back never makes it longer than the rule.
+     */
+    static func cooldown(failed: Int, lastFailedAt: Date?, now: Date) -> TimeInterval {
+        guard failed >= 3, let at = lastFailedAt else { return 0 }
+        let wait = 3.0 * Double(min(failed - 2, 10))
+        return max(0, min(wait, at.addingTimeInterval(wait).timeIntervalSince(now)))
+    }
+
+    /// True when `pin` is the PIN; counts failures. During the cool-down nothing is checked or counted (false).
     @discardableResult
-    func checkPin(_ pin: String) -> Bool {
+    func checkPin(_ pin: String, now: Date = Date()) -> Bool {
         guard var s = stored, let salt = HeyCrypto.unhex(s.salt) else { return false }
+        if cooldownRemaining(now: now) > 0 { return false }
         let ok = HeyCrypto.hex(Self.hash(pin: pin, salt: salt)) == s.hash
         s.failed = ok ? 0 : s.failed + 1
+        s.failedAt = ok ? nil : now.timeIntervalSince1970
         stored = s
         return ok
     }
