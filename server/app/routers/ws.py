@@ -1,4 +1,5 @@
 import asyncio
+import json
 import logging
 import time
 from collections import deque
@@ -86,7 +87,48 @@ async def _leave_all_rooms(user_id: str) -> None:
 
 SUBPROTOCOL = "hey.v1"
 TOKEN_PROTOCOL_PREFIX = "hey.token."
-AUTH_MESSAGE_SECONDS = 10
+AUTH_MESSAGE_SECONDS = 5
+AUTH_FRAME_MAX = 8192  # an auth frame is a type and a JWT; anything bigger is not one
+# N2-W3: sockets accepted but not yet authenticated (waiting for the first frame). Capped per client address and in
+# total so a loop of bare connections can't pin memory and file descriptors; beyond the cap the handshake is refused
+# with 4429. In-memory, per process, like the hub.
+PENDING_PER_ADDRESS = 20
+PENDING_TOTAL = 500
+_pending: dict[str, int] = {}
+
+
+def _pending_take(addr: str) -> bool:
+    if _pending.get(addr, 0) >= PENDING_PER_ADDRESS or sum(_pending.values()) >= PENDING_TOTAL:
+        return False
+    _pending[addr] = _pending.get(addr, 0) + 1
+    return True
+
+
+def _pending_release(addr: str) -> None:
+    left = _pending.get(addr, 0) - 1
+    if left > 0:
+        _pending[addr] = left
+    else:
+        _pending.pop(addr, None)
+
+
+async def _first_frame_token(ws: WebSocket) -> str | None:
+    """The token from a first frame {"type":"auth","token":…}, or None (timeout, too big, not JSON, wrong type)."""
+    try:
+        msg = await asyncio.wait_for(ws.receive(), timeout=AUTH_MESSAGE_SECONDS)
+    except (asyncio.TimeoutError, WebSocketDisconnect, RuntimeError):
+        return None
+    raw = msg.get("text")
+    if raw is None and msg.get("bytes") is not None:
+        raw = msg["bytes"].decode("utf-8", errors="replace")
+    if not isinstance(raw, str) or len(raw) > AUTH_FRAME_MAX:
+        return None
+    try:
+        first = json.loads(raw)
+    except ValueError:
+        return None
+    token = first.get("token") if isinstance(first, dict) and first.get("type") == "auth" else None
+    return token if isinstance(token, str) and token else None
 
 
 def _token_from_subprotocols(ws: WebSocket) -> tuple[str, str | None]:
@@ -113,13 +155,16 @@ async def websocket(ws: WebSocket, token: str = ""):
     token = token or proto_token
     by_message = not token
     if by_message:
-        await ws.accept(subprotocol=subprotocol)
+        addr = ws.client.host if ws.client else "unknown"
+        if not _pending_take(addr):
+            await ws.close(code=4429)  # before accept: the handshake is refused
+            return
         try:
-            first = await asyncio.wait_for(ws.receive_json(), timeout=AUTH_MESSAGE_SECONDS)
-        except (asyncio.TimeoutError, WebSocketDisconnect, RuntimeError, ValueError):
-            first = None
-        token = first.get("token") if isinstance(first, dict) and first.get("type") == "auth" else None
-        if not isinstance(token, str) or not token:
+            await ws.accept(subprotocol=subprotocol)
+            token = await _first_frame_token(ws)
+        finally:
+            _pending_release(addr)
+        if not token:
             await ws.close(code=4401)
             return
     async with SessionLocal() as session:

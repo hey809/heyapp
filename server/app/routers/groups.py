@@ -481,14 +481,14 @@ async def send_group_message(group_id: str, body: GroupMessageIn, me: User = Dep
     def same(row):
         return row.group_id == group_id and row.kind == body.kind
 
-    if body.client_id:
+    g, m = await _require_member(session, group_id, me)
+    if g.kind == "community" and m.role != "admin":
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Only community admins can post announcements. Use one of its groups to chat.")
+    if body.client_id:  # after the membership check (N2-W2), before the schedule check
         repeat = await find_repeat(session, GroupMessage, me.id, body.client_id, same)
         if repeat is not None:
             return (await _msgs_out(session, [repeat], my_device.id))[0]
     deliver_at = check_deliver_at(body.deliver_at) if body.deliver_at is not None else None
-    g, m = await _require_member(session, group_id, me)
-    if g.kind == "community" and m.role != "admin":
-        raise HTTPException(status.HTTP_403_FORBIDDEN, "Only community admins can post announcements. Use one of its groups to chat.")
     att = None
     if body.kind != "text":
         if not body.attachment_id:

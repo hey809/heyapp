@@ -233,15 +233,17 @@ async def send_message(body: MessageIn, me: User = Depends(current_user), my_dev
     400 "Missing a device — refresh keys and retry" and the client refetches bundles and resends.
     v5.1: `deliver_at` schedules it (hidden from the recipient until the sweeper delivers it); `expires_at` is
     stamped from the chat's disappearing timer at delivery."""
+    recipient = await session.get(User, body.to)
+    if not recipient:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "This person doesn't exist.")
+    await require_allowed(session, me.id, recipient.id, KIND_PERMISSION[body.kind])
+    # A repeat is answered only once the sender may still write here (N2-W2: a blocked sender must not read the
+    # stored message's state back), and before the schedule check (a retry of a scheduled send is not re-timed).
     if body.client_id:
         repeat = await find_repeat(session, Message, me.id, body.client_id, lambda m: m.recipient_id == body.to and m.kind == body.kind)
         if repeat is not None:
             return await _repeat_out(session, repeat, me.id, my_device.id)
     deliver_at = check_deliver_at(body.deliver_at) if body.deliver_at is not None else None
-    recipient = await session.get(User, body.to)
-    if not recipient:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "This person doesn't exist.")
-    await require_allowed(session, me.id, recipient.id, KIND_PERMISSION[body.kind])
     if recipient.id == me.id and body.kind == "viewonce":
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "View-once photos are for other people.")
     att = None

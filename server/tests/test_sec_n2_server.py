@@ -183,9 +183,6 @@ def test_avatar_is_never_served_as_active_content(client):
 
 # ---- wave 3 check: sockets that have not authenticated yet ------------------------------------------------------
 
-@pytest.mark.xfail(strict=True, reason="N2-W1 (wave 3 check): /api/ws accepts any number of not-yet-authenticated sockets "
-                                       "from one address and holds each for 10 s waiting for the auth frame "
-                                       "(server-qa: cap pending sockets per address, e.g. 20, and overall)")
 def test_unauthenticated_sockets_are_capped_per_address(client):
     refused = 0
     with contextlib.ExitStack() as stack:
@@ -197,10 +194,6 @@ def test_unauthenticated_sockets_are_capped_per_address(client):
     assert refused >= 1, "21 sockets from one address all held open before authenticating"
 
 
-@pytest.mark.xfail(strict=True, reason="N2-W2 (wave 3 check): the client_id repeat is answered before the sender is "
-                                       "checked against the chat, so a blocked sender keeps reading the message's "
-                                       "state (read receipt) for 24 h (server-qa: run find_repeat after require_allowed "
-                                       "/ _require_member)")
 def test_a_blocked_sender_gets_no_answer_for_a_repeated_client_id(client):
     a = sign_in(client, "+919009900013", "Qx Sectest K", "qx_secn2_k")
     b = sign_in(client, "+919009900014", "Qx Sectest L", "qx_secn2_l")

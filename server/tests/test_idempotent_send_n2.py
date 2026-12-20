@@ -155,3 +155,21 @@ def test_an_existing_database_gains_client_id_and_its_unique_index(tmp_path):
     assert "client_id" in out["messages"][0] and "client_id" in out["group_messages"][0]
     assert out["messages"][1].get("ix_messages_sender_client") == 1  # unique
     assert out["group_messages"][1].get("ix_group_messages_sender_client") == 1
+
+
+def test_a_removed_member_gets_no_answer_for_a_repeated_group_client_id(client):
+    """N2-W2, group side: the repeat is answered only to a current member."""
+    a, b = _pair(client, 8)
+    g = client.post("/api/groups", json={"name": "Idem W2", "members": [_me(client, b)]}, headers=a).json()
+    cid = uuid.uuid4().hex
+    from_dev = my_device_id(client, b)
+    bundles = client.get(f"/api/groups/{g['id']}/keys", headers=b).json()
+    body = {"kind": "text", "envelopes": envelopes_from_bundles(bundles, from_dev), "client_id": cid}
+
+    def post():
+        return client.post(f"/api/groups/{g['id']}/messages", headers=b, json=body)
+
+    assert post().status_code == 201
+    assert client.post(f"/api/groups/{g['id']}/members/{_me(client, b)}/remove", headers=a).status_code == 200
+    r = post()
+    assert r.status_code == 404, r.text

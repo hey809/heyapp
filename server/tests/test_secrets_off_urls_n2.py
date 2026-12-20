@@ -89,3 +89,23 @@ def test_the_access_log_never_carries_a_link_id(caplog):
     lines = [r.getMessage() for r in caplog.records[-2:]]
     assert "a1b2c3secret" not in lines[0] and "/api/devices/link/[redacted]" in lines[0]
     assert "/api/devices/link/start" in lines[1]
+
+
+def test_an_oversized_first_frame_is_refused(client, user):
+    """N2-W3: an auth frame is a type and a JWT. A bigger one is closed at once, never parsed as JSON."""
+    with client.websocket_connect("/api/ws") as ws:
+        ws.send_text('{"type":"auth","token":"' + token_of(user) + '","pad":"' + "x" * 9000 + '"}')
+        with pytest.raises(WebSocketDisconnect) as e:
+            ws.receive_json()
+    assert e.value.code == 4401
+
+
+def test_pending_sockets_are_released_after_auth(client, user):
+    """The per-address cap counts only sockets still waiting: 25 that authenticate one after another all get in."""
+    for _ in range(25):
+        with client.websocket_connect("/api/ws") as ws:
+            ws.send_json({"type": "auth", "token": token_of(user)})
+            assert ws.receive_json() == {"type": "auth_ok"}
+    from app.routers import ws as ws_mod
+
+    assert ws_mod._pending == {}

@@ -320,7 +320,8 @@ def test_operator_show_has_dob_match_and_fingerprint_presence_not_value(client, 
     _id(client, h)
     shown = _show(client, _me(client, h)["id"])
     assert re.search(r"DOB match\s+match", shown) and re.search(r"Fingerprint\s+present", shown)
-    assert "ab" * 32 not in shown and "abab" not in shown and DOB not in shown
+    # not even a 12-character prefix of it ("abab" alone also matches by chance inside a random hex account id)
+    assert "ab" * 32 not in shown and "ab" * 6 not in shown and DOB not in shown
     assert re.search(r"Duplicate face\s+none", shown)
     h2 = _enrolled(client, fake, "+916171000061")
     fake.id = _id_result(doc_fingerprint=None)  # a card with no readable number

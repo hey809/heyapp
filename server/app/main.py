@@ -43,6 +43,7 @@ enforce_startup_safety()
 async def lifespan(_app: FastAPI):
     # Demo codes are allowed on a developer's machine — but never quietly. Every start, on stderr.
     print_startup_banner()
+    errors.install_log_redaction()  # N2-W4: again, for log handlers set up after import
     await init_db()
     # v5.1: one background sweeper (scheduled delivery, disappearing messages, emergency wipe) every 30 s
     sweeper = asyncio.create_task(run_sweeper(SWEEP_SECONDS), name="hey-sweeper")

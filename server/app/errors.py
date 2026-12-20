@@ -125,6 +125,9 @@ async def _unexpected(request: Request, exc: Exception) -> JSONResponse:
 _SECRETS = (
     (re.compile(r"(token=)[^&\s\"']+"), r"\1[redacted]"),
     (re.compile(r"(/api/devices/link/)(?!start\b|approve\b|status\b)[^/?\s\"']+"), r"\1[redacted]"),
+    # N2-W4: the first-frame form {"type":"auth","token":"…"} (and a dict's repr), and the subprotocol form
+    (re.compile(r"""(["']token["']\s*:\s*["'])[^"']+"""), r"\1[redacted]"),
+    (re.compile(r"(hey\.token\.)[A-Za-z0-9._~+/=-]+"), r"\1[redacted]"),
 )
 
 
@@ -134,26 +137,42 @@ def redact(text: str) -> str:
     return text
 
 
+_TRACEBACKS = logging.Formatter()
+
+
 class RedactSecrets(logging.Filter):
-    """Attached to uvicorn's loggers (and ours): the formatted message with tokens and link ids blanked out."""
+    """The formatted message — and (N2-W4) the traceback and stack text — with tokens and link ids blanked out."""
 
     def filter(self, record: logging.LogRecord) -> bool:
         try:
             message = record.getMessage()
+            clean = redact(message)
+            if clean != message:
+                record.msg, record.args = clean, ()
+            if record.exc_info and not record.exc_text:
+                record.exc_text = _TRACEBACKS.formatException(record.exc_info)
+            if record.exc_text:
+                record.exc_text = redact(record.exc_text)
+            if record.stack_info:
+                record.stack_info = redact(record.stack_info)
         except Exception:  # noqa: BLE001  (a broken record is uvicorn's problem, not a reason to drop it)
             return True
-        clean = redact(message)
-        if clean != message:
-            record.msg, record.args = clean, ()
         return True
 
 
+_FILTER = RedactSecrets()
+_LOGGERS = ("", "uvicorn", "uvicorn.error", "uvicorn.access", "hey")
+
+
 def install_log_redaction() -> None:
-    f = RedactSecrets()
-    for name in ("uvicorn", "uvicorn.error", "uvicorn.access", "hey"):
+    """N2-W4: on every HANDLER of the root and uvicorn's loggers (a handler's filter sees every record that reaches
+    it, children's included; a logger's filter only that logger's own), and on those loggers as well. Safe to call
+    again — the lifespan does, for handlers configured after import."""
+    for name in _LOGGERS:
         logger = logging.getLogger(name)
-        if not any(isinstance(x, RedactSecrets) for x in logger.filters):
-            logger.addFilter(f)
+        for target in [logger, *logger.handlers]:
+            if not any(isinstance(x, RedactSecrets) for x in target.filters):
+                target.addFilter(_FILTER)
 
 
 def install(app: FastAPI) -> None:
