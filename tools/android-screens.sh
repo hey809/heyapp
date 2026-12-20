@@ -158,6 +158,18 @@ if [ "${HEY_CI_SERVER:-}" = "1" ]; then
           tap_text '^find people$' && shot find-people 3 && adb shell input keyevent KEYCODE_BACK && sleep 1
           tap_text '^new chat$' && shot new-chat 3 && adb shell input keyevent KEYCODE_BACK && sleep 1
           if tap_text '^more options$'; then sleep 1; tap_text '^settings$' && shot settings 3; fi
+          adb shell input keyevent KEYCODE_BACK; sleep 1
+          # A real conversation: Message yourself, type, send (sealed end to end like any other chat).
+          if tap_text '^new chat$' && sleep 1 && tap_text '^message yourself$'; then
+            shot chat-empty 3
+            if tap_text '^(message|type a message|write a message)'; then
+              adb shell input text 'Hello%sfrom%sthe%sCI%semulator'
+              shot chat-typed 1
+              tap_text '^send' && shot chat-sent 4
+              adb shell dumpsys input_method | grep -q 'mInputShown=true' && adb shell input keyevent KEYCODE_BACK
+              shot chat-sent-keyboard-closed 2
+            fi
+          fi
         fi
       fi
     fi
