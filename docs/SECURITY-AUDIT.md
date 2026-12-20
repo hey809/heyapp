@@ -759,3 +759,71 @@ user's sockets. Both platforms route every message-open through the context chec
 `e2ee.open` caller), except V4. Both cache keys depend on the sealed key *and* hash, so a sender cannot alias another
 sender's cached file by reusing a known blob hash. Neither scanner reads QR codes from photo-library images, so
 "scanned in person" means the camera.
+
+## Wave 3 check — 21 Dec (server 18d6c40, Android 80b7334, iOS f42629e, deploy 2d1393b)
+
+Short review only. The verification-pass items V1–V5 were closed in 631dcad (server V1/V2; their tests no longer carry
+xfail and pass), cfa06e2 (Android V3), 6fcd48f (iOS V4/V5, per-device context rule), e400dbb (Android V5,
+per-device rule, Recents on 8–12) and 69be4c7 (actions pinned by SHA). I read those commit messages but not their
+diffs; their tests pass. New strict-xfail tests: `test_unauthenticated_sockets_are_capped_per_address` (W1) and
+`test_a_blocked_sender_gets_no_answer_for_a_repeated_client_id` (W2).
+
+**`client_id` dedupe — no cross-user or cross-chat answer.** The unique index is `(sender_id, client_id)`.
+`find_repeat` looks up by the caller's own id. A repeat is returned only if the stored row has the same recipient
+(1:1) or group, and the same kind, and is under 24 h old; anything else is a 409. The answer carries the envelope
+for the *calling* device. So a client_id can never fetch another user's message or one from another chat, and
+guessing ids gains nothing. The apps send a fresh UUID per message, keep it only for one network retry, and take a
+new one only on a 409 (`SendAttempt`).
+- **N2-W2 (Low — test).** The repeat check runs *before* `require_allowed` (`messages.py` `send_message`) and
+  `_require_member` (`groups.py` `send_group_message`). A sender who has since been blocked or removed from the group
+  can keep re-posting the same client_id for 24 h and read the stored message's current state (read time, opened,
+  deleted) — the state that `GET /api/messages/{id}` refuses them. **Fix (server-qa):** move the `find_repeat`
+  calls (both the early one and the one in the `IntegrityError` branch) after the authorisation checks.
+
+**First-frame auth window.**
+- **N2-W3 / test W1 (Low–Medium, availability).** A socket with no token is accepted and held up to 10 s
+  (`AUTH_MESSAGE_SECONDS`). There is no cap per address or overall, and uvicorn's default `--ws-max-size` (16 MiB)
+  lets that unauthenticated first frame be a 16 MiB JSON document the server buffers and parses. A few hundred
+  connections in a loop pin memory and file descriptors on a 2-core home server. Before this change a socket without
+  a valid token was closed at once. **Fix (server-qa):**
+  - cap pending (unauthenticated) sockets per client address (say 20) and in total (say 500), and refuse beyond that
+    with 4429;
+  - cut the wait to 5 s;
+  - run uvicorn with `--ws-max-size 1048576` (client frames are typing / signalling / world events, all small) in
+    `START-SERVER.bat`, `DEPLOY.md` and the Docker command (server-qa / lead).
+
+**Is the subprotocol token echoed or logged?** Not echoed: the server selects only `hey.v1`
+(`_token_from_subprotocols`). Both apps now send the token only in `Sec-WebSocket-Protocol` (Android
+`net/Api.kt` `wsProtocols`, iOS `Live.handshake` strips `?token=`). Uvicorn logs no request headers. Caddy keeps no
+access log, and its error log now drops the whole `request` object, headers included (`deploy/Caddyfile`
+`log default`). The Windows/cloudflared path has no Caddy, and that is fine: uvicorn does not log headers.
+
+**Does the redaction cover all log paths? No — N2-W4 (Low).** `RedactSecrets` is attached as a *logger* filter to
+`uvicorn`, `uvicorn.error`, `uvicorn.access` and `hey`. Python applies a logger's filters only to records logged on
+that exact logger, not to records from its children, and the filter rewrites only `getMessage()`. I checked this with
+the real `install_log_redaction()`:
+- `hey.auth`, `hey.errors` and every other `hey.*` logger: **not redacted**;
+- a traceback (`exc_info`) whose exception text contains `?token=`: **not redacted**;
+- `uvicorn.error` handshake lines and direct `hey` lines: redacted.
+
+No current `hey.*` call site logs a token (`errors.py` logs `request.url.path`, never the query), so nothing leaks
+*today*. But the "redacted at any level" guarantee in 18d6c40 does not hold for the next log line someone adds.
+Also, the first-frame `{"type":"auth","token":…}` form is not matched by the `token=` pattern. **Fix (server-qa,
+`app/errors.py`):** attach the filter to the root logger's *handlers* (`for h in logging.getLogger().handlers +
+uvicorn's handlers: h.addFilter(f)`). Handler filters see every propagated record. Redact the formatted output
+including `exc_text` (or use a redacting `Formatter`). Extend the pattern to `"token"\s*:\s*"…"` and
+`hey.token.<jwt>`.
+
+### First audit M3 — final status: **Partly fixed**
+
+- **Done:** the apps no longer put the session token in a URL (subprotocol). `POST /api/devices/link/status` takes
+  the link id in the body. Uvicorn's own handshake and access lines are redacted. Caddy logs no request.
+- **Open:**
+  1. `GET /api/devices/link/{id}` and `/api/ws?token=` are still accepted. The web app (`server/web`, source not in
+     this repository) still uses both, so its tokens and link ids still travel in URLs through any proxy or tunnel
+     in front of the server. Remove both once the web app is rebuilt (lead / web owner); until then, say so in
+     `DEPLOY.md`.
+  2. The redaction gaps in N2-W4.
+  3. `link_id` still grants a device token to whoever polls first — binding it to the starting browser (a cookie
+     set at `link/start`), as recommended originally, is not done. Low now that iOS can't approve links from a
+     URL (N2-H2).

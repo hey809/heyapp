@@ -1,19 +1,20 @@
 """Security audit, night 2 (21 Dec 2026) — docs/SECURITY-AUDIT.md, section "Night 2".
 
 One test per server finding of that audit. The six written on 20 Dec were strict-xfail until server-qa fixed them in
-7f4e0e8; they now pass and guard those fixes. Tests added by the verification pass (21 Dec) for gaps that fix left
+7f4e0e8, and V1/V2 (verification pass) until 631dcad; they now pass and guard those fixes. Tests added by the verification pass (21 Dec) for gaps that fix left
 open are marked `xfail(strict=True)` with the finding id: when the owner closes one, its test passes, strict xfail
 turns the suite red, and whoever fixed it removes the marker so the test guards the fix from then on.
 
 Phone numbers +91900990000x / +91900990001x and the "Qx Sectest" names are used only by this file, so people search
 in other tests never finds them."""
 
+import contextlib
 import pathlib
 
 import pytest
 from starlette.websockets import WebSocketDisconnect
 
-from e2ee_helpers import DeviceKeys, link_web, register_phone, token_of
+from e2ee_helpers import DeviceKeys, link_web, register_phone, send, token_of
 from test_two_phones import JPG, sign_in
 
 
@@ -178,3 +179,35 @@ def test_avatar_is_never_served_as_active_content(client):
     assert r.status_code == 200
     ctype = r.headers.get("content-type", "")
     assert ctype.startswith("image/") and "svg" not in ctype and r.headers.get("x-content-type-options") == "nosniff", ctype
+
+
+# ---- wave 3 check: sockets that have not authenticated yet ------------------------------------------------------
+
+@pytest.mark.xfail(strict=True, reason="N2-W1 (wave 3 check): /api/ws accepts any number of not-yet-authenticated sockets "
+                                       "from one address and holds each for 10 s waiting for the auth frame "
+                                       "(server-qa: cap pending sockets per address, e.g. 20, and overall)")
+def test_unauthenticated_sockets_are_capped_per_address(client):
+    refused = 0
+    with contextlib.ExitStack() as stack:
+        for _ in range(21):
+            try:
+                stack.enter_context(client.websocket_connect("/api/ws"))  # no token anywhere: waits for {"type":"auth"}
+            except WebSocketDisconnect:
+                refused += 1
+    assert refused >= 1, "21 sockets from one address all held open before authenticating"
+
+
+@pytest.mark.xfail(strict=True, reason="N2-W2 (wave 3 check): the client_id repeat is answered before the sender is "
+                                       "checked against the chat, so a blocked sender keeps reading the message's "
+                                       "state (read receipt) for 24 h (server-qa: run find_repeat after require_allowed "
+                                       "/ _require_member)")
+def test_a_blocked_sender_gets_no_answer_for_a_repeated_client_id(client):
+    a = sign_in(client, "+919009900013", "Qx Sectest K", "qx_secn2_k")
+    b = sign_in(client, "+919009900014", "Qx Sectest L", "qx_secn2_l")
+    _connect(client, a, b)
+    b_id = _me(client, b)
+    first = send(client, a, b_id, extra={"client_id": "qxsecn2clientid01"})
+    assert first.status_code == 201, first.text
+    assert client.post(f"/api/users/{_me(client, a)}/block", headers=b).status_code == 200
+    again = send(client, a, b_id, extra={"client_id": "qxsecn2clientid01"})
+    assert again.status_code != 201, "a blocked sender was answered with the stored message (and its read state)"
