@@ -1,0 +1,47 @@
+# Caddy in front of the Hey server: automatic HTTPS from Let's Encrypt, http -> https redirect, WebSockets.
+# Every value comes from deploy/.env through docker-compose.yml; nothing here needs editing.
+#
+# Caddy must face the internet directly. If the domain is on Cloudflare, set the hey record to "DNS only"
+# (grey cloud): behind Cloudflare's proxy the certificate challenge still works, but the /admin address allowlist
+# below would see Cloudflare's addresses instead of yours.
+
+{
+	# Let's Encrypt writes here about expiring certificates and problems with the account.
+	email {$ACME_EMAIL}
+}
+
+{$HEY_DOMAIN} {
+	# Larger than the server's own limit (MAX_UPLOAD_MB, 60 MB by default), so a too-big file reaches the server
+	# and gets its friendly "Files can be up to 60 MB." instead of a bare 413 from Caddy. Raise both together.
+	request_body {
+		max_size {$CADDY_MAX_BODY}
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "no-referrer"
+		-Server
+	}
+
+	# The operator review site shows photographs of identity documents. Second lock after ADMIN_PASSWORD:
+	# outside ADMIN_ALLOW_IPS, /admin does not exist (404, not 403: there is nothing to find).
+	@admin_outsider {
+		path /admin /admin/*
+		not remote_ip {$ADMIN_ALLOW_IPS}
+	}
+	handle @admin_outsider {
+		respond 404
+	}
+
+	handle {
+		# Caddy replaces any X-Forwarded-For a client sends with the real address, and sets X-Forwarded-Proto.
+		# The server trusts those headers from Caddy's fixed address only (FORWARDED_ALLOW_IPS in compose).
+		reverse_proxy hey:8000 {
+			# Keep open WebSockets (chat events, calls) alive for 5 minutes across a Caddy reload.
+			stream_close_delay 5m
+		}
+	}
+
+	# No access log on purpose: it would record every user's IP address and every path they open.
+}

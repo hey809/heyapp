@@ -433,6 +433,44 @@ real check is your build, then step 6.
 
 ---
 
+## Upload key and Play App Signing
+
+Do this once. **OWNER**, on any computer with a JDK (Android Studio ships one: `keytool` is in its `jbr/bin`).
+
+1. Make the upload key. Pick a long password and write it in your password manager *before* you press Enter:
+   ```
+   keytool -genkeypair -v -keystore hey-upload.jks -alias hey-upload -keyalg RSA -keysize 4096 -validity 10000
+   ```
+   It asks for a name and organisation: use the legal entity's.
+2. Back up `hey-upload.jks` and its password in two places you will still have in five years. With Play App
+   Signing, Google can reset a lost *upload* key after identity checks, but that takes days and blocks every update.
+   Never commit it (`*.jks` is gitignored) and never email it.
+3. Turn it into the four GitHub secrets (Settings ▸ Secrets and variables ▸ Actions):
+
+   | Secret | Value |
+   |---|---|
+   | `ANDROID_KEYSTORE_BASE64` | Linux/macOS: `base64 -w0 hey-upload.jks` (macOS: `base64 -i hey-upload.jks`). Windows PowerShell: `[Convert]::ToBase64String([IO.File]::ReadAllBytes("hey-upload.jks"))` |
+   | `ANDROID_KEYSTORE_PASSWORD` | the keystore password |
+   | `ANDROID_KEY_ALIAS` | `hey-upload` |
+   | `ANDROID_KEY_PASSWORD` | the key password (the same as the keystore password unless you chose another) |
+
+4. Actions ▸ **Android** ▸ Run workflow ▸ tick "Also build a signed release .aab". The job refuses to start without
+   the secrets or without `HEY_SERVER_URL`, and checks the bundle came out signed.
+5. Play Console ▸ create the app ▸ upload that `.aab` to **Internal testing**. New apps are enrolled in **Play App
+   Signing** automatically: Google holds the app-signing key and your `hey-upload.jks` only proves uploads are
+   yours. Accept it; do not opt out.
+6. Each later release: raise `versionCode` in `app/build.gradle.kts` (it is **not** automatic on Android) and
+   repeat step 4. `docs/RELEASE.md` §2 has the rule.
+
+**Push in the store build — known gap.** The signed-release job does not pass the four `hey.firebase.*` values, so a
+CI-built `.aab` is a *Firebase-off* build (no notifications while Hey is closed) even after you set up Firebase. Until
+the workflow passes them (requested of the CI owner), either accept a Firebase-off first release — and use the
+Firebase-off wording in the Data safety form and the review notes — or build the bundle locally with
+`local.properties` holding the four values. Whichever you ship, the Data safety "Device or other IDs" answer must match
+it (`docs/store/DATA-SAFETY.md`).
+
+---
+
 ## Release checklist
 
 Work down this list. Do not skip the device tests: everything below the line was checked by reading the code and
@@ -451,7 +489,8 @@ compiling what could be compiled without an Android SDK, never by running the ap
 - [ ] 16 KB page size reported clean, per library, in Play Console's app bundle explorer
       ([blocker 1](#1-16-kb-page-size--the-four-native-libraries-were-raised-confirm-them-in-the-console))
 - [ ] `versionCode = 18`, `versionName = "8.0"` — already set, confirm nothing has reverted them
-- [ ] `keystore.properties` exists next to `settings.gradle.kts` with your upload key, and is **not** in git
+- [ ] Upload key made and backed up, and the four `ANDROID_*` secrets set ([Upload key and Play App Signing](#upload-key-and-play-app-signing));
+      for a local build, `keystore.properties` exists next to `settings.gradle.kts` instead, and is **not** in git
 - [ ] `./gradlew bundleRelease` → `app/build/outputs/bundle/release/app-release.aab` and
       `jarsigner -verify -verbose -certs` names **your** key, not `androiddebugkey`. (8.0 removed the debug-key
       signing config. Without `keystore.properties` the bundle comes out unsigned — that is on purpose.)
@@ -469,7 +508,8 @@ compiling what could be compiled without an Android SDK, never by running the ap
 - [ ] **`DEMO_OTP` is OFF** in the server's `.env`. With it on, the server hands the sign-in code back to the app
       and Hey prints it on the code screen with a "Skip for now" button — for *any* phone number. That is a
       complete sign-in bypass for anyone who can reach the server, and it is on the screenshot a reviewer takes
-- [ ] `REVIEW_ACCOUNTS` holds exactly the two numbers you put in App access, and nothing else
+- [ ] `REVIEW_PHONE` / `REVIEW_PHONE_2` (and their codes) hold exactly the two accounts you put in App access
+- [ ] The server's readiness check says **READY** (`docker compose exec hey python -m app.tools.ready`, or READY-CHECK.bat)
 - [ ] SMS (Twilio) is configured and a real code arrives on a real number, or the listing must not claim sign-in
       works for the public
 - [ ] `/legal/privacy`, `/legal/terms`, `/legal/delete-account` and `/legal/support` all load over **https**

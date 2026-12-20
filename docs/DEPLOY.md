@@ -6,6 +6,10 @@ for testing, but an App Store app needs one address that never changes, always o
 - **A. Keep the server on your Windows PC** and publish it through a *named* Cloudflare Tunnel on your own domain
   (`https://hey.<your-domain>`). Free; the PC must stay on.
 - **B. Rent a small cloud VM** (Linux, 1–2 GB RAM) and run the server there behind Caddy (automatic HTTPS).
+- **C. (Recommended for a VPS) Docker on a cloud VM: [`deploy/README.md`](../deploy/README.md).** PostgreSQL 16, the
+  server and Caddy in one `docker compose up`, secrets generated on the server, nightly backups with a restore drill,
+  log rotation, one-command upgrade and rollback. Thirteen numbered steps from a fresh Ubuntu 24.04 to
+  `https://hey.<your-domain>`. Option B below is the same thing by hand, without containers.
 
 Either way: **HTTPS only**. Never open port 8000 to the internet, and never use an `http://` address in the app
 (iOS refuses it anyway). The app must have the permanent address built in for the App Store build — reviewers can't
@@ -54,8 +58,11 @@ Restart the server after every change. Check `https://<address>/api/health`: `"v
 
 ### Review accounts
 `REVIEW_PHONE` + `REVIEW_CODE` (and `REVIEW_PHONE_2`, which uses `REVIEW_CODE_2` or else the same code) always sign in
-with that fixed code: no SMS is sent, even with `DEMO_OTP=false` and MSG91 set up. Use numbers that can't belong to a
-real person (`+10000000001` / `+10000000002`), a 4–8 digit code, and put them in the App Store review notes. They are
+with that fixed code: no SMS is sent, even with `DEMO_OTP=false` and Twilio set up. Use numbers that can't belong to a
+real person (`+10000000001` / `+10000000002`, the pair `docs/store/REVIEW-NOTES.md` uses for both stores), a
+**random** 6–8 digit code (`python -c "import secrets; print(f'{secrets.randbelow(10**6):06d}')"`; the readiness check
+warns about `123456`-style codes), and put them in both stores' review notes. Wrong codes count against the number's
+limit (10 tries per 15 minutes), so a random 6-digit code cannot be ground out. They are
 real accounts on your server: set up their profiles (name, username, photo) once, connect them to each other, and keep
 them clean. Anyone who learns the code can use these two accounts, so change the code after review if you like (and
 update the review notes before the next submission).
@@ -219,7 +226,9 @@ password is not kept in memory, and nothing about it is ever written to the data
 open session and breaks every image link that is still in a browser's history.
 
 **Rules it already follows.** Session cookie: HttpOnly, SameSite=Lax, path `/admin`, 8 hours, and marked `Secure`
-when `HEY_ENV=production` — so with `HEY_ENV=production` **the site only works over HTTPS**, which is what you want.
+by default since 8.0 (SECURITY-AUDIT.md M2) — **the site only works over HTTPS**, which is what you want. Only a
+plain-http request to `localhost` is exempt, so a laptop setup still works; `ADMIN_INSECURE_COOKIE=true` turns
+`Secure` off everywhere and must never be set on a public server (the readiness check warns about it).
 Eight wrong passwords per five minutes per IP address, then 429. A CSRF token on every form, including the sign-in
 form. `Cache-Control: no-store` and a `Content-Security-Policy` of `default-src 'none'` on every page: no scripts, no
 fonts, no images from anywhere but this server. ID photos are unsealed into memory for one request, served under a
@@ -338,6 +347,9 @@ Also back up, separately and once: `.env` (the `SECRET_KEY`), the APNs `.p8` key
 | `AADHAAR_CERT_PATH` | — | v6.0: UIDAI's public certificate (`.cer`/`.pem`, from UIDAI's official website) for the Aadhaar Secure QR signature. Without it Aadhaar checks go to manual review. |
 | `MODELS_DIR` | `<server>/models` | v6.0: where the model files are. |
 | `ADMIN_PASSWORD` | empty (site off) | v7.2: the one password for the operator review site at `/admin`. Empty or absent → `/admin` answers 404. Hashed at start-up with `SECRET_KEY` as the salt; changing either signs every session out. Whoever has it can see the ID photos under review. |
+| `ADMIN_INSECURE_COOKIE` | `false` | `true` drops `Secure` from the `/admin` cookie on every request. Only for a local setup reached over plain http from another machine; never on a public server. |
+| `PUBLIC_URL` | empty | The `https://` address the apps are built with (`HEY_SERVER_URL`). Not used by the server; the readiness check uses it to confirm the address is https, permanent and public. Docker sets it from `HEY_DOMAIN`. |
+| `FORWARDED_ALLOW_IPS` | `127.0.0.1` | Read by uvicorn: the proxy addresses whose `X-Forwarded-For` / `-Proto` are believed. Must be the reverse proxy's address, or every user shares one rate-limit bucket (the proxy's) and `/admin` thinks requests are plain http. Docker sets it to Caddy's fixed address. |
 | `TEST_DATABASE_URL` | — | Tests only: run them against PostgreSQL instead of SQLite. |
 
 ## Go-live checklist
@@ -348,7 +360,10 @@ Also back up, separately and once: `.env` (the `SECRET_KEY`), the APNs `.p8` key
       anything but `development`, and shouts on stderr on every start while demo codes are on at all.
 - [ ] `SECRET_KEY`, `VERIFY_KEY` and `ADMIN_PASSWORD` are your own, not the ones the project shipped with.
 - [ ] Permanent `https://` address works on mobile data; `/api/health` shows `8.0.0`, `sms:"twilio"`, `push:true`, `verify:true`.
-- [ ] Port 8000 not reachable from outside (server bound to `127.0.0.1`).
+- [ ] Port 8000 not reachable from outside (server bound to `127.0.0.1`, or in Docker: only Caddy publishes ports).
+      From another machine: `nc -vz <vps-ip> 8000` and `nc -vz <vps-ip> 5432` must both fail.
+- [ ] `PUBLIC_URL` set to the same `https://` address as the `HEY_SERVER_URL` CI secret (readiness checks it).
+- [ ] A TURN server in `ICE_SERVERS`, or accept that calls fail on many mobile networks (readiness warns).
 - [ ] `/legal/privacy`, `/legal/terms`, `/legal/delete-account`, `/legal/support` show your company, address, email
       and jurisdiction — **no `TODO:` markers and no banner at the top of the page**. Have a lawyer read them for your
       country.
@@ -356,7 +371,8 @@ Also back up, separately and once: `.env` (the `SECRET_KEY`), the APNs `.p8` key
       Google Play's "account deletion URL" is `https://<address>/legal/delete-account` (it must open without
       signing in).
 - [ ] Review accounts set, profiles filled, connected to each other.
-- [ ] Nightly backups running, one restore tested; `.env`, `.p8` and tunnel credentials stored safely.
+- [ ] Nightly backups running, copied off the machine, and one restore tested (Docker: `deploy/restore.sh --drill`);
+      `.env`, `.p8` and tunnel credentials stored safely, apart from the backups.
 - [ ] Someone checks `app.tools.reports list` every day.
 - [ ] 8.0: you can honour a deletion request from someone who lost their phone —
       `python -m app.tools.account find <phone>`, then `delete <phone> --yes --reason "..."`. `/legal/delete-account`

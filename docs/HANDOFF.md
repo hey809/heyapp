@@ -67,3 +67,10 @@ questions: decide, act, record.
   Fixed on the way: Core ML codegen collision, two @MainActor errors, Intent? null-safety, setTermsAccepted
   JVM clash, sdkmanager licence step, emulator script exit status, two server races, PostgreSQL test fixture.
   See docs/STATUS.md.
+- 20–21 Dec (night 2, release/DevOps) — production deployment is a checklist now: `deploy/` (Docker compose with
+  PostgreSQL 16 + server + Caddy/Let's Encrypt, `make_env.py` generating every secret on the VPS, nightly
+  `backup.sh` with retention = BACKUP_DAYS, `restore.sh --drill/--live`, `upgrade.sh` with rollback), `server/Dockerfile`
+  (non-root uid 10001, healthcheck, no access log, proxy headers from Caddy only). The readiness check now also fails
+  on SQLite in production, a non-https/non-public PUBLIC_URL, weak/placeholder/test SECRET_KEY, the test VERIFY_KEY,
+  a short ADMIN_PASSWORD, BACKUP_DAYS > 30, missing face models, an unwritable DATA_DIR and unparseable ICE_SERVERS
+  (`tests/test_readiness_n2.py`). `docs/RELEASE.md` §0 is the first-release order with who does each step.

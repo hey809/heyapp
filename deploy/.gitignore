@@ -1,0 +1,9 @@
+# deploy/.env holds every production secret. This repository is PUBLIC.
+.env
+.env.*
+!.env.example
+# push keys, the Firebase service account, the UIDAI certificate
+secrets/*
+!secrets/README.md
+# local backup copies, if anyone points BACKUP_DIR here
+backups/

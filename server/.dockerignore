@@ -1,0 +1,40 @@
+# Keep secrets, user data and everything the running server does not need out of the image.
+# The image is built from an allow-list in the Dockerfile (app/, models/, web/, requirements.txt); this file makes
+# sure nothing else even reaches the build context — above all .env and data/.
+
+# secrets — never in an image
+.env
+.env.*
+*.p8
+*.p12
+*.pem
+*.cer
+*.key
+*.keystore
+*.jks
+*service-account*.json
+*credentials*.json
+*-firebase-adminsdk-*.json
+
+# user data: uploaded photos, ID images under review, local databases
+data/
+*.db
+*.sqlite
+*.sqlite3
+*.dump
+*.log
+
+# development only
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+tests/
+verifytests/
+tools/
+*.bat
+cloudflared*
+Dockerfile
+.dockerignore
+docker-compose*.yml

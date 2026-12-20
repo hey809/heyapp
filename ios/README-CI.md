@@ -88,6 +88,21 @@ The job checks them first and tells you which are missing rather than failing ha
 | `APPLE_PROFILE_BASE64` | The App Store provisioning profile for `co.peacehaven.hey`, base64-encoded. |
 | `ASC_KEY_ID`, `ASC_ISSUER_ID`, `ASC_KEY_P8_BASE64` | App Store Connect API key, for the TestFlight upload. Omit all three to build the signed `.ipa` without uploading. |
 
+### The Apple side, in order (OWNER)
+
+1. Enrol in the Apple Developer Program (organisation: D-U-N-S number first). `APPLE_TEAM_ID` is on
+   developer.apple.com ▸ Membership details.
+2. developer.apple.com ▸ Identifiers ▸ **+** ▸ App IDs ▸ `co.peacehaven.hey`, with **Push Notifications** ticked.
+3. Keys ▸ **+** ▸ "Hey push", APNs ticked ▸ download the `.p8` (once only) → onto the server
+   (`deploy/secrets/README.md`). This is the server's key, not a CI secret.
+4. App Store Connect ▸ Apps ▸ **+** ▸ New App, bundle id `co.peacehaven.hey`, SKU anything.
+5. App Store Connect ▸ Users and Access ▸ Integrations ▸ **App Store Connect API** ▸ Team Keys ▸ **+**, role
+   **App Manager** ▸ download `AuthKey_<KEYID>.p8` (once only). `ASC_KEY_ID` is the key's ID, `ASC_ISSUER_ID` is
+   shown above the list, `ASC_KEY_P8_BASE64` is the file base64-encoded (below).
+6. The distribution certificate and the App Store profile (next heading) → the three `APPLE_*` secrets.
+7. Run the TestFlight job. When the build appears in TestFlight, answer the export-compliance question
+   (`APPSTORE.md` §6) and install it on your own iPhone through the TestFlight app.
+
 ### Producing the certificate and profile
 
 You need a Mac once for the certificate, or you can create the signing request on Windows with OpenSSL.

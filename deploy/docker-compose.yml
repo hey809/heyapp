@@ -1,0 +1,108 @@
+# Hey in production: PostgreSQL 16 + the Hey server + Caddy (automatic HTTPS).
+#
+#   cd /opt/hey/deploy && docker compose up -d --build
+#
+# Every secret comes from deploy/.env (made by `python3 make_env.py`, never committed — deploy/.gitignore).
+# Only Caddy publishes ports (80, 443). The server's 8000 and PostgreSQL's 5432 are reachable only inside the
+# Docker networks below: Docker publishes ports past ufw, so never add a `ports:` line to `db` or `hey`.
+#
+# Images: postgres is pinned to major 16 (a data directory cannot move between majors without pg_upgrade), caddy to
+# major 2. deploy/README.md "Pinning images" shows how to pin each to a digest.
+
+name: hey
+
+x-logging: &logging
+  # Log rotation for every container: at most 5 files of 10 MB each, then the oldest is dropped.
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
+services:
+  db:
+    image: postgres:16-bookworm
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: hey
+      POSTGRES_DB: hey
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in deploy/.env (python3 make_env.py does)}
+      # md5 is gone from new installs; make sure the password is stored as SCRAM.
+      POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256"
+    volumes:
+      - pg-data:/var/lib/postgresql/data
+    networks: [backend]
+    shm_size: 256mb
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U hey -d hey"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    logging: *logging
+
+  hey:
+    build:
+      context: ../server
+    # Tagged with the git commit by upgrade.sh, so the previous image is still there to roll back to.
+    image: hey-server:${HEY_VERSION:-local}
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    # The server's own settings (SECRET_KEY, VERIFY_KEY, TWILIO_*, LEGAL_*, REVIEW_*, ADMIN_PASSWORD, …).
+    env_file: [.env]
+    # These are derived from the values above and win over anything of the same name in .env.
+    environment:
+      DATABASE_URL: postgresql+asyncpg://hey:${POSTGRES_PASSWORD}@db:5432/hey
+      DATA_DIR: /data
+      MODELS_DIR: /app/models
+      PUBLIC_URL: https://${HEY_DOMAIN:?Set HEY_DOMAIN in deploy/.env}
+      CORS_ORIGINS: https://${HEY_DOMAIN}
+      # Trust X-Forwarded-For / -Proto from Caddy's fixed address only (see `networks` at the end).
+      FORWARDED_ALLOW_IPS: 172.30.250.10
+      # Push keys and the UIDAI certificate live in deploy/secrets/ on the host, mounted read-only here.
+      # In .env write the CONTAINER path, e.g. APNS_KEY_PATH=/run/hey-secrets/AuthKey_ABCDE12345.p8
+    volumes:
+      - hey-data:/data
+      - ./secrets:/run/hey-secrets:ro
+    networks: [frontend, backend]
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    # The face models want about 1 GB the first time a check runs (server/README.md).
+    mem_limit: 1500m
+    logging: *logging
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on: [hey]
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"   # HTTP/3
+    environment:
+      HEY_DOMAIN: ${HEY_DOMAIN}
+      ACME_EMAIL: ${ACME_EMAIL:?Set ACME_EMAIL in deploy/.env — Let's Encrypt writes to it about certificates}
+      CADDY_MAX_BODY: ${CADDY_MAX_BODY:-70MiB}
+      ADMIN_ALLOW_IPS: ${ADMIN_ALLOW_IPS:-0.0.0.0/0 ::/0}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data          # certificates and the ACME account: keep it, or Let's Encrypt rate-limits you
+      - caddy-config:/config
+    networks:
+      frontend:
+        ipv4_address: 172.30.250.10
+    logging: *logging
+
+volumes:
+  pg-data:       # the database
+  hey-data:      # attachments/ (photos, files) and verify/ (sealed ID images awaiting review, 7 days at most)
+  caddy-data:
+  caddy-config:
+
+networks:
+  frontend:
+    ipam:
+      config:
+        - subnet: 172.30.250.0/24
+  backend:
+    internal: true   # PostgreSQL has no route to the internet and none from it

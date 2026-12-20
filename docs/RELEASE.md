@@ -9,6 +9,70 @@ Everything here assumes you are on your Windows laptop and that CI does the buil
 
 ---
 
+## 0. First release: the whole order, and who does each step
+
+**OWNER** = needs your accounts, money or judgement. **DONE** = already in the repository, nothing to do.
+**CI** = a button in GitHub Actions. Each line links to the detail; this list is only the order.
+
+**A. Accounts — start today, they take days** (`docs/store/PRE-SUBMIT.md` Phase 0 has the reasons)
+
+1. OWNER — Apple Developer Program, as an organisation (needs a D-U-N-S number: days to weeks). The longest pole.
+2. OWNER — Google Play Console developer account. A *personal* account created after Nov 2023 must run a closed
+   test with at least 12 testers for 14 days before it may publish to production; an organisation account does
+   not. Check the Console's current wording when you sign up — this is Google's rule, not ours.
+3. OWNER — Twilio account, a Verify service, and an approved compliance profile (SMS to most countries needs it).
+4. OWNER — a domain and a VPS (Ubuntu 24.04, 4 GB recommended).
+
+**B. Server — about 30 minutes** (DONE: `deploy/` — Dockerfile, compose, Caddy, backups, upgrade/rollback)
+
+5. OWNER — `deploy/README.md` steps 1–13. You finish with `https://hey.<domain>`, the readiness check saying
+   **READY**, a tested restore, and both reviewer accounts signed in once and connected to each other.
+
+**C. Secrets in GitHub** (Settings ▸ Secrets and variables ▸ Actions)
+
+6. OWNER — `HEY_SERVER_URL` = `https://hey.<domain>`. Both store builds refuse to build without it (DONE: CI checks).
+7. OWNER — Android upload key → `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`,
+   `ANDROID_KEY_PASSWORD` (`android/PLAYSTORE.md` "Upload key and Play App Signing" has the exact commands).
+8. OWNER — Apple: `APPLE_TEAM_ID`, `APPLE_CERT_P12_BASE64`, `APPLE_CERT_P12_PASSWORD`, `APPLE_PROFILE_BASE64`,
+   `ASC_KEY_ID`, `ASC_ISSUER_ID`, `ASC_KEY_P8_BASE64` (`ios/README-CI.md` §3). Or Codemagic instead — never both
+   (section 2).
+
+**D. Store records** (the answers are all written; you paste them)
+
+9. OWNER — Play Console: create the app (`co.peacehaven.hey`), keep **Play App Signing** on (the default), fill
+   App content from `docs/store/DATA-SAFETY.md` Part 1 and `CONTENT-RATING.md`, App access from
+   `docs/store/REVIEW-NOTES.md` §1 with the two reviewer accounts, listing from `LISTING-COPY.md`. Account-deletion
+   URL: `https://hey.<domain>/legal/delete-account`.
+10. OWNER — App Store Connect: new app with bundle id `co.peacehaven.hey`; App Privacy from `DATA-SAFETY.md` Part 2;
+    export compliance from `ios/APPSTORE.md` §6 (Yes / standard algorithms / not exempt; France); age rating §5;
+    review notes from `REVIEW-NOTES.md` §2; untick the China mainland storefront (CallKit).
+
+**E. Build, test, ship** — sections 1–3 below, then submit Android first (section 3, step 6).
+
+DONE already, nothing to do: targetSdk/compileSdk 36 (Play's 2026 target-level requirement), 16 KB page alignment
+for the four native libraries (confirm it in the Console's bundle explorer — `android/PLAYSTORE.md` blocker 1),
+`ITSAppUsesNonExemptEncryption`, `PrivacyInfo.xcprivacy`, release builds that refuse plain http, the
+`/legal/delete-account` page, the build-number offset in `ios.yml`.
+
+### Reviewer accounts — how a reviewer signs in without an SMS
+
+Both stores reject an app their reviewer cannot sign in to, and Hey signs in only by SMS code. The mechanism is
+already in the server and needs no code:
+
+- `REVIEW_PHONE` / `REVIEW_CODE` and `REVIEW_PHONE_2` / `REVIEW_CODE_2` in the server's settings. Those two numbers
+  accept their fixed code and **never** trigger an SMS, with `DEMO_OTP=false` and Twilio on. Every other number
+  works exactly as for the public. `deploy/make_env.py` sets `+10000000001` / `+10000000002` (no real phone has a
+  `+1 000` number, so they can never be a stranger's) with one random 6-digit code.
+- Why it is safe: it opens two fictional accounts and nothing else — unlike `DEMO_OTP`, which opens every account
+  and which the server refuses to run with in production. Wrong codes count against the number (10 per 15
+  minutes), so a random 6-digit code cannot be ground out. The readiness check warns about `123456`-style codes.
+- Before each submission: both accounts signed in once, fictional names and photos, connected to each other; the
+  verification screens skipped with "Verify later" (a reviewer should never be asked for a real ID).
+- After approval: change `REVIEW_CODE` if you like (`.env`, `docker compose up -d`) — and put the new code in both
+  stores' notes before the next update goes to review.
+
+---
+
 ## 1. Before you change any version number
 
 All of this must be true first. None of it needs a Mac or a phone.
@@ -100,8 +164,8 @@ Every job in these workflows writes what went wrong and what to do about it into
 Actions ▸ **Android** ▸ Run workflow ▸ tick **"Also build a signed release .aab"** ▸ Run.
 
 This needs four repository secrets to be set already — `ANDROID_KEYSTORE_BASE64`,
-`ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`. `android/PLAYSTORE.md` has how to
-produce them. The job checks they are present before it does anything else, and checks afterwards that the
+`ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`. `android/PLAYSTORE.md` "Upload key and
+Play App Signing" has how to produce them. The job checks they are present before it does anything else, and checks afterwards that the
 bundle really came out signed — a release built without the key looks shippable and is rejected by Play.
 
 Download `Hey-release-aab` from the run's **Artifacts**.
@@ -186,7 +250,8 @@ There is no halt button once a version is live. What you have:
 
 ### The server
 
-The server is the one piece you control completely, and the fastest lever you have.
+The server is the one piece you control completely, and the fastest lever you have. On the Docker setup:
+`deploy/upgrade.sh --rollback <tag>` puts the previous server image back in about a minute (`deploy/README.md`).
 
 Most "the app is broken" problems after a release are actually the server, and the server can be fixed in
 minutes without anybody's review. Before you go anywhere near the stores, check `READY-CHECK.bat` and the
@@ -206,7 +271,7 @@ Once you have done this a few times:
 
 ```
 [ ] server: pytest 750+ green
-[ ] server: READY-CHECK.bat says everything that must be true is true
+[ ] server: READY-CHECK.bat (Docker: docker compose exec hey python -m app.tools.ready) says READY
 [ ] ./tools/check-vectors.sh identical
 [ ] CI green on main, all three workflows
 [ ] Crypto on a real Android: green  (do not skip this one)

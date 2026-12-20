@@ -1,5 +1,8 @@
 # Hey server
 
+**Putting it on a real server?** `../deploy/README.md` — Docker, HTTPS, backups and upgrades in thirteen
+numbered steps from a fresh Ubuntu VPS. This file is about running it on your own laptop.
+
 ## The sign-in code is not arriving?
 
 Double-click **`CHECK-SMS.bat`** in this folder. It checks the settings, reaches Twilio and says in plain words

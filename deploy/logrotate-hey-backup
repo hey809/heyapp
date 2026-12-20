@@ -1,0 +1,10 @@
+# /etc/logrotate.d/hey-backup — the backup job's own log. (Container logs rotate through Docker:
+# docker-compose.yml caps each container at 5 × 10 MB.)
+# Install:  sudo install -m 644 /opt/hey/deploy/logrotate-hey-backup /etc/logrotate.d/hey-backup
+/var/log/hey-backup.log {
+    weekly
+    rotate 8
+    compress
+    missingok
+    notifempty
+}

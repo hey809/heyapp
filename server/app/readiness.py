@@ -23,9 +23,14 @@ them grants nothing that reading the .env would not.
 """
 
 import hashlib
+import ipaddress
+import json
 import os
+import re
 import sys
+import tempfile
 from dataclasses import dataclass
+from urllib.parse import urlsplit
 
 from .config import settings
 
@@ -38,6 +43,18 @@ SHIPPED_VERIFY_KEY = "0123456789abcdef" * 4
 # for review there — to anyone who read this file on a server that has not rotated it yet. The digest detects
 # it just as well, which is all this check needs to do.
 SHIPPED_ADMIN_PASSWORD_SHA256 = "4e86e62123bcfcadfd01be369f064a17fe475de641083cd8dbf8678ed3fb4be6"
+
+# Night 2: values that are just as public as the shipped defaults, because they are printed in this repository —
+# the test suite's keys (tests/conftest.py). A server started with a copy of the test environment has no secrets.
+PUBLIC_SECRET_KEYS = {SHIPPED_SECRET_KEY, "test-secret-key-for-unit-tests-only-0123456789"}
+PUBLIC_VERIFY_KEYS = {SHIPPED_VERIFY_KEY, "dGVzdC1vbmx5LXZlcmlmeS1rZXktMzItYnl0ZXMhISE="}
+# Words that mean a value was copied from documentation rather than generated.
+PLACEHOLDER_MARKERS = ("change-me", "changeme", "change_me", "change-in-production", "placeholder", "example",
+                       "your-", "your_", "<", ">", "todo", "xxxx")
+ADMIN_PASSWORD_MIN = 16
+# Passwords a PostgreSQL install is commonly left with, and the ones this project's own docs and CI use.
+WELL_KNOWN_DB_PASSWORDS = {"postgres", "password", "devpassword", "admin", "root", "hey", "secret", "changeme",
+                           "your_password_url_encoded", "choose-a-strong-one", "x"}
 
 MUST = "must"
 SHOULD = "should"
@@ -179,9 +196,11 @@ def _verify_key() -> Check:
     if not raw:
         return Check("VERIFY_KEY (face and ID data)", False, "not set — face and ID verification answers 503",
                      fix="Run tools/make_env.py, or set VERIFY_KEY in .env to 32 random bytes (base64url).")
-    if raw == SHIPPED_VERIFY_KEY:
+    if raw in PUBLIC_VERIFY_KEYS:
+        what = ("still the shipped default" if raw == SHIPPED_VERIFY_KEY
+                else "the test suite's key, which is printed in this public repository")
         return Check("VERIFY_KEY (face and ID data)", False,
-                     "still the shipped default — anyone with the project can decrypt every stored face template",
+                     f"{what} — anyone with the project can decrypt every stored face template",
                      fix="Set VERIFY_KEY in .env to 32 random bytes of your own. NEVER change it once people have "
                          "verified: their templates could no longer be opened.")
     if not store.configured():
@@ -201,7 +220,247 @@ def _admin_password() -> Check:
         return Check("Operator review site (/admin)", False,
                      "ADMIN_PASSWORD is still the shipped default — whoever has it can see the ID photos under review",
                      fix="Set ADMIN_PASSWORD in .env to a long password of your own, or remove it to switch /admin off.")
+    if raw and len(raw) < ADMIN_PASSWORD_MIN:
+        return Check("Operator review site (/admin)", False,
+                     f"ADMIN_PASSWORD is shorter than {ADMIN_PASSWORD_MIN} characters — it guards photographs of "
+                     "people's identity documents",
+                     fix=f"Set ADMIN_PASSWORD in .env to {ADMIN_PASSWORD_MIN}+ characters (a passphrase of four or more "
+                         "random words is fine), or remove it to switch /admin off.")
     return Check("Operator review site (/admin)", True, "password set, not the shipped default")
+
+
+def _admin_cookie() -> Check:
+    """ADMIN_INSECURE_COOKIE=true drops `Secure` from the /admin session cookie for every request, not only local
+    ones. On a production server that cookie would then travel over plain http if anything ever sent it there.
+    A warning rather than a refusal only because a tunnel that terminates TLS elsewhere legitimately needs it."""
+    bad = bool(settings.admin_insecure_cookie) and bool(settings.admin_password_hash) and settings.hey_env == "production"
+    return Check(
+        "Operator session cookie is Secure", not bad,
+        "ADMIN_INSECURE_COOKIE=true on a production server — the /admin cookie may be sent over plain http" if bad
+        else "Secure (HTTPS only)",
+        fix="Remove ADMIN_INSECURE_COOKIE from .env (or set it to false). Behind Caddy or a Cloudflare tunnel it is "
+            "never needed: the proxy tells the server the request was HTTPS.",
+        level=SHOULD,
+    )
+
+
+def _looks_like_placeholder(value: str) -> bool:
+    low = value.lower()
+    return any(m in low for m in PLACEHOLDER_MARKERS)
+
+
+def _secret_key() -> Check:
+    key = settings.secret_key or ""
+    if key in PUBLIC_SECRET_KEYS:
+        detail = ("still the shipped default" if key == SHIPPED_SECRET_KEY
+                  else "the test suite's key, which is printed in this public repository")
+        detail += " — anyone with the project can forge a sign-in token for any account"
+    elif len(key) < 32:
+        detail = "missing or too short (everyone is signed out on every restart)"
+    elif _looks_like_placeholder(key):
+        detail = "looks like a placeholder copied from the documentation, not a random value"
+    elif len(set(key)) < 12:
+        detail = "long, but made of very few different characters — not random"
+    else:
+        return Check("SECRET_KEY is your own", True, "set, long, not the shipped default")
+    return Check("SECRET_KEY is your own", False, detail,
+                 fix="Set SECRET_KEY in .env to at least 32 random characters of your own, e.g. the output of "
+                     "`python -c \"import secrets; print(secrets.token_urlsafe(48))\"`. Changing it signs everyone "
+                     "out once.")
+
+
+def _database() -> list[Check]:
+    from sqlalchemy.engine import make_url  # noqa: PLC0415
+
+    url = settings.database_url
+    is_pg = url.startswith("postgresql")
+    prod = settings.hey_env == "production"
+    out = [Check(
+        "Database", is_pg,
+        "PostgreSQL" if is_pg else ("SQLite on a production server — one file, no concurrent writers, no pg_dump "
+                                    "backups" if prod else "SQLite — fine for trying Hey out, not for real users"),
+        fix="Point DATABASE_URL at PostgreSQL (deploy/README.md sets it up in Docker) and start again.",
+        level=MUST if prod else SHOULD,
+    )]
+    if is_pg:
+        try:
+            pw = make_url(url).password or ""
+        except Exception:  # noqa: BLE001  (a malformed URL fails at start-up with its own message)
+            pw = ""
+        weak = (not pw) or pw.lower() in WELL_KNOWN_DB_PASSWORDS or len(pw) < 12
+        out.append(Check(
+            "Database password", not weak,
+            "a well-known or short password" if weak else "set, not a well-known one",
+            fix="Give the database user a long random password (deploy/README.md generates one) and put it, "
+                "URL-encoded, in DATABASE_URL. Never publish PostgreSQL's port 5432.",
+            level=SHOULD,
+        ))
+    return out
+
+
+def _host_is_unusable(host: str) -> str:
+    """Why a phone could not use this host, or "" when it looks like a real public name."""
+    host = host.lower().strip("[]")
+    if not host:
+        return "has no host name"
+    if host == "localhost" or host.endswith((".localhost", ".local", ".lan", ".internal")):
+        return "is a name only this machine or this network knows"
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        pass
+    else:
+        if ip.is_loopback or ip.is_private or ip.is_link_local:
+            return "is a private address no phone outside your network can reach"
+        return "is a bare IP address — use a domain name (Let's Encrypt and the stores want one)"
+    if host.endswith(".trycloudflare.com"):
+        return "is a quick tunnel, which gets a new address every start"
+    if "." not in host:
+        return "is not a full domain name"
+    return ""
+
+
+def public_url() -> str:
+    """PUBLIC_URL: the https:// address the apps are built with (the HEY_SERVER_URL CI secret). Read here only —
+    the server itself never needs to know its own address. deploy/docker-compose.yml sets it from HEY_DOMAIN."""
+    return os.getenv("PUBLIC_URL", "").strip()
+
+
+def _public_url() -> Check:
+    raw = public_url()
+    name = "Public address (PUBLIC_URL)"
+    if not raw:
+        return Check(name, False, "not set — this check cannot see the address the apps use",
+                     fix="Set PUBLIC_URL in .env to the https:// address the apps are built with, the same value as the "
+                         "HEY_SERVER_URL CI secret (deploy/README.md does this from HEY_DOMAIN).", level=SHOULD)
+    parts = urlsplit(raw)
+    if parts.scheme != "https":
+        why = "is plain http — iOS refuses it and sign-in tokens would cross the network in clear" \
+            if parts.scheme == "http" else "does not start with https://"
+        return Check(name, False, f"PUBLIC_URL {why}",
+                     fix="Serve the server over HTTPS (Caddy in deploy/ does it for you) and set PUBLIC_URL=https://hey.<your domain>.")
+    why = _host_is_unusable(parts.hostname or "")
+    if why:
+        return Check(name, False, f"PUBLIC_URL {why}",
+                     fix="Use a permanent public domain such as https://hey.<your domain> (deploy/README.md), and build "
+                         "the apps with that same address.")
+    return Check(name, True, "https:// on a public domain")
+
+
+def _backup_days() -> Check:
+    from .routers.legal import DELETE_DAYS  # noqa: PLC0415
+
+    ok = 0 < settings.backup_days <= DELETE_DAYS
+    return Check(
+        "Backups kept no longer than the deletion promise", ok,
+        f"BACKUP_DAYS={settings.backup_days}" + ("" if ok else f" — the legal pages promise deletion within "
+                                                               f"{DELETE_DAYS} days and now carry a 'not ready' banner"),
+        fix=f"Set BACKUP_DAYS to 1–{DELETE_DAYS} in .env, and make the backup job keep exactly that many days "
+            "(deploy/backup.sh reads the same variable).",
+    )
+
+
+def _probe_write(directory) -> None:
+    """Create and delete one file in `directory`; raises OSError when the server could not store a file there."""
+    with tempfile.NamedTemporaryFile(dir=directory, prefix=".hey-ready-", delete=True) as f:
+        f.write(b"ok")
+
+
+def _data_dir() -> Check:
+    try:
+        _probe_write(settings.attachments_dir)
+    except OSError as exc:
+        return Check("Data folder is writable", False,
+                     f"cannot write to DATA_DIR ({exc.__class__.__name__}) — uploads, photos and ID checks will fail",
+                     fix="Make DATA_DIR writable by the user the server runs as (in Docker: the hey-data volume belongs "
+                         "to uid 10001; deploy/README.md 'Troubleshooting').")
+    return Check("Data folder is writable", True, "yes")
+
+
+def _models() -> Check:
+    from .verify.face import FAS, SFACE, YUNET  # noqa: PLC0415
+
+    names = [YUNET, SFACE, *(n for n, _ in FAS)]
+    missing = [n for n in names if not (settings.models_dir / n).is_file()]
+    return Check(
+        "Face models present", not missing,
+        "all present" if not missing else f"{len(missing)} of {len(names)} missing from MODELS_DIR",
+        fix="Ship the server's models/ folder with it (the Docker image copies it) or point MODELS_DIR at it. "
+            "Without them every face check fails.",
+    )
+
+
+def _file_setting(env_key: str, path: str) -> str:
+    """"" when unset or present; a sentence when the setting names a file that is not there."""
+    from pathlib import Path  # noqa: PLC0415
+
+    if path and not Path(path).is_file():
+        return f"{env_key} is set but there is no file at that path"
+    return ""
+
+
+def _aadhaar() -> Check:
+    raw = settings.aadhaar_cert_path
+    gap = _file_setting("AADHAAR_CERT_PATH", raw)
+    return Check(
+        "Aadhaar certificate", not gap,
+        gap or ("set" if raw else "not set — every Aadhaar goes to operator review (allowed)"),
+        fix="Put UIDAI's public certificate where AADHAAR_CERT_PATH points (in Docker: deploy/secrets/, mounted at "
+            "/run/hey-secrets/), or remove the setting.",
+        level=SHOULD,
+    )
+
+
+def _ice() -> list[Check]:
+    raw = settings.ice_servers.strip()
+    if not raw:
+        return [Check("Calls: TURN server", False, "none — only Google's public STUN, so calls fail on many mobile "
+                      "networks and strict Wi-Fi", fix="Add a TURN server to ICE_SERVERS (JSON list; coturn on the same "
+                      "VPS, or a hosted one). deploy/README.md has the line.", level=SHOULD)]
+    try:
+        parsed = json.loads(raw)
+        if not isinstance(parsed, list):
+            raise ValueError("not a list")
+    except ValueError:
+        return [Check("Calls: ICE_SERVERS", False,
+                      "ICE_SERVERS is not a JSON list, so the server silently ignores it and hands out STUN only",
+                      fix='Write it as JSON on one line: ICE_SERVERS=[{"urls":["turn:turn.<domain>:3478"],'
+                          '"username":"<user>","credential":"<password>"}]')]
+    urls = [u for s in parsed if isinstance(s, dict) for u in
+            ((s.get("urls"),) if isinstance(s.get("urls"), str) else (s.get("urls") or ()))]
+    has_turn = any(isinstance(u, str) and u.lower().startswith(("turn:", "turns:")) for u in urls)
+    return [Check("Calls: TURN server", has_turn, "configured" if has_turn else "ICE_SERVERS has no turn: address",
+                  fix="Add a turn: (or turns:) entry with a username and credential to ICE_SERVERS.", level=SHOULD)]
+
+
+_GUESSABLE_CODES = {"123456", "654321", "000000", "111111", "123123", "121212", "112233", "246810", "135790",
+                    "999999", "888888", "777777", "666666", "555555", "444444", "333333", "222222", "012345"}
+
+
+def _reviewers() -> Check:
+    reviewers = settings.review_accounts()
+    fix = ("Set REVIEW_PHONE/REVIEW_CODE and REVIEW_PHONE_2/REVIEW_CODE_2 in .env so a reviewer can sign in without "
+           "an SMS: +10000000001 and +10000000002 (no real phone has a +1 000 number) and a random 6–8 digit "
+           "code. Sign in to both once to fill the profiles. docs/RELEASE.md 'Reviewer accounts'.")
+    if len(reviewers) < 2:
+        return Check("Store reviewer accounts", False, f"{len(reviewers)} set" if reviewers else "none set",
+                     fix=fix, level=SHOULD)
+    weak = [c for c in set(reviewers.values())
+            if not c.isdigit() or len(c) < 6 or c in _GUESSABLE_CODES or len(set(c)) <= 2]
+    if weak:
+        return Check("Store reviewer accounts", False,
+                     "a reviewer code is short or easy to guess — anyone who guesses it is signed in as that account",
+                     fix="Use a random 6–8 digit code: python -c \"import secrets; print(secrets.randbelow(10**6)"
+                         ":06d)\" — and put the new one in both stores' review notes.", level=SHOULD)
+    return Check("Store reviewer accounts", True, f"{len(reviewers)} set")
+
+
+def _running_as_root() -> Check:
+    root = hasattr(os, "geteuid") and os.geteuid() == 0
+    return Check("Not running as root", not root,
+                 "the server process runs as root" if root else "yes",
+                 fix="Run the server as an unprivileged user (the Docker image runs as uid 10001; the systemd unit in "
+                     "docs/DEPLOY.md uses User=hey).", level=SHOULD)
 
 
 def _legal() -> Check:
@@ -222,12 +481,18 @@ def _push() -> list[Check]:
 
     ios = apns_configured()
     android = fcm.configured()
+    # A path that names no file is the usual Docker mistake (the secrets folder not mounted, or the host path used
+    # instead of the container's). Say so rather than "not configured", which sends the owner to the wrong place.
+    ios_gap = _file_setting("APNS_KEY_PATH", settings.apns_key_path)
+    android_gap = _file_setting("FCM_CREDENTIALS_PATH", settings.fcm_credentials_path)
     return [
         Check("Push notifications — iPhone (APNs)", ios,
-              "configured" if ios else "not configured — an iPhone gets no notifications and cannot be rung when closed",
+              "configured" if ios else (ios_gap + " — no iPhone notifications" if ios_gap else
+                                        "not configured — an iPhone gets no notifications and cannot be rung when closed"),
               fix="Set APNS_KEY_PATH, APNS_KEY_ID, APNS_TEAM_ID in .env (DEPLOY.md).", level=SHOULD),
         Check("Push notifications — Android (FCM)", android,
-              "configured" if android else "not configured — an Android phone gets no notifications and cannot be rung",
+              "configured" if android else (android_gap + " — no Android notifications" if android_gap else
+                                            "not configured — an Android phone gets no notifications and cannot be rung"),
               fix="Set FCM_CREDENTIALS_PATH (the service-account JSON) and FCM_PROJECT_ID in .env (DEPLOY.md).",
               level=SHOULD),
     ]
@@ -252,47 +517,41 @@ def checks() -> list[Check]:
             "/admin session cookie Secure.",
     ))
 
-    key_ok = bool(settings.secret_key) and settings.secret_key != SHIPPED_SECRET_KEY and len(settings.secret_key) >= 32
-    out.append(Check(
-        "SECRET_KEY is your own", key_ok,
-        "set, long, not the shipped default" if key_ok
-        else ("still the shipped default — anyone with the project can forge a sign-in token for any account"
-              if settings.secret_key == SHIPPED_SECRET_KEY
-              else "missing or too short (everyone is signed out on every restart)"),
-        fix="Set SECRET_KEY in .env to at least 32 random characters of your own. Changing it signs everyone out once.",
-    ))
+    out.append(_secret_key())
 
     out.append(_legal())
     out.append(_twilio())
     out.append(_verify_key())
     out.append(_admin_password())
 
-    is_pg = settings.database_url.startswith("postgresql")
-    out.append(Check(
-        "Database", is_pg, "PostgreSQL" if is_pg else "SQLite — fine for trying Hey out, not for real users",
-        fix="Point DATABASE_URL at PostgreSQL (DEPLOY.md) and start again.", level=SHOULD,
-    ))
+    out.extend(_database())
+    out.append(_public_url())
 
     origins = list(settings.cors_origins)
     https_ok = bool(origins) and all(o.startswith("https://") for o in origins)
+    pub_parts = urlsplit(public_url())
+    pub_origin = f"https://{pub_parts.netloc}" if pub_parts.scheme == "https" and pub_parts.netloc else ""
+    # Hey for web is served from the same origin as the API, and same-origin requests need no CORS at all, so the
+    # public address only appears here as the obvious value to put in place of '*'.
+    wanted = f" — {pub_origin}" if pub_origin else ""
     out.append(Check(
         "HTTPS and CORS", https_ok,
         "CORS_ORIGINS are https:// addresses" if https_ok
         else ("CORS_ORIGINS is '*' — any website can call this API from a browser" if "*" in origins
               else "CORS_ORIGINS has a non-https address"),
-        fix="Set CORS_ORIGINS to your own https:// address. The server itself must sit behind HTTPS (a tunnel or a "
-            "reverse proxy) and port 8000 must not be reachable from outside — this check cannot see that for you.",
+        fix=f"Set CORS_ORIGINS to your own https:// address{wanted}. The server itself must sit behind HTTPS (a tunnel "
+            "or a reverse proxy) and port 8000 must not be reachable from outside — this check cannot see that for you.",
         level=SHOULD,
     ))
 
-    reviewers = settings.review_accounts()
-    out.append(Check(
-        "Store reviewer accounts", len(reviewers) >= 2,
-        f"{len(reviewers)} set" if reviewers else "none set",
-        fix="Set REVIEW_PHONE/REVIEW_CODE and REVIEW_PHONE_2/REVIEW_CODE_2 in .env so a reviewer can sign in without "
-            "an SMS, and sign in to both once to fill the profiles.",
-        level=SHOULD,
-    ))
+    out.append(_reviewers())
+    out.append(_admin_cookie())
+    out.append(_backup_days())
+    out.append(_data_dir())
+    out.append(_models())
+    out.extend(_ice())
+    out.append(_aadhaar())
+    out.append(_running_as_root())
 
     out.extend(_push())
     return out
