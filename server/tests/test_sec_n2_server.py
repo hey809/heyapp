@@ -1,11 +1,12 @@
 """Security audit, night 2 (21 Dec 2026) — docs/SECURITY-AUDIT.md, section "Night 2".
 
-Every test here proves a finding that is NOT fixed yet. Each is marked `xfail(strict=True)` with the finding's id, so
-the suite stays green until the owner fixes it — and the moment the fix lands the test passes, strict xfail turns
-that into a failure, and whoever fixed it removes the marker (the test then guards the fix for good).
+One test per server finding of that audit. The six written on 20 Dec were strict-xfail until server-qa fixed them in
+7f4e0e8; they now pass and guard those fixes. Tests added by the verification pass (21 Dec) for gaps that fix left
+open are marked `xfail(strict=True)` with the finding id: when the owner closes one, its test passes, strict xfail
+turns the suite red, and whoever fixed it removes the marker so the test guards the fix from then on.
 
-Phone numbers +91900990000x and the "Qx Sectest" names are used only by this file, so people search in other
-tests never finds them."""
+Phone numbers +91900990000x / +91900990001x and the "Qx Sectest" names are used only by this file, so people search
+in other tests never finds them."""
 
 import pathlib
 
@@ -57,6 +58,24 @@ def test_old_signin_token_cannot_retake_identity_after_owner_re_registers(client
     assert r.status_code in (401, 403), f"stale deviceless token re-registered the identity: {r.status_code}"
 
 
+@pytest.mark.xfail(strict=True, reason="N2-V2 (verification pass): pv is bumped only when the identity key CHANGES; an "
+                                       "owner who signs in again on the same phone (iOS keeps keys in the Keychain "
+                                       "across reinstalls) leaves every earlier device-less token alive for 30 days "
+                                       "(server-qa: in register_device, bump phone.token_version whenever the call is made with a device-less, i.e. fresh sign-in, token)")
+def test_signing_in_again_with_the_same_key_kills_earlier_signin_tokens(client):
+    phone = "+919009900012"
+    owner_first = _otp_token(client, phone)
+    owner, _, keys = register_phone(client, owner_first)
+    attacker = _otp_token(client, phone)  # read off the lock screen; kept, not used yet
+    # The owner notices the stray code and signs in again on their own phone, which still has its keys.
+    register_phone(client, _otp_token(client, phone), keys=keys)
+    mallory = DeviceKeys()
+    me = _me(client, owner)
+    r = client.post("/api/keys/device", json={"kind": "phone", "name": "x", **mallory.public(), "cert": mallory.self_cert(me)},
+                    headers=attacker)
+    assert r.status_code in (401, 403), f"an earlier sign-in token still re-registered the identity: {r.status_code}"
+
+
 # ---- N2-M1: revoking a device / signing out does not close its live socket ---------------------------------------
 
 def _drain_until(ws, wanted):
@@ -96,6 +115,25 @@ def test_sign_out_everywhere_closes_sockets(client):
         client.post("/api/requests", json={"to": a_id}, headers=b)
         ev = _drain_until(ws, ("requests_changed",))
         assert ev is None, f"signed-out socket still received: {ev}"
+
+
+@pytest.mark.xfail(strict=True, reason="N2-V1 (verification pass): register_device with a new identity key bumps the "
+                                       "phone's token version but closes no socket — the replaced install keeps its "
+                                       "event stream (server-qa: close the user's sockets, or those opened with the old "
+                                       "dver/pv, after the commit in keys.py)")
+def test_re_registering_the_identity_closes_the_old_installs_socket(client):
+    old = sign_in(client, "+919009900010", "Qx Sectest I", "qx_secn2_i")  # the stolen phone, signed in
+    b = sign_in(client, "+919009900011", "Qx Sectest J", "qx_secn2_j")
+    a_id = _me(client, old)
+    with client.websocket_connect(f"/api/ws?token={token_of(old)}") as ws:
+        # The owner signs in on a new phone: a new identity key, so the old install is signed out...
+        new, _, _ = register_phone(client, _otp_token(client, "+919009900010"), name="New phone")
+        assert client.get("/api/me", headers=old).status_code == 401
+        assert client.get("/api/me", headers=new).status_code == 200
+        # ...over HTTP. Its socket (device id = user id, the same as the new phone's) keeps receiving.
+        client.post("/api/requests", json={"to": a_id}, headers=b)
+        ev = _drain_until(ws, ("requests_changed",))
+        assert ev is None, f"the replaced install's socket still received: {ev}"
 
 
 # ---- N2-M4: the web catch-all resolves any absolute path the request names (Windows: UNC → NTLM leak) -------------

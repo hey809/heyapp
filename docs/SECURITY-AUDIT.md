@@ -635,3 +635,127 @@ zips — rotating those is still item 1 for the owner.
 - **OTP:** 5 tries per code, 10 tries per number per 15 min, 5 codes per number per hour, plus per-IP; review codes
   compared in constant time. Rate limits see the real client IP behind Caddy/cloudflared (uvicorn trusts
   `X-Forwarded-For` only from 127.0.0.1).
+
+## Night 2 verification pass — 21 Dec (after the fixes)
+
+Review only. I read each fix commit (`git show`) against the exploit I described, looked for ways round it, and ran
+the server suite. The six server tests above stopped being xfail in `7f4e0e8` and pass; two new strict-xfail tests in
+`server/tests/test_sec_n2_server.py` pin the server gaps below (V1, V2). Both fail today for the stated reason
+(checked with `--runxfail`).
+
+### Status
+
+| Finding | Status | Where | What is left |
+|---|---|---|---|
+| B2 template auth bypass | **Fixed** | `0cf2bc3` (`.env.example` now `HEY_ENV=production`, `DEMO_OTP=false`) | — |
+| N2-H1 deviceless token re-takes identity | **Partly** | `7f4e0e8` (`pv` claim, `security.py` `_deviceless_ok`) | V2: a same-key re-sign-in does not bump `pv`. Legacy no-`pv` tokens live until expiry while the phone is at version 0. Deviceless tokens still last 30 days with full API access. |
+| N2-H2 iOS `hey://link` one-tap linking | **Fixed** | `6b3b8dd` (`DeepLink`: `link` ignored; camera only) | — |
+| N2-H2 iOS `hey://invite` silent request / auto-accept | **Fixed, with a residual** | `6b3b8dd` (confirmation sheet) | See "Is the invite sheet enough?" |
+| N2-H3 seal from link / typed code | **Fixed** on iOS (`6b3b8dd`, `ea017af`) and Android (`61ff211`, `SealRule`) | | **Android regression V3:** a camera scan of a verify QR no longer seals at all. |
+| N2-M1 sockets survive revoke / logout | **Partly** | `7f4e0e8` (`close_device`, `close_user` on logout) | V1: re-registering the identity closes nothing. |
+| N2-M2 caches keyed by server id | **Fixed** both | iOS `6b3b8dd` (`E2ee.fileCacheId` = H(hash‖key)); Android `61ff211` (`media/MediaKey`) | Old id-keyed cache files are orphaned, not read. Fine. |
+| N2-M3 no sealed chat context | **Partly (by design)** | iOS `6b3b8dd` (`ChatContext`); Android `61ff211` (`SealedContext`); PROTOCOL.md §2.1 | Context-less messages are still accepted; see "Omitting both fields". V4: one iOS path skips the check. |
+| N2-M4 web catch-all / UNC | **Fixed** | `7f4e0e8` (`main.py`: no `/`, `\`, `:`, NUL, empty, `.` or `..` segments before any filesystem call) | I found no way round the textual check: alternate data streams need `:`, and drive letters and UNC need `:` or `\`. Windows reserved names (`CON`…) resolve locally. |
+| N2-M5 invisible group recipient | **Fixed as scoped** both | iOS `6b3b8dd` (`onlyMembers`); Android `61ff211` (`GroupRecipients`) | A server can still add a recipient it also lists as a member (unsigned membership; now stated in `docs/trust`, `7837b8e`). |
+| N2-L1 group photo to non-members | **Fixed** | `7f4e0e8` | — |
+| N2-L2 photo Content-Type | **Fixed** | `7f4e0e8` (magic bytes, `nosniff`, legacy types served as octet-stream) | — |
+| N2-L3 Android Recents / weak biometrics | **Partly** | `61ff211` (`BIOMETRIC_STRONG`; `setRecentsScreenshotEnabled(!blockScreenshots)`) | Android 8–12 (minSdk 26) still show chat previews in Recents. |
+| N2-L4 PIN cool-down | **Partly** | iOS `6b3b8dd`, Android `61ff211` (3 s → 1 h, persisted) | V5: setting the clock forward skips the wait. The Android PIN hash is still in plain SharedPreferences. |
+| N2-L5 Android raw id in cache path | **Fixed** | `61ff211` (cache file named by `MediaKey`) | — |
+| N2-L6 dependencies | **Fixed** (server) | `7f4e0e8` (PyNaCl 1.6.2, Starlette pinned) | App libsodium / WebRTC: unchanged, no newer build exists. |
+| N2-L7 CI permissions | **Fixed** | `4cc5c00` (`permissions: contents: read` in all three workflows) | Actions are still pinned by tag. |
+| M3 (first audit) secrets in URLs | Open | | |
+
+### New findings from this pass
+
+**N2-V1 (Medium, server — test `test_re_registering_the_identity_closes_the_old_installs_socket`).**
+`register_device` with a new key bumps the phone's token version (HTTP from the old install now gets 401), but no
+socket is closed. The phone's device id *is* the user id, so the old install's socket is indistinguishable from the new
+phone's in the hub. It keeps the whole event stream: requests with names, presence, typing, call offers, and `message`
+events carrying the *new* phone's envelopes (unreadable to it, but full metadata). That is the stolen-phone case the
+owner is recovering from. `close_user(..., keep_device=...)` was added but is never called, and it could not tell
+the two installs apart anyway. **Fix (server-qa):** record the token's `dver`/`pv` per socket in `Hub.add`. After the
+commit in `keys.py` (`if new_key:` block), close every socket of the user whose recorded version is now stale. The
+re-registering app reconnects with the token in the HTTP answer, and Android `d647bfd` already ignores a 401 for a
+replaced token.
+
+**N2-V2 (Low–Medium, server — test `test_signing_in_again_with_the_same_key_kills_earlier_signin_tokens`).**
+`pv` changes only when the identity key changes. iOS keeps its keys in the Keychain across reinstalls, and a
+signed-out Android phone keeps its key store. So an owner who notices a stray sign-in code and simply signs in again
+re-registers the *same* key, and a deviceless token the attacker took earlier stays valid for up to 30 days. That
+token can still re-register the identity. **Fix (server-qa):** in `register_device`, bump `phone.token_version`
+whenever the call is made with a deviceless token (that is, a fresh sign-in), not only when the key changed. Also give
+deviceless tokens a life of minutes, not `TOKEN_DAYS`. Legacy tokens without `pv`: refuse them once a phone row exists
+(`current != NO_PHONE`). An app past onboarding uses a device token, so nobody real is affected.
+
+**N2-V3 (Medium — functional regression of the verification feature, Android).** `ui/screens/MyCode.kt:281`, the
+camera scanner's verify branch, calls `vm.verifyScanned(target, code)` without `scannedInPerson = true`. The new
+default is false, so scanning a contact's verify QR in person now says "Scan … with the camera to seal the line" and
+never seals. Only the invite-QR path (`MyCode.kt:284`) still seals. iOS had the same regression and fixed it in
+`ea017af`. **Fix (android-ui):** `vm.verifyScanned(target, code, scannedInPerson = true)`.
+
+**N2-V4 (Low, iOS).** `AppModel.refreshScheduled()` (around `AppModel.swift:3029`) opens my scheduled messages with
+`e2ee.open` directly and writes the result into the shared `opened` cache. `openNow` then returns that cached value
+without the `inContext` check, so a scheduled message of mine that the server files under another chat shows there
+unchallenged if Settings → Scheduled ran first. **Fix (ios-core):** wrap that call in `inContext(…, notice: false)`,
+using `.group(gid)` or `.direct(recipientId: to)` from the scheduled item. Alternatively, don't write `opened` there.
+
+**N2-V5 (Low, both apps).** The escalating PIN wait is measured on the wall clock. Both implementations refuse
+to *lengthen* the wait when the clock goes back, but a thief holding the unlocked phone sets the date an hour
+forward and the wait is gone (`AppLock.cooldown` on iOS, `PinCooldown.remainingMs` on Android). Then the guess rate
+is no better than before the fix. **Fix (android-core `security/PinCooldown.kt` / `AppLock.kt`, ios-core
+`Core/Security/AppLock.swift`):** also store a monotonic reading (Android `SystemClock.elapsedRealtime()`, iOS
+`clock_gettime(CLOCK_MONOTONIC_RAW)`) beside `failedAt` and use whichever elapsed time is *smaller*. After a
+reboot (the monotonic clock went back) start the full wait again.
+
+### Omitting both `to` and `g` — the residual risk, and what to do
+
+Neither field can be stripped by the server: both sit inside the AEAD. A context-less message therefore comes only
+from a sender whose client never wrote one: a pre-night-2 app, or **Hey for web** (`server/web`, no source in this
+repository), which neither writes nor checks the context. So the residual is:
+
+1. every message sent before the sender upgraded, forever — the server can still move any of them between chats; and
+2. every message sent from a linked browser, until the web app is updated.
+
+**Should a client refuse context-less messages from a sender it has seen send context before?** Yes, but per
+*sending device* (`from_dev`), not per user. A user with an upgraded phone and an old web tab would otherwise have
+every web message refused. Rule: per `(sender user, from_dev)`, remember the earliest sealed `sent_at` of a message
+that carried `to`/`g`. Refuse (as tampered, like a mismatch) a context-less message from that device whose `sent_at`
+is at or after that moment. Keep showing older context-less ones. That closes refiling of everything new from
+upgraded devices. Only pre-upgrade history stays movable, and the server cannot forge more of it. The cost is one
+small local map; if it is lost on reinstall, the phone falls back to today's behaviour. Requests: android-core
+(`HeyViewModel.openIn`, `crypto/SealedContext.kt`), ios-core (`AppModel.inContext`, `ChatContext`). Then, once the
+web app writes the fields, make them mandatory (PROTOCOL.md already says "a later version may require them").
+
+### Does the `pv` scheme leave an old-token path?
+
+- **Deviceless token issued before a new key:** dead (`pv` mismatch). Verified by the H1 test and
+  `test_deviceless_tokens_n2.py`.
+- **Deviceless token issued before a same-key re-sign-in:** alive. That is V2.
+- **Legacy token without `pv`:** alive while the phone is at version 0, which is every account that never re-keyed,
+  until the token's own expiry (≤ 30 days from issue, all issued before the deploy). V2's last fix closes it.
+- **Linked-browser tokens:** deliberately kept across a re-key; the device goes inactive until the phone taps
+  "Confirm". If an attacker linked a browser before H2 was fixed, it is still signed in, streaming metadata, and
+  listed as "waiting for Confirm" after the owner re-keys. The owner must not confirm a browser they don't
+  recognise. Worth one sentence on the Linked devices screen after a re-key (ios-ui / android-ui).
+- **Device tokens of the old phone:** dead (`dver`). Their sockets: V1.
+- Recovery tokens and admin tokens are unaffected (no `sub`, or a different key). Checked again.
+
+### Is the iOS invite confirmation sheet enough?
+
+For the attack as reported, yes. Nothing is sent without a tap. The sheet says plainly that it accepts if that person
+already asked, and tells the person to continue only if they know who sent the link. Invite aliases are
+server-generated (`services.new_alias`), so an attacker cannot pick a reassuring code like `HEY-SUPPORT`. What
+remains is plain social engineering. The sheet cannot name the person, because the server has no look-up by code
+on purpose. The one improvement worth having: when the tap would *accept*, the app can see the incoming request
+(it holds `/api/requests`). The sheet could then say "This accepts <name>'s request", or the auto-accept could be
+routed through the normal Requests screen. Low priority (ios-ui / ios-core).
+
+### Checked and sound in the fixes
+
+The magic-byte photo check: a JPEG/HTML polyglot is served as `image/jpeg` with `nosniff`, so it cannot run. The group
+photo rule matches `GET /api/groups/{id}`. `close_device` matches on device id only, so it cannot close a different
+user's sockets. Both platforms route every message-open through the context check (Android `openIn` is the only
+`e2ee.open` caller), except V4. Both cache keys depend on the sealed key *and* hash, so a sender cannot alias another
+sender's cached file by reusing a known blob hash. Neither scanner reads QR codes from photo-library images, so
+"scanned in person" means the camera.
