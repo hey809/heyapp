@@ -294,33 +294,65 @@ final class SignUpWalkTests: XCTestCase {
     }
 
     /// Any element whose label contains `text` (rows combine their texts into one label: "Meera Peer, @peer_accepts, …").
+    ///
+    /// 69be4c7: `descendants(matching: .any)` on the open chat ended the whole test with "Failed to get matching
+    /// snapshots: Timed out while evaluating UI query". So: the cheap, specific element types only (texts first, which
+    /// is what bubbles are), and every query inside `softly`, where a timeout is a soft miss, not a failed test.
     private func element(containing text: String, wait: TimeInterval) -> XCUIElement? {
-        let q = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", text))
-        let deadline = Date().addingTimeInterval(wait)
-        repeat {
-            let e = q.firstMatch
-            if e.exists && e.isHittable { return e }
-            usleep(400_000)
-        } while Date() < deadline
-        return nil
+        let pred = NSPredicate(format: "label CONTAINS %@", text)
+        return softly("find '\(text)'", wait: wait) {
+            let deadline = Date().addingTimeInterval(wait)
+            repeat {
+                for q in [app.staticTexts, app.buttons, app.cells, app.otherElements] {
+                    let e = q.matching(pred).firstMatch
+                    if e.exists && e.isHittable { return e }
+                }
+                usleep(400_000)
+            } while Date() < deadline
+            return nil
+        }
+    }
+
+    /// Runs a UI query so that XCTest's own failures inside it (a snapshot timeout while Hey is busy) are expected and
+    /// non-strict: logged, but they do not fail the walk. A query that ran far past its wait is reported as a NOTE.
+    private func softly<T>(_ what: String, wait: TimeInterval, _ body: () -> T?) -> T? {
+        let options = XCTExpectedFailure.Options()
+        options.isStrict = false
+        let start = Date()
+        let result: T? = XCTExpectFailure("A UI query can time out while Hey is busy (69be4c7); a soft miss in this walk",
+                                          options: options) { body() }
+        let took = Date().timeIntervalSince(start)
+        if result == nil && took > wait + 15 {
+            print("WALK NOTE: \(what) took \(Int(took)) s for a \(Int(wait)) s wait — the UI query probably timed out (Hey busy?)")
+            shot("slow-query")
+        }
+        return result
     }
 
     /// A settings row (label "App lock, After 1 minute"), scrolling down until it is on screen.
     private func scrollTo(prefix: String) -> XCUIElement? {
-        let q = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@ OR label BEGINSWITH %@", prefix, prefix + ","))
-        for _ in 0..<8 {
-            let e = q.firstMatch
-            if e.exists && e.isHittable { return e }
-            app.swipeUp()
-            usleep(500_000)
+        let pred = NSPredicate(format: "label == %@ OR label BEGINSWITH %@", prefix, prefix + ",")
+        return softly("scroll to '\(prefix)'", wait: 20) {
+            for _ in 0..<8 {
+                for q in [app.buttons, app.staticTexts, app.cells, app.otherElements] {
+                    let e = q.matching(pred).firstMatch
+                    if e.exists && e.isHittable { return e }
+                }
+                app.swipeUp()
+                usleep(500_000)
+            }
+            return nil
         }
-        return nil
     }
 
     /// Clears the People search field and types `text`. False (with a soft miss) if there is no field.
     private func search(_ text: String) -> Bool {
-        var field = app.textFields.matching(NSPredicate(format: "placeholderValue == %@", "Search name, @username, company")).firstMatch
-        if !field.waitForExistence(timeout: 4) { field = app.textFields.firstMatch }
+        // By its accessibility label first (SearchField sets it to the placeholder), then the placeholder, then any.
+        var field = app.textFields["Search name, @username, company"].firstMatch
+        if !field.waitForExistence(timeout: 3) {
+            field = app.textFields.matching(NSPredicate(format: "placeholderValue == %@", "Search name, @username, company")).firstMatch
+        }
+        if !field.waitForExistence(timeout: 2) { field = app.textFields.firstMatch }
         guard field.waitForExistence(timeout: 2) else { soft("people-search-field"); return false }
         // a4d28fb: deleting value.count characters after a tap left "peer_as" behind ("peer_aspeer_accepts" found no
         // one): the tap puts the cursor where it lands, not at the end. The field's own ✕ ("Clear search") empties it.
@@ -333,7 +365,12 @@ final class SignUpWalkTests: XCTestCase {
             field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: current.count + 4))
         }
         field.typeText(text)
-        if let now = field.value as? String, now != text { print("WALK NOTE: search field reads '\(now)', expected '\(text)'") }
+        // 69be4c7 printed "reads '1'" here although the search then found the right person: the field's value was read
+        // a moment too early. Read it after the results settle, and say which element was read.
+        sleep(1)
+        if let now = field.value as? String, now != text {
+            print("WALK NOTE: search field (label '\(field.label)') reads '\(now)', expected '\(text)'")
+        }
         sleep(3)
         hideKeyboard()
         return true
@@ -391,17 +428,19 @@ final class SignUpWalkTests: XCTestCase {
 
     /// The first hittable element (button, or any element) whose label is one of `labels`.
     private func find(_ labels: [String], wait: TimeInterval) -> XCUIElement? {
-        let deadline = Date().addingTimeInterval(wait)
-        repeat {
-            for l in labels {
-                for q in [app.buttons, app.staticTexts, app.otherElements] {
-                    let e = q[l].firstMatch
-                    if e.exists && e.isHittable { return e }
+        softly("find \(labels)", wait: wait) {
+            let deadline = Date().addingTimeInterval(wait)
+            repeat {
+                for l in labels {
+                    for q in [app.buttons, app.staticTexts, app.otherElements] {
+                        let e = q[l].firstMatch
+                        if e.exists && e.isHittable { return e }
+                    }
                 }
-            }
-            usleep(300_000)
-        } while Date() < deadline
-        return nil
+                usleep(300_000)
+            } while Date() < deadline
+            return nil
+        }
     }
 
     /// Taps the first of `labels` that appears, then screenshots the next screen as `after`.

@@ -85,6 +85,19 @@ def main():
             if m:
                 print(m.group(1))
                 break
+    elif mode == "editable":        # centre of the first text field (EditText)
+        for a in nodes(xml):
+            b = bounds(a)
+            if b and a.get("class", "").endswith("EditText"):
+                print((b[0] + b[2]) // 2, (b[1] + b[3]) // 2)
+                break
+    elif mode == "datehint":        # the date format a typed date field asks for (MM/DD/YYYY, DD.MM.YYYY, …)
+        for a in nodes(xml):
+            for k in ("text", "content-desc", "hint"):
+                m = re.search(r"\b([MDY]{1,4})([/.\-])([MDY]{1,4})\2([MDY]{1,4})\b", a.get(k, ""), re.I)
+                if m:
+                    print(m.group(1).upper(), m.group(3).upper(), m.group(4).upper())
+                    sys.exit(0)
     elif mode == "checkable":       # left edge of the first checkable control, where its box is drawn
         for a in nodes(xml):
             b = bounds(a)
@@ -104,6 +117,7 @@ shot() {
   sleep "${2:-3}"
   adb exec-out screencap -p > "$OUT/$name.png" 2>/dev/null && log "captured $name"
   adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1 && adb pull /sdcard/ui.xml "$OUT/$name.xml" >/dev/null 2>&1
+  display_check "$OUT/$name.png" "$OUT/$name.xml"
   # What is on this screen, in one line: every non-empty text / content-desc, so later steps can target exactly.
   [ -f "$OUT/$name.xml" ] && ui summary "$OUT/$name.xml" | sed "s/^/[screens]   $name: /"
 }
@@ -144,6 +158,65 @@ tap_checkable() {
   [ -n "$coords" ] || { log "no checkable control"; return 1; }
   log "tap checkable at $coords"
   adb shell input tap $coords
+}
+
+# The typed date field (Material DateInput): find the format it asks for in the dump (en-US: MM/DD/YYYY), type
+# 15 January 2000 in that order as digits (the field adds the separators), and screenshot it.
+type_dob() {
+  local fmt order="" part
+  adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1
+  fmt=$(adb exec-out cat /sdcard/ui.xml 2>/dev/null | ui datehint)
+  [ -n "$fmt" ] || fmt="MM DD YYYY"
+  for part in $fmt; do
+    case "$part" in M*) order="${order}01" ;; D*) order="${order}15" ;; Y*) order="${order}2000" ;; esac
+  done
+  log "typed date field: format '$fmt' -> $order"
+  local xy; xy=$(adb exec-out cat /sdcard/ui.xml 2>/dev/null | ui editable)
+  [ -n "$xy" ] && adb shell input tap $xy && sleep 1
+  adb shell input text "$order"; sleep 1
+  shot dob-typed 1
+}
+
+# ---- display watchdog. 69be4c7: after "Continue" every screenshot was 0 bytes and every dump empty (the emulator
+# logged "Failed to find ColorBuffer"), and the walk then reported a dozen steps as MISSING that had nothing to do
+# with the app's controls. Three captures in a row whose screen dump has no nodes at all: say so plainly, diagnose, try to bring the display back;
+# if it stays blank, stop the walk instead of marching on.
+BLANK=0
+display_check() {  # $1 = the PNG just captured, $2 = the dump just pulled
+  if grep -q '<node' "$2" 2>/dev/null; then
+    # A 0-byte PNG with a full dump is not the display: it is FLAG_SECURE ("Block screenshots" blanks chat screens).
+    [ -s "$1" ] || log "note: $(basename "$1") is empty but the screen dump is not — screenshots blocked by the app (Block screenshots)?"
+    BLANK=0; return 0
+  fi
+  BLANK=$((BLANK + 1))
+  log "WARNING: blank capture #$BLANK in a row ($(basename "$1"): $(stat -c %s "$1" 2>/dev/null || echo 0) bytes, dump $([ -s "$2" ] && echo 'without nodes' || echo empty))"
+  [ "$BLANK" -ge 3 ] || return 0
+  log "DISPLAY LOST: $BLANK blank captures in a row. Diagnosis:"
+  log "  Hey process: $(adb shell pidof "$PKG" 2>/dev/null | tr -d '\r' || true)$(adb shell pidof "$PKG" >/dev/null 2>&1 || echo 'NOT RUNNING (crashed or killed)')"
+  log "  focused window: $(adb shell dumpsys window 2>/dev/null | grep -m1 -E 'mCurrentFocus' | tr -d '\r' | sed 's/^ *//')"
+  adb logcat -d -t 600 2>/dev/null | grep -E 'FATAL EXCEPTION|ANR in|AndroidRuntime|ColorBuffer|invalid color buffer|SurfaceFlinger.*error' \
+    | tail -12 | while IFS= read -r l; do log "  logcat: $l"; done
+  local attempt
+  for attempt in 1 2 3; do
+    log "  recovery attempt $attempt: wake, unlock$([ "$attempt" -ge 2 ] && echo ', bring Hey to the front')"
+    adb shell input keyevent KEYCODE_WAKEUP >/dev/null 2>&1; sleep 2
+    adb shell input keyevent 82 >/dev/null 2>&1; sleep 2
+    [ "$attempt" -ge 2 ] && adb shell am start -n "$PKG/.MainActivity" >/dev/null 2>&1
+    sleep 4
+    adb exec-out screencap -p > "$OUT/.probe.png" 2>/dev/null
+    adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1 && adb pull /sdcard/ui.xml "$OUT/.probe.xml" >/dev/null 2>&1
+    if grep -q '<node' "$OUT/.probe.xml" 2>/dev/null; then
+      log "  display back after attempt $attempt"; BLANK=0; rm -f "$OUT/.probe.png" "$OUT/.probe.xml"; return 0
+    fi
+  done
+  log "DISPLAY LOST: still blank after 3 recovery attempts. This is the emulator (or Hey is gone, see above), NOT a missing"
+  log "control: the walk stops here rather than report every later step as MISSING. Re-run the job."
+  walk_summary
+  exit 0
+}
+
+walk_summary() {
+  if [ -n "$MISSING" ]; then log "SUMMARY: steps whose control was not found:$MISSING"; else log "SUMMARY: every step found its control"; fi
 }
 
 # ---- forgiving steps: a missing control = a "missing-<name>" screenshot + a line in the summary, never a stop ----
@@ -346,7 +419,12 @@ if [ "${HEY_CI_SERVER:-}" = "1" ]; then
         adb shell dumpsys input_method | grep -q 'mInputShown=true' && adb shell input keyevent KEYCODE_BACK; sleep 1
         if tap_text '^date of birth$|choose your date of birth'; then
           shot dob-picker 2
-          tap_text '[a-z]+ 15, [0-9]{4}' && sleep 1
+          # cf9c55f: under 360 dp (this 320 dp emulator) the picker opens as a TYPED date field; wider, a calendar.
+          if on_screen '[a-z]+ 15, [0-9]{4}'; then
+            tap_text '[a-z]+ 15, [0-9]{4}' && sleep 1
+          else
+            type_dob
+          fi
           tap_text '^ok$'
         fi
         shot profile-filled
@@ -394,7 +472,7 @@ if [ "${HEY_CI_SERVER:-}" = "1" ]; then
   log "sign-up walk finished"
   peer_walk
   log "peer walk finished"
-  if [ -n "$MISSING" ]; then log "SUMMARY: steps whose control was not found:$MISSING"; else log "SUMMARY: every step found its control"; fi
+  walk_summary
   exit 0
 fi
 

@@ -322,7 +322,7 @@ jobs:
           echo "::group::CI server log (last 60 lines)"; tail -60 /tmp/heyci/server.log 2>/dev/null || true; echo "::endgroup::"
           echo "::group::Scripted peers (server/tools/e2e_peer.py)"; cat /tmp/heyci/peer.log 2>/dev/null || true; echo; cat /tmp/heyci/peer-status.json 2>/dev/null || true; echo "::endgroup::"
           # The walk's own summary of steps whose control was missing (soft failures), outside any group.
-          grep -E '\[screens\] (SUMMARY|MISSING|NOTE)' screens/walk.log 2>/dev/null || true
+          grep -E '\[screens\] (SUMMARY|MISSING|NOTE|DISPLAY LOST|WARNING: blank|typed date)' screens/walk.log 2>/dev/null || true
           ls -la screens 2>/dev/null || { echo "no screenshots"; exit 0; }
           for f in screens/*.png; do echo "=====SHOT $(basename "$f")====="; base64 -w 76 "$f"; echo "=====END====="; done
 
