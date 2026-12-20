@@ -50,7 +50,7 @@ struct MetaRow: View {
                 Image(systemName: "timer").font(.system(size: 10)).foregroundColor(muted).accessibilityLabel("Disappears")
             }
             if item.scheduled {
-                Image(systemName: "clock").font(.system(size: 10)).foregroundColor(muted)
+                Image(systemName: "clock").font(.system(size: 10)).foregroundColor(muted).accessibilityLabel("Scheduled")
                 Text(HeyTime.scheduleLabel(item.deliverAt))
             } else {
                 Text(HeyTime.clockTime(item.createdAt))
@@ -228,6 +228,9 @@ struct MessageBubble: View {
                 }
                 .padding(.leading, 12).padding(.trailing, 10).padding(.top, 7).padding(.bottom, 5)
                 .background(shape.fill(bg))
+                // Night 2: one VoiceOver stop per text message ("Hello, 4:43 PM, Read") instead of three; links in
+                // it stay reachable as the element's actions.
+                .accessibilityElement(children: .combine)
             }
         }
     }

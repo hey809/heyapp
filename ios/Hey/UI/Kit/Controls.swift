@@ -73,7 +73,10 @@ struct HeyButton: View {
             .frame(maxWidth: fullWidth ? .infinity : nil)
             .background(RoundedRectangle(cornerRadius: radius).fill(c.bg))
             .overlay(RoundedRectangle(cornerRadius: radius).stroke(c.outline, lineWidth: 1))
-            .contentShape(RoundedRectangle(cornerRadius: radius))
+            // Night 2 (accessibility I5): a small button keeps its 36 pt look — it sits in list rows beside the
+            // name — but its touch target is 44 pt, the transparent band above and below included.
+            .frame(minHeight: small ? HeySpace.touch : 50)
+            .contentShape(Rectangle())
         }
         .buttonStyle(PressFadeStyle())
         .disabled(!enabled)

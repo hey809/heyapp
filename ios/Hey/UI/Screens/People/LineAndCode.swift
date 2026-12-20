@@ -330,7 +330,9 @@ struct ScanView: View {
         case .link:
             pendingLink = code
         case .verify:
-            if let target { model.verifyScanned(userId: target, text: code) }
+            // Security N2-H3: read by this phone's camera off the other person's screen — the one proof that may seal
+            // a line. (`found` is reached only from QRScannerView; typed codes go through InviteCodeEntry.)
+            if let target { model.verifyScanned(userId: target, text: code, proof: .scannedInPerson) }
             model.back()
         case .alias:
             // Read by this phone's camera, with the other person present: their key may seal the line (§1.3).

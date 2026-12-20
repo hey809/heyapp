@@ -474,7 +474,7 @@ struct ChatView: View {
     private var encryptionPill: some View {
         let alias = userId.flatMap { model.pairAlias($0) }
         let label: String = {
-            if isGroup { return "End-to-end encrypted · only members can read this" }
+            if isGroup { return "End-to-end encrypted for \(otherMembersText)" }
             if isSelf { return "Notes, links and files only your devices can read" }
             return "End-to-end encrypted with \(first)"
         }()
@@ -680,13 +680,16 @@ struct ChatView: View {
 
     private var lockText: String {
         if isSelf { return "Encrypted · only your devices can read this" }
-        if isGroup {
-            let myId = model.me?.id
-            let others = members.isEmpty ? max(0, (group?.memberCount ?? 1) - 1) : members.filter { $0.id != myId }.count
-            return others == 1 ? "Encrypted · only you and the 1 member can read this"
-                : "Encrypted · only you and the \(others) members can read this"
-        }
+        if isGroup { return "Encrypted for \(otherMembersText)" }
         return "Encrypted · only you and \(first) can read this"
+    }
+
+    /// "the 3 members" — the other members a group message is sealed for. Night 2 (security N2-M5): the member list
+    /// comes from the server and isn't signed yet, so the lines say who it is encrypted FOR, not "only … can read".
+    private var otherMembersText: String {
+        let myId = model.me?.id
+        let others = members.isEmpty ? max(0, (group?.memberCount ?? 1) - 1) : members.filter { $0.id != myId }.count
+        return others == 1 ? "the 1 member" : "the \(others) members"
     }
 
     private func composer(_ proxy: ScrollViewProxy) -> some View {
