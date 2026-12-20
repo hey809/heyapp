@@ -91,11 +91,13 @@ class MainActivity : FragmentActivity() {
         // The 12/24-hour setting can change while Hey is in the background.
         co.peacehaven.hey.net.Clock24.enabled = android.text.format.DateFormat.is24HourFormat(this)
         vm.onResumed()
+        uncoverAfterRecents()
     }
 
     override fun onPause() {
         vm.onPaused()
         applyRecentsPrivacy()
+        coverForRecents()
         super.onPause()
     }
 
@@ -108,6 +110,32 @@ class MainActivity : FragmentActivity() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             runCatching { setRecentsScreenshotEnabled(!vm.blockScreenshots) }
         }
+    }
+
+    /**
+     * Android 8–12 have no setRecentsScreenshotEnabled. FLAG_SECURE also blanks the Recents thumbnail, but the screens
+     * set it only on chats, the view-once viewer and the lock screen (ui/HeyApp.kt SecureWindow) — the chat LIST, with
+     * its previews, was left in the thumbnail. So with "Block screenshots" on, the flag goes on as Hey leaves the
+     * screen (before the thumbnail is taken) and comes off on return unless the screen now showing wants it.
+     */
+    private var secureForRecents = false
+
+    private fun coverForRecents() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU || !vm.blockScreenshots) return
+        val secure = android.view.WindowManager.LayoutParams.FLAG_SECURE
+        if ((window.attributes.flags and secure) == 0) {
+            window.addFlags(secure)
+            secureForRecents = true
+        }
+    }
+
+    private fun uncoverAfterRecents() {
+        if (!secureForRecents) return
+        secureForRecents = false
+        // The same rule as SecureWindow in ui/HeyApp.kt: keep the flag where that screen asks for it.
+        val top = vm.top
+        val wanted = vm.locked || top is Screen.ViewOnce || ((top is Screen.Chat || top is Screen.GroupChat) && vm.blockScreenshots)
+        if (!wanted) window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
     }
 
     // ---- Picture-in-Picture for video calls ----

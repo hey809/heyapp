@@ -20,4 +20,17 @@ object SealedContext {
     fun matches(to: String?, g: String?, recipientId: String?, groupId: String?): Boolean =
         if (groupId != null) to == null && (g == null || g == groupId)
         else g == null && (to == null || to == recipientId)
+
+    /**
+     * Night 2 (security verification pass, same as iPhone) — once a sending DEVICE has sealed a chat context, it
+     * always does: a message from it WITHOUT one, sealed at or after [firstWithContext] (the earliest sealed send time
+     * at which this phone saw that device include "to"/"g"), was stripped by a server that wants the old, unchecked
+     * behaviour back. Treated as tampered. A device never seen sending a context (an older app) is accepted as before,
+     * and so are its messages from before its first one with context.
+     */
+    fun contextlessIsTampered(sentAt: Long, firstWithContext: Long?): Boolean =
+        firstWithContext != null && sentAt >= firstWithContext
+
+    /** The new "first send time with context" for a device after a message with context sealed at [sentAt]. */
+    fun firstWithContext(existing: Long?, sentAt: Long): Long = if (existing == null) sentAt else minOf(existing, sentAt)
 }

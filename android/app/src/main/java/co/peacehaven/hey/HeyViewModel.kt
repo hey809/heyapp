@@ -1957,9 +1957,24 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
      */
     private suspend fun openIn(env: Envelope?, senderId: String, recipientId: String?, groupId: String?): Opened {
         val o = runCatching { e2ee.open(env, senderId) }.getOrDefault(Opened.Failed)
-        if (o is Opened.Ok && !SealedContext.matches(o.plain.to, o.plain.g, recipientId, groupId)) {
+        if (o !is Opened.Ok) return o
+        val p = o.plain
+        if (!SealedContext.matches(p.to, p.g, recipientId, groupId)) {
             android.util.Log.w("HeyE2ee", "A message was filed under a conversation it was not written for; it was not opened.")
             return Opened.Failed
+        }
+        // Per sending device (SealedContext.contextlessIsTampered): once it seals a context it always does, so a
+        // context-less message from it, sealed after its first one with context, had the context stripped.
+        val dev = env?.fromDev
+        if (dev != null) {
+            val first = runCatching { keyStore.firstContextAt(dev) }.getOrNull()
+            if (p.to != null || p.g != null) {
+                val next = SealedContext.firstWithContext(first, p.sentAt)
+                if (next != first) runCatching { keyStore.recordContextAt(dev, next) }
+            } else if (SealedContext.contextlessIsTampered(p.sentAt, first)) {
+                android.util.Log.w("HeyE2ee", "A message came without the chat context its sending device always seals; it was not opened.")
+                return Opened.Failed
+            }
         }
         return o
     }

@@ -1,6 +1,7 @@
 package co.peacehaven.hey
 
 import co.peacehaven.hey.crypto.SealedContext
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -30,5 +31,30 @@ class SealedContextTest {
     fun `a message from an older app, with neither field, is accepted anywhere`() {
         assertTrue(SealedContext.matches(to = null, g = null, recipientId = "bob", groupId = null))
         assertTrue(SealedContext.matches(to = null, g = null, recipientId = null, groupId = "family"))
+    }
+
+    // ---- per sending device: once it seals a context, a message without one is stripped ---------------------------
+
+    @Test
+    fun `a device never seen sealing a context is an older app - accepted`() {
+        assertFalse(SealedContext.contextlessIsTampered(sentAt = 5_000, firstWithContext = null))
+    }
+
+    @Test
+    fun `after a device's first message with context, one without from the same time on is tampered`() {
+        assertTrue(SealedContext.contextlessIsTampered(sentAt = 5_000, firstWithContext = 5_000))
+        assertTrue(SealedContext.contextlessIsTampered(sentAt = 9_000, firstWithContext = 5_000))
+    }
+
+    @Test
+    fun `its messages from before that are still accepted (sent by the old app)`() {
+        assertFalse(SealedContext.contextlessIsTampered(sentAt = 4_999, firstWithContext = 5_000))
+    }
+
+    @Test
+    fun `the first time is the earliest seen, whatever order messages open in`() {
+        assertEquals(5_000L, SealedContext.firstWithContext(existing = null, sentAt = 5_000))
+        assertEquals(3_000L, SealedContext.firstWithContext(existing = 5_000, sentAt = 3_000))
+        assertEquals(5_000L, SealedContext.firstWithContext(existing = 5_000, sentAt = 8_000))
     }
 }

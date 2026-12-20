@@ -83,6 +83,7 @@ class KeyStore(context: Context, private val crypto: HeyCrypto) {
             .commit()
         idxCache = null
         openedCache = null // the clear() above took the previous account's view-once record with its keys
+        contextCache.clear()
         return true
     }
 
@@ -199,6 +200,7 @@ class KeyStore(context: Context, private val crypto: HeyCrypto) {
         prefs.edit().clear().commit()
         idxCache = null
         openedCache = null
+        contextCache.clear()
     }
 
     // ---- view-once photos this account has opened on this phone (net/ViewOnceRecord.kt) ------------------------------
@@ -227,7 +229,28 @@ class KeyStore(context: Context, private val crypto: HeyCrypto) {
         openedCache = next
     }
 
+    // ---- chat context per sending device (crypto/SealedContext.kt) ---------------------------------------------------
+    //
+    // Kept here, beside the TOFU table, so it has the same life: a different account or the emergency wipe clears it.
+
+    private val contextCache = HashMap<String, Long?>()
+
+    /** The earliest sealed send time at which [deviceId] was seen sealing a chat context; null = never. */
+    @Synchronized
+    fun firstContextAt(deviceId: String): Long? {
+        if (contextCache.containsKey(deviceId)) return contextCache[deviceId] // null cached too: one read per device
+        return prefs.getLong(CONTEXT + deviceId, -1L).takeIf { it >= 0 }.also { contextCache[deviceId] = it }
+    }
+
+    @Synchronized
+    fun recordContextAt(deviceId: String, sentAt: Long) {
+        if (firstContextAt(deviceId) == sentAt) return
+        contextCache[deviceId] = sentAt
+        prefs.edit().putLong(CONTEXT + deviceId, sentAt).apply()
+    }
+
     companion object {
+        private const val CONTEXT = "ctx:"
         private const val FILE = "hey.keys"
         private const val OWNER = "owner"
         private const val SIGN_PK = "sign_pk"

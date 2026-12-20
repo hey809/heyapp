@@ -20,7 +20,7 @@ class AppLock(context: Context) {
 
     fun setPin(pin: String) {
         val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }
-        prefs.edit().putString("salt", hex(salt)).putString("hash", hex(hash(pin, salt))).putInt("failed", 0).remove("failedAt").apply()
+        prefs.edit().putString("salt", hex(salt)).putString("hash", hex(hash(pin, salt))).putInt("failed", 0).remove("failedAt").remove("failedAtElapsed").apply()
     }
 
     /**
@@ -28,13 +28,13 @@ class AppLock(context: Context) {
      * ([cooldownRemainingMs]) — the pause used to live only in the lock screen's state, so killing the app skipped
      * it. A refusal during the cool-down is not counted as another wrong PIN.
      */
-    fun checkPin(pin: String, now: Long = System.currentTimeMillis()): Boolean {
-        if (cooldownRemainingMs(now) > 0) return false
+    fun checkPin(pin: String, now: Long = System.currentTimeMillis(), nowElapsed: Long = android.os.SystemClock.elapsedRealtime()): Boolean {
+        if (cooldownRemainingMs(now, nowElapsed) > 0) return false
         val salt = prefs.getString("salt", null)?.let { unhex(it) } ?: return false
         val ok = hex(hash(pin, salt)) == prefs.getString("hash", "")
         // commit(): the count and the time must be on disk before the app can be killed to skip the pause.
-        if (ok) prefs.edit().putInt("failed", 0).remove("failedAt").commit()
-        else prefs.edit().putInt("failed", failedAttempts + 1).putLong("failedAt", now).commit()
+        if (ok) prefs.edit().putInt("failed", 0).remove("failedAt").remove("failedAtElapsed").commit()
+        else prefs.edit().putInt("failed", failedAttempts + 1).putLong("failedAt", now).putLong("failedAtElapsed", nowElapsed).commit()
         return ok
     }
 
@@ -44,8 +44,8 @@ class AppLock(context: Context) {
      * Night 2: milliseconds left before the next PIN attempt is allowed; 0 = go ahead. Survives the app being killed
      * (security/PinCooldown.kt: the iPhone schedule, 3 s up to 1 h).
      */
-    fun cooldownRemainingMs(now: Long = System.currentTimeMillis()): Long =
-        PinCooldown.remainingMs(failedAttempts, prefs.getLong("failedAt", 0L), now)
+    fun cooldownRemainingMs(now: Long = System.currentTimeMillis(), nowElapsed: Long = android.os.SystemClock.elapsedRealtime()): Long =
+        PinCooldown.remainingMs(failedAttempts, prefs.getLong("failedAt", 0L), now, prefs.getLong("failedAtElapsed", -1L), nowElapsed)
 
     fun clear() = prefs.edit().clear().apply()
 

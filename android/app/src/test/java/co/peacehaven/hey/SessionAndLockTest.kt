@@ -62,6 +62,28 @@ class SessionAndLockTest {
         assertFalse(gate.replacedTokenRefused(401, sentWith = "sign-in-token", current = null))
     }
 
+    @Test
+    fun `setting the clock forward does not skip the wait - time since boot is the smaller (V5)`() {
+        val t = 1_000_000L; val e = 50_000L
+        // wall clock jumped a day ahead, but only 2 s really passed
+        assertEquals(4_000L, PinCooldown.remainingMs(failed = 4, lastFailureAt = t, now = t + 86_400_000, lastFailureElapsed = e, nowElapsed = e + 2_000))
+        // both clocks agree
+        assertEquals(1_000L, PinCooldown.remainingMs(failed = 4, lastFailureAt = t, now = t + 5_000, lastFailureElapsed = e, nowElapsed = e + 5_000))
+        assertEquals(0L, PinCooldown.remainingMs(failed = 4, lastFailureAt = t, now = t + 6_000, lastFailureElapsed = e, nowElapsed = e + 6_000))
+    }
+
+    @Test
+    fun `a reboot since the failure starts the full wait again (V5)`() {
+        val t = 1_000_000L
+        assertEquals(3_600_000L, PinCooldown.remainingMs(failed = 9, lastFailureAt = t, now = t + 3_000_000, lastFailureElapsed = 900_000, nowElapsed = 10_000))
+    }
+
+    @Test
+    fun `a wall clock set back counts as no time passed`() {
+        val t = 1_000_000L; val e = 50_000L
+        assertEquals(6_000L, PinCooldown.remainingMs(failed = 4, lastFailureAt = t, now = t - 60_000, lastFailureElapsed = e, nowElapsed = e + 5_000))
+    }
+
     // ---- live connection refused ------------------------------------------------------------------------------------
 
     @Test

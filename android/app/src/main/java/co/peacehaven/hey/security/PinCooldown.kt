@@ -23,13 +23,24 @@ object PinCooldown {
     }
 
     /**
-     * What is left of the pause at [now], never more than the pause itself: a clock set back before [lastFailureAt]
-     * neither shortens it nor makes it longer (the full pause applies).
+     * What is left of the pause, never more than the pause itself.
+     *
+     * Two clocks, because either alone can be cheated (SECURITY-AUDIT.md V5): the wall clock ([lastFailureAt] →
+     * [now]) can be set forward in Settings to skip the wait, and the time since boot ([lastFailureElapsed] →
+     * [nowElapsed], SystemClock.elapsedRealtime) restarts at a reboot. The time that has passed is the SMALLER of the
+     * two; a wall clock set back counts as none; a reboot since the failure ([nowElapsed] below the stored value)
+     * starts the full wait again. [lastFailureElapsed] < 0: not stored (a failure recorded before this rule) — the
+     * wall clock alone decides.
      */
-    fun remainingMs(failed: Int, lastFailureAt: Long, now: Long): Long {
+    fun remainingMs(failed: Int, lastFailureAt: Long, now: Long, lastFailureElapsed: Long = -1, nowElapsed: Long = -1): Long {
         val d = durationMs(failed)
         if (d == 0L) return 0L
-        if (now < lastFailureAt) return d
-        return (lastFailureAt + d - now).coerceAtLeast(0L)
+        val byWall = (now - lastFailureAt).coerceAtLeast(0L)
+        val passed = when {
+            lastFailureElapsed < 0 || nowElapsed < 0 -> byWall
+            nowElapsed < lastFailureElapsed -> 0L // rebooted since: the full wait again
+            else -> minOf(byWall, nowElapsed - lastFailureElapsed)
+        }
+        return (d - passed).coerceIn(0L, d)
     }
 }
