@@ -1,4 +1,54 @@
-# Hey — status, 20 December 2026
+# Hey — status, 21 December 2026
+
+## Night 2 (20→21 Dec) — finalising, bug hunt, deployment prep
+
+A ten-person agent team (server QA, security, Android core, Android UI, iOS core, iOS UI, test automation,
+release/devops, store/legal/trust, plus the lead) worked through the night. ~40 commits; every one went through CI.
+
+**What CI now proves on every push, on both platforms**, against a real throwaway server and two scripted
+people (`server/tools/e2e_peer.py`, which seals and opens messages with the real protocol in Python):
+sign-up → PIN → accept a connection request and send one → an end-to-end encrypted chat in both directions →
+**a group chat** with both people, replies included → profile → App lock: lock and unlock with the PIN →
+sign out. Each step is screenshotted into the log. Both apps seal the new chat context (`to` / `g`) and a
+separate implementation opens it — real interoperability, not just self-consistency.
+
+| | Tests now |
+|---|---|
+| Server | 1038, green on SQLite and PostgreSQL 16 |
+| Android | 181 JVM unit tests + 18 crypto checks on an emulator + the full walk |
+| iPhone | 114 unit tests + the full simulator walk |
+
+**Security (docs/SECURITY-AUDIT.md, "Night 2")** — a fresh audit found 3 High, 5 Medium, 7 Low; a verification
+pass then checked every fix. Fixed tonight, among others:
+- An old SMS sign-in token can no longer take over an account; re-registering kills old tokens and sockets.
+- iPhone: a `hey://link` web link could pair an attacker's browser in one tap — links can no longer link devices,
+  and invites ask first. Only an in-person QR scan marks a contact as verified (both apps).
+- Messages now carry which chat they belong to (sealed), so a malicious server can't move them between chats;
+  group messages go only to the listed members; caches are keyed by the sealed file hash.
+- The lock screen now covers sheets and alerts on iPhone (it didn't); the PIN wait escalates to 1 h and survives
+  restarts and clock changes on both apps; Recents thumbnails hidden.
+- Tokens no longer travel in URLs (socket token as a subprotocol) and are redacted from every server log.
+- Photo uploads must be real images; group photos for members only; CI workflows read-only, actions pinned.
+
+**Bugs fixed (a selection)**: sign-out on iPhone never ended the server session; requests in flight after
+sign-out leaked the old account's data; a failed message was lost (now back in the composer, and sends are
+idempotent with one safe retry); "Answer" on an Android call notification did nothing; read receipts were sent
+behind the lock screen; a large video could crash Android; the keyboard covered the PIN keypad and sign-up
+fields on iPhone; Change PIN on Android didn't ask for the current PIN; Delete account was one tap on Android;
+inputs that crashed PostgreSQL (NUL bytes, huge numbers) now get clean errors; ringing/connected calls left by a
+crash are cleaned up; dozens of TalkBack/VoiceOver, large-text and small-screen fixes on both apps.
+
+**Store blockers closed**: Android now has **Report** (Google Play requires it for chat apps); Privacy/Terms
+reachable in-app; delete account asks for DELETE + PIN on both apps; Data safety, privacy labels, listings and
+every trust/marketing claim checked line by line against the code (`docs/trust/CLAIMS-CHECK.md`); legal pages
+v2026-12-20 corrected (Firebase wording, group-membership limit, suspension wording).
+
+**Deployment is now a checklist**: `deploy/` — Docker + PostgreSQL 16 + Caddy (automatic HTTPS), backups with a
+restore drill, upgrade and rollback; `deploy/README.md` goes from a fresh Ubuntu VPS to `https://hey.<domain>` in
+13 steps. Upgrading from yesterday's database was tested in place (and rolling back). `python -m app.tools.ready`
+refuses to call a server ready while anything is unsafe (demo codes, SQLite, http, weak keys, short admin
+password…). Release order and who does what: `docs/RELEASE.md` §0.
+
 
 ## The headline
 
@@ -103,6 +153,10 @@ Android's walk. Both platforms now prove the whole sign-up-to-first-message path
 4. **Twilio compliance profile** — still the blocker for real SMS.
 5. **Firebase project**, if you want Android notifications while the app is closed.
 6. **A licence decision.** There is no `LICENSE` file, so nobody may call Hey "open source" yet.
+7. **Deploy the server** with `deploy/README.md` once you have a VPS and a domain, run the ready check, and
+   publish legal version 2026-12-20 before the first store upload. Set the `HEY_SERVER_URL` secret (and the four
+   optional `HEY_FIREBASE_*` secrets if you want push) so CI builds the store bundle.
+8. **Decide** whether the Android store build ships with Firebase push (the privacy policy now covers both).
 
 ## Still open in code
 
@@ -110,3 +164,8 @@ Android's walk. Both platforms now prove the whole sign-up-to-first-message path
   source is not in this repository, so it cannot be fixed here.
 - Calls have no safety number; forward secrecy is bounded at about two weeks (no double ratchet).
 - Nothing has run on a physical phone yet (both apps now run on an emulator / simulator against a real server).
+- Group membership is not signed: a modified server could still add a recipient by listing them as a member
+  (documented honestly in the trust pages). Fixing it fully is a protocol change.
+- Calls don't survive leaving the app on Android (no foreground service — a deliberate Play-policy choice).
+- No dark theme; Android keeps the PIN hash in app-private storage until a forgot-PIN reset flow exists.
+- The web app (not in this repo) must move to the new socket token handshake and stop using `?token=`.
