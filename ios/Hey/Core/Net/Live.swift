@@ -150,6 +150,8 @@ final class Live: NSObject, URLSessionWebSocketDelegate, @unchecked Sendable {
     private var retryItem: DispatchWorkItem?
     private var pingTimer: DispatchSourceTimer?
     private var _isOpen = false
+    /// Night 2: the one immediate reopen after a replaced-token refusal has been used (reset when a socket opens).
+    private var reopenedAtOnce = false
 
     /// A live connection that asks `url` for the current `wss://…?token=…` each time it connects.
     init(url: @escaping () -> URL?) {
@@ -188,6 +190,7 @@ final class Live: NSObject, URLSessionWebSocketDelegate, @unchecked Sendable {
             self.retryItem = nil
             self.closeCurrent()
             self.attempts = 0
+            self.reopenedAtOnce = false
         }
     }
 
@@ -288,6 +291,12 @@ final class Live: NSObject, URLSessionWebSocketDelegate, @unchecked Sendable {
         refused && openedWith == current
     }
 
+    /// Night 2: at most ONE immediate reopen per run of failures (a refusal for a replaced token); every other drop —
+    /// and a second refusal before a socket opened — waits the normal 1, 2, 4, 8, 15 s, so nothing can spin.
+    static func reopenAtOnce(refused: Bool, countsAsSessionEnd: Bool, alreadyReopened: Bool) -> Bool {
+        refused && !countsAsSessionEnd && !alreadyReopened
+    }
+
     private func dropped(_ t: URLSessionTask, rejected refused: Bool) {
         guard t === task else { return }
         task = nil
@@ -295,8 +304,8 @@ final class Live: NSObject, URLSessionWebSocketDelegate, @unchecked Sendable {
         _isOpen = false
         let rejected = Self.refusalCounts(refused: refused, openedWith: t.originalRequest?.url, current: urlProvider())
         continuation.yield(.closed(rejected: rejected))
-        if refused && !rejected {
-            attempts = 0 // a replaced token: reopen now with the current one
+        if Self.reopenAtOnce(refused: refused, countsAsSessionEnd: rejected, alreadyReopened: reopenedAtOnce) {
+            reopenedAtOnce = true // a replaced token: reopen now with the current one — once; after that, the backoff
             connect()
         } else {
             retryLater()
@@ -341,8 +350,9 @@ final class Live: NSObject, URLSessionWebSocketDelegate, @unchecked Sendable {
     func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask, didOpenWithProtocol protocol: String?) {
         guard webSocketTask === task else { return }
         _isOpen = true
-        let reconnected = attempts > 0
+        let reconnected = attempts > 0 || reopenedAtOnce
         attempts = 0
+        reopenedAtOnce = false
         startPing(webSocketTask)
         continuation.yield(.opened(reconnected: reconnected))
     }

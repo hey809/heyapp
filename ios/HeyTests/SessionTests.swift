@@ -454,6 +454,14 @@ final class SessionTests: XCTestCase {
         XCTAssertFalse(Live.refusalCounts(refused: false, openedWith: new, current: new))
         XCTAssertFalse(Live.refusalCounts(refused: true, openedWith: new, current: nil), "signed out meanwhile: nothing to check")
     }
+
+    /// CI-regression check (69be4c7): an immediate reopen must never repeat without backoff.
+    func testAnImmediateReopenHappensAtMostOnceBeforeASocketOpens() {
+        XCTAssertTrue(Live.reopenAtOnce(refused: true, countsAsSessionEnd: false, alreadyReopened: false))
+        XCTAssertFalse(Live.reopenAtOnce(refused: true, countsAsSessionEnd: false, alreadyReopened: true), "the second: backoff")
+        XCTAssertFalse(Live.reopenAtOnce(refused: true, countsAsSessionEnd: true, alreadyReopened: false), "a real refusal: backoff")
+        XCTAssertFalse(Live.reopenAtOnce(refused: false, countsAsSessionEnd: false, alreadyReopened: false), "an ordinary drop: backoff")
+    }
 }
 
 /// A server stand-in for `Api`'s URLSession: records the last request and answers with `answer`.
