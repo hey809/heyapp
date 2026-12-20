@@ -167,6 +167,24 @@ targets:
         CODE_SIGN_STYLE: Automatic
         DEVELOPMENT_TEAM: ""
 
+  # The sign-up walk (HeyUITests/SignUpWalkTests.swift): drives the app against a throwaway local server on the CI
+  # Mac and screenshots each screen. Its own scheme (HeyUIWalk) so the normal test run stays fast.
+  HeyUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    deploymentTarget: "16.0"
+    sources:
+      - path: HeyUITests
+    dependencies:
+      - target: Hey
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: co.peacehaven.hey.uitests
+        TEST_TARGET_NAME: Hey
+        CODE_SIGN_STYLE: Automatic
+        DEVELOPMENT_TEAM: ""
+
 schemes:
   Hey:
     build:
@@ -181,3 +199,12 @@ schemes:
         - HeyTests
     archive:
       config: Release
+  HeyUIWalk:
+    build:
+      targets:
+        Hey: all
+        HeyUITests: [test]
+    test:
+      config: Debug
+      targets:
+        - HeyUITests

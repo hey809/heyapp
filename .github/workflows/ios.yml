@@ -151,6 +151,68 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+      # ---- The sign-up walk: a real account made in the simulator against a throwaway server on this Mac ----
+      - uses: actions/setup-python@v5
+        if: success()
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: server/requirements.txt
+
+      - name: Start a Hey server for the sign-up walk
+        # Demo sign-in codes on, SQLite, throwaway key; gone when the job ends. Nothing here is a secret. The
+        # simulator shares this Mac's network, so the app reaches it at 127.0.0.1 (ATS does not cover IP addresses).
+        if: success()
+        working-directory: server
+        run: |
+          pip install -q -r requirements.txt
+          mkdir -p /tmp/heyci
+          DATABASE_URL=sqlite+aiosqlite:////tmp/heyci/ci.db DATA_DIR=/tmp/heyci/data \
+            SECRET_KEY=ci-only-throwaway-key-0123456789abcdef0123 DEMO_OTP=true HEY_ENV=development \
+            nohup python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 > /tmp/heyci/server.log 2>&1 &
+          for i in $(seq 1 30); do curl -sf localhost:8000/api/health >/dev/null && break; sleep 1; done
+          curl -s localhost:8000/api/health || { echo "::warning::CI server did not start"; tail -30 /tmp/heyci/server.log; }
+
+      - name: Sign-up walk (XCUITest) with screenshots
+        # HeyUITests/SignUpWalkTests.swift. Its screenshots are exported from the result bundle and printed into
+        # the log like the launch shots. Informational for now: a failing walk does not fail the job.
+        if: success()
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project Hey.xcodeproj -scheme HeyUIWalk -configuration Debug \
+            -sdk iphonesimulator \
+            -destination "platform=iOS Simulator,name=${{ steps.sim.outputs.name }}" \
+            -clonedSourcePackagesDirPath "$SPM_DIR" \
+            -resultBundlePath walk.xcresult \
+            CODE_SIGNING_ALLOWED=NO \
+            test 2>&1 | tee walk.log | grep -E "error:|XCTAssert|failed|Test Case .* (passed|failed)|TEST (SUCCEEDED|FAILED)" || true
+          mkdir -p walkshots/raw
+          xcrun xcresulttool export attachments --path walk.xcresult --output-path walkshots/raw || echo "attachment export failed"
+          python3 - <<'PY'
+          import json, os, shutil
+          raw = "walkshots/raw"
+          try:
+              manifest = json.load(open(os.path.join(raw, "manifest.json")))
+          except Exception as e:
+              print("no manifest:", e); manifest = []
+          for test in manifest:
+              for a in test.get("attachments", []):
+                  src = os.path.join(raw, a["exportedFileName"])
+                  name = a.get("suggestedHumanReadableName") or a["exportedFileName"]
+                  name = name.split("_0_")[0] if "_0_" in name else os.path.splitext(name)[0]
+                  if os.path.exists(src):
+                      shutil.copy(src, os.path.join("walkshots", "walk-" + name + ".png"))
+          PY
+          for f in walkshots/*.png; do
+            [ -f "$f" ] || continue
+            j="${f%.png}.jpg"; sips -Z 1300 -s format jpeg -s formatOptions 70 "$f" --out "$j" >/dev/null 2>&1 || continue
+            echo "=====SHOT $(basename "$j")====="; base64 -b 76 -i "$j"; echo "=====END====="
+          done
+          echo "server log tail:"; tail -40 /tmp/heyci/server.log || true
+          grep -q "TEST SUCCEEDED" walk.log
+
       - name: Show the errors plainly
         if: failure()
         run: |
