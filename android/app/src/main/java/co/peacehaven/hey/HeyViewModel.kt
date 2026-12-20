@@ -84,6 +84,7 @@ import co.peacehaven.hey.verify.ViewOnceFlag
 import co.peacehaven.hey.notify.Tap
 import co.peacehaven.hey.notify.CallTapAct
 import co.peacehaven.hey.notify.CallTaps
+import co.peacehaven.hey.notify.IncomingToast
 import co.peacehaven.hey.net.Live
 import co.peacehaven.hey.media.Capped
 import co.peacehaven.hey.media.MediaKey
@@ -3111,13 +3112,17 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
             burstCount = 0
             burstName = null
         }
-        val what = if (burstCount == 1) "New message" else "$burstCount new messages"
         val sender = burstName
         val displayTitle = if (notifyMode == NOTIFY_SENDER && sender != null) sender else "Hey"
 
         if (isInForeground) {
-            // In-app toast
-            showToast(if (notifyMode == NOTIFY_SENDER && sender != null) "$sender · $what" else what)
+            // Night 2 (notify/IncomingToast.kt): says who it is from when names are allowed, and stays away while the
+            // list holding that chat is on screen — its row has already changed there.
+            val listShowing = stack.isEmpty() && tab == (if (isGroup) Tab.GROUPS else Tab.CHATS)
+            if (IncomingToast.shown(listShowing)) {
+                val shownName = sender?.let { if (isGroup) it else firstOf(it) }
+                showToast(IncomingToast.text(burstCount, shownName, isGroup, showNames = notifyMode == NOTIFY_SENDER))
+            }
         } else {
             // System notification for background
             HeyNotifications.showMessageNotification(getApplication(), displayTitle, chatId, isGroup)

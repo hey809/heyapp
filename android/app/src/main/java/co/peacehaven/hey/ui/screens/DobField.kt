@@ -2,12 +2,20 @@ package co.peacehaven.hey.ui.screens
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
+import androidx.compose.material3.DisplayMode
+import androidx.compose.material3.Surface
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
@@ -23,7 +31,11 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -91,7 +103,13 @@ internal fun DobField(
         val today = remember { LocalDate.now() }
         val years = Dob.FIRST_YEAR..today.year
         val chosen = value?.takeIf { it.year in years } // the picker throws on a date outside its years
+        // Night 2 (lead's decision; walk 07-dob-picker.png): Material's date dialog is a fixed 360 dp wide, so on a
+        // narrower window (the 320 dp CI phone, small budget phones) the calendar's edges were cut off. Under 360 dp the
+        // picker opens as a typed date field, which fits any width, in a dialog sized to the window; the mode toggle
+        // stays, so the calendar is still one tap away. 360 dp and wider: the calendar dialog, as before.
+        val narrow = LocalConfiguration.current.screenWidthDp < 360
         val state = rememberDatePickerState(
+            initialDisplayMode = if (narrow) DisplayMode.Input else DisplayMode.Picker,
             initialSelectedDateMillis = chosen?.let { Dob.toPickerMillis(it) },
             initialDisplayedMonthMillis = Dob.toPickerMillis(chosen ?: Dob.defaultPick(today)),
             yearRange = years,
@@ -102,22 +120,43 @@ internal fun DobField(
                 }
             },
         )
-        DatePickerDialog(
-            onDismissRequest = { open = false },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        val picked = state.selectedDateMillis
-                        if (picked != null) onChange(Dob.fromPickerMillis(picked))
-                        open = false
-                    },
-                ) { T("OK", size = 15.sp, weight = FontWeight.SemiBold, color = HeyColors.Cobalt) }
-            },
-            dismissButton = {
-                TextButton(onClick = { open = false }) { T("Cancel", size = 15.sp, weight = FontWeight.SemiBold, color = HeyColors.Slate) }
-            },
-        ) {
-            DatePicker(state = state)
+        val confirm: @Composable () -> Unit = {
+            TextButton(
+                onClick = {
+                    val picked = state.selectedDateMillis
+                    if (picked != null) onChange(Dob.fromPickerMillis(picked))
+                    open = false
+                },
+            ) { T("OK", size = 15.sp, weight = FontWeight.SemiBold, color = HeyColors.Cobalt) }
+        }
+        val dismiss: @Composable () -> Unit = {
+            TextButton(onClick = { open = false }) { T("Cancel", size = 15.sp, weight = FontWeight.SemiBold, color = HeyColors.Slate) }
+        }
+        if (!narrow) {
+            DatePickerDialog(onDismissRequest = { open = false }, confirmButton = confirm, dismissButton = dismiss) {
+                DatePicker(state = state)
+            }
+        } else {
+            // DatePickerDialog's container is a REQUIRED 360 dp, whatever its properties say, so a window this narrow
+            // gets its own dialog: as wide as the window allows, with the same buttons.
+            Dialog(onDismissRequest = { open = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+                Surface(
+                    Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                    shape = RoundedCornerShape(28.dp),
+                    color = HeyColors.Surface,
+                ) {
+                    Column(Modifier.verticalScroll(rememberScrollState())) {
+                        DatePicker(state = state, showModeToggle = true)
+                        Row(
+                            Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                        ) {
+                            dismiss()
+                            confirm()
+                        }
+                    }
+                }
+            }
         }
     }
 }
