@@ -13,13 +13,18 @@ do not cover:
 
 ## Phase 0 — Decisions nobody else can make (do these first; some have long lead times)
 
+The whole first-release order — who does each step, server and both stores together — is
+[`docs/RELEASE.md` §0](../RELEASE.md#0-first-release-the-whole-order-and-who-does-each-step). This checklist is the
+listing-side detail inside that order.
+
 - [ ] **STOP — Apple Developer Program membership.** Organisation membership needs a **D-U-N-S number**, which can
       take days to weeks if the company does not already have one. Nothing on the App Store side can start without
       it. (`ios/APPSTORE.md` §11.5.) **This is the longest pole in the whole launch — start it today if it is not
       started.**
 - [ ] **STOP — a permanent HTTPS address** for the server. Not a `trycloudflare.com` tunnel: the address changes when
-      it restarts, and a review server that moves mid-review is a rejection. (`docs/DEPLOY.md`;
-      `android/PLAYSTORE.md` blocker 2.)
+      it restarts, and a review server that moves mid-review is a rejection. How to set one up:
+      [`deploy/README.md`](../../deploy/README.md) (Docker Compose + Caddy, backups, upgrades) and `docs/DEPLOY.md`;
+      also `android/PLAYSTORE.md` blocker 2.
 - [ ] **STOP — the legal entity.** The seller name on the App Store is the legal entity, the copyright line is the
       legal entity, and `LEGAL_COMPANY` on every legal page is the legal entity. Decide it once.
 - [ ] Decide the **age rating**: 16+ on Apple is the recommendation, with Play's target audience at 13 and over. Read

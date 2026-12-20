@@ -19,18 +19,28 @@ Three pieces, one repository.
 
 **Run the server first.** Both apps talk to it, and nothing works without it.
 
+**Trying it on a laptop (Windows):**
+
 ```
 cd server
-copy .env.example .env      # Windows   (cp on Mac/Linux)
-```
-
-Fill in `.env` — every field is explained in the file — then:
-
-```
-SETUP.bat          # installs Python dependencies, creates the database
+SETUP.bat          # installs Python dependencies and, if there is no .env yet, writes one with development values
 START-SERVER.bat   # starts it
-READY-CHECK.bat    # tells you what still needs doing before real users
 ```
+
+`SETUP.bat` (via `tools/make_env.py`) writes a development `.env` — `HEY_ENV=development`, `DEMO_OTP=true`, fresh
+random keys — and keeps any `.env` that already exists. That is for local testing only.
+
+**A real server:** start from the production-safe template instead —
+
+```
+cd server
+copy .env.example .env      # Windows   (cp on Mac/Linux) — HEY_ENV=production, DEMO_OTP=false
+```
+
+— fill in `.env` (every field is explained in the file), then run `SETUP.bat`, `START-SERVER.bat` and
+`READY-CHECK.bat`. For a permanent HTTPS host see [`deploy/README.md`](deploy/README.md) and
+[`docs/DEPLOY.md`](docs/DEPLOY.md). If you ever use the template on a laptop, set `HEY_ENV=development` and
+`DEMO_OTP=true` yourself — for local testing only.
 
 `READY-CHECK.bat` is the one to remember. It checks every setting that must be right before anyone
 real uses the server and names each problem with what to do about it.
