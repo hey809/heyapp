@@ -157,7 +157,11 @@ if [ "${HEY_CI_SERVER:-}" = "1" ]; then
           tap_text '^more options$' && shot menu 2 && adb shell input keyevent KEYCODE_BACK && sleep 1
           tap_text '^find people$' && shot find-people 3 && adb shell input keyevent KEYCODE_BACK && sleep 1
           tap_text '^new chat$' && shot new-chat 3 && adb shell input keyevent KEYCODE_BACK && sleep 1
-          if tap_text '^more options$'; then sleep 1; tap_text '^settings$' && shot settings 3; fi
+          if tap_text '^more options$'; then sleep 1; tap_text '^settings$' && shot settings 3
+            # 'Block screenshots' is on by default and works: chat screens capture as empty files (first run).
+            # Switch it off here, as a user could, so the conversation can be seen below.
+            tap_text '^block screenshots$' && shot settings-screenshots-allowed 2
+          fi
           adb shell input keyevent KEYCODE_BACK; sleep 1
           # A real conversation: Message yourself, type, send (sealed end to end like any other chat).
           if tap_text '^new chat$' && sleep 1 && tap_text '^message yourself$'; then
