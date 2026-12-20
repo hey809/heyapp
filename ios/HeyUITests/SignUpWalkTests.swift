@@ -97,8 +97,7 @@ final class SignUpWalkTests: XCTestCase {
         backToTabs()
 
         // 1. People: Kiran's request is waiting. Accept it (found by username, so the button is the row's own).
-        softTap(["People"], "people-tab")
-        sleep(2)
+        openTab("People")
         shot("people-requests")
         if search(peerB.username) {
             shot("people-search-asks")
@@ -116,21 +115,32 @@ final class SignUpWalkTests: XCTestCase {
                 softTap(["Back"], "back-from-peer-profile", shotAfter: false)
             } else { soft("peer-profile") }
         }
-        dismissKeyboard()
+        hideKeyboard()
 
         // 3. Meera accepts within seconds and sends a sealed greeting; both new chats show in the list.
         sleep(8)
-        softTap(["Chats"], "chats-tab", shotAfter: false)
-        sleep(3)
+        // 87a0c18: the keyboard (and iOS's one-time "slide to type" card over it) was still up from the search and
+        // covered the tab bar, so this stayed on People and step 4 opened Meera's PROFILE from the search results.
+        openTab("Chats")
         shot("chats-with-peers")
 
         // 4. Open Meera's chat, write, send, and wait for her sealed reply to open on this phone.
         if let row = element(containing: peerA.name, wait: 10) {
             row.tap()
             sleep(3)
+            // A row that opened the profile instead: its "Message" button opens the chat.
+            if !messageFieldExists(), let msg = find(["Message"], wait: 2) {
+                print("WALK NOTE: peer-chat: the row opened a profile, not the chat; using its Message button")
+                msg.tap()
+                sleep(3)
+            }
             shot("peer-chat")
             if softType(into: "Message", "Hello Meera, this is the CI iPhone") { softTap(["Send"], "peer-chat-sent") }
-            if element(containing: "Got it", wait: 25) != nil { shot("peer-chat-reply") } else { soft("peer-reply-not-shown") }
+            if element(containing: "reply from Meera", wait: 25) != nil { shot("peer-chat-reply") } else { soft("peer-reply-not-shown") }
+            // Meera follows her reply with a text containing double quotes (Android's accessibility tree lost one).
+            let quoted = element(containing: "Quote check", wait: 12) != nil
+            shot("quote-check")
+            print("WALK NOTE: quote-check: a message containing double quotes \(quoted ? "IS" : "is NOT") in the accessibility tree")
             backToTabs()
         } else {
             soft("peer-chat")
@@ -186,6 +196,38 @@ final class SignUpWalkTests: XCTestCase {
         print("WALK SUMMARY: " + (missing.isEmpty ? "every peer step found its control" : "missing: " + missing.joined(separator: ", ")))
         // The one hard failure: Hey is no longer running, i.e. it crashed somewhere in the walk.
         XCTAssertEqual(app.state, .runningForeground, "Hey is not running at the end of the walk (crash?)")
+    }
+
+    /// Switches tab through the tab bar itself (not any element labelled like the tab), keyboard out of the way first.
+    private func openTab(_ name: String) {
+        hideKeyboard()
+        let b = app.tabBars.buttons[name].firstMatch
+        guard b.waitForExistence(timeout: 5), b.isHittable else { soft("tab-\(name.lowercased())"); return }
+        b.tap()
+        sleep(2)
+        if !b.isSelected { soft("tab-\(name.lowercased())-not-selected") }
+    }
+
+    /// Closes the keyboard: iOS's one-time "slide to type" card first, then Return, then a swipe down.
+    private func hideKeyboard() {
+        guard app.keyboards.count > 0 else { return }
+        let tip = app.keyboards.buttons["Continue"].firstMatch
+        if tip.exists && tip.isHittable { tip.tap(); usleep(500_000) }
+        else {
+            let tip2 = app.buttons["Continue"].firstMatch
+            if tip2.exists && tip2.isHittable { tip2.tap(); usleep(500_000) }
+        }
+        for key in ["Search", "search", "Return", "return", "Done", "done"] {
+            guard app.keyboards.count > 0 else { return }
+            let k = app.keyboards.buttons[key].firstMatch
+            if k.exists && k.isHittable { k.tap(); usleep(500_000); break }
+        }
+        if app.keyboards.count > 0 { dismissKeyboard() }
+        if app.keyboards.count > 0 { print("WALK NOTE: the keyboard is still up after trying to hide it") }
+    }
+
+    private func messageFieldExists() -> Bool {
+        app.textFields["Message"].firstMatch.exists || app.textViews["Message"].firstMatch.exists
     }
 
     /// A step whose control is not there: screenshot + a log line, and the walk carries on (no test failure).
@@ -251,6 +293,7 @@ final class SignUpWalkTests: XCTestCase {
         }
         field.typeText(text)
         sleep(3)
+        hideKeyboard()
         return true
     }
 

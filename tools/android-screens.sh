@@ -172,6 +172,21 @@ sys.exit(0 if any(pat.search(v) for v in vals) else 1)
 # connect; @peer_accepts accepts any request and answers every message with a sealed reply.
 PEER_A_NAME='Meera Peer'; PEER_A_USER='peer_accepts'
 
+# 87a0c18: the reply 'Got it: "Hello Meera, …"' was on screen (bubble and chat-list preview) but absent from the
+# uiautomator dump, which reads the same accessibility tree TalkBack does. After its reply Meera sends
+# 'Quote check: she said "hi" and 'bye''. Say whether that text is in the tree, and show the raw XML around it.
+quote_probe() {
+  local i
+  for i in 1 2 3 4; do on_screen 'Quote check' && break; sleep 3; done
+  shot quote-check 1
+  if on_screen 'Quote check'; then
+    log "NOTE quote-check: a message containing double quotes IS in the accessibility tree"
+  else
+    log "NOTE quote-check: a message containing double quotes is NOT in the accessibility tree (see the quote-check screenshot: is it on screen?)"
+  fi
+  adb exec-out cat /sdcard/ui.xml 2>/dev/null | grep -oE '.{0,160}(Quote check|she said|reply from).{0,200}' | head -5 | while IFS= read -r l; do log "NOTE quote-check raw: $l"; done
+}
+
 # Back to the tab bar from wherever the walk is (BACK on a tab itself would close the app, so look first).
 to_tabs() {
   local i
@@ -207,8 +222,9 @@ peer_walk() {
       step peer-send '^send' && shot peer-chat-sent 3
       hide_keyboard
       # The reply is sealed by the peer on the server's side of the world and must be opened by this phone.
-      for i in 1 2 3 4 5 6; do on_screen '^Got it' && break; sleep 3; done
-      if on_screen '^Got it'; then shot peer-chat-reply 1; else missing peer-reply-not-shown; fi
+      for i in 1 2 3 4 5 6; do on_screen 'reply from Meera' && break; sleep 3; done
+      if on_screen 'reply from Meera'; then shot peer-chat-reply 1; else missing peer-reply-not-shown; fi
+      quote_probe
     fi
   else
     missing peer-chat

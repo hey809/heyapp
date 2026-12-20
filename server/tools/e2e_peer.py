@@ -186,6 +186,7 @@ class Peer:
         self.device_id = ""
         self.log_all = log_all
         self.greeted: set[str] = set()
+        self.probed: set[str] = set()
         self.seen: set[int] = set()
         self.received: list[dict] = []
         self.sent: list[dict] = []
@@ -196,7 +197,9 @@ class Peer:
         self.idx_cache: dict[tuple[str, str], bytes] = {}
 
     def log(self, text: str) -> None:
-        line = f"[peer {self.tag} @{self.username}] {text}"
+        t = time.time()
+        stamp = time.strftime("%H:%M:%S", time.gmtime(t)) + f".{int(t * 1000) % 1000:03d}Z"
+        line = f"{stamp} [peer {self.tag} @{self.username}] {text}"
         print(line, flush=True)
         self.log_all.append(line)
 
@@ -357,7 +360,14 @@ class Peer:
                 self.send_text(uid, f"Hi {c['name'].split(' ')[0]}, it's {self.name.split(' ')[0]}. This message was sealed by the CI peer.")
             for text in self.read_new(uid):
                 short = text if len(text) <= 60 else text[:57] + "..."
-                self.send_text(uid, f"Got it: \"{short}\" - reply from {self.name.split(' ')[0]}")
+                # No ASCII double quotes here: on the 87a0c18 CI run Android's uiautomator dump left out exactly the
+                # two texts that contained them (the open bubble and the chat-list preview) although both were on
+                # screen, so the walk could not see a reply it was showing. The quote case is probed separately below.
+                self.send_text(uid, f"Got it - reply from {self.name.split(' ')[0]}. You said: {short}")
+                if uid not in self.probed:
+                    self.probed.add(uid)
+                    time.sleep(1)
+                    self.send_text(uid, 'Quote check: she said "hi" and \'bye\'')
 
     def status(self) -> dict:
         return {"name": self.name, "username": self.username, "user_id": self.user_id, "device_id": self.device_id,
@@ -413,7 +423,7 @@ def selftest(server: str, phone_base: int) -> bool:
     for _ in range(2):
         a.tick(None, asks=False, accepts=True)
     reply = user.read_new(a.user_id)
-    ok = bool(got_a) and bool(got_b) and any(t.startswith("Got it") for t in reply) and not (a.errors or b.errors or user.errors)
+    ok = bool(got_a) and bool(got_b) and any(t.startswith("Got it - reply from") for t in reply) and any("Quote check" in t for t in reply) and not (a.errors or b.errors or user.errors)
     print(f"selftest: greetings A={got_a} B={got_b}; reply={reply}; errors={a.errors + b.errors + user.errors}")
     print("selftest:", "PASS" if ok else "FAIL")
     return ok
@@ -465,14 +475,14 @@ def main() -> int:
         else:
             p.log("could not sign up; this peer stays idle")
     write_status(args.status, peers, {"target": args.target, "state": "running"})
-    print(f"[peers] ready. The app user can find @{a.username} (accepts requests) and is asked by @{b.username}"
+    print(time.strftime("%H:%M:%SZ", time.gmtime()) + f" [peers] ready. The app user can find @{a.username} (accepts requests) and is asked by @{b.username}"
           f"{' once @' + args.target + ' exists' if args.target else ''}.", flush=True)
 
     deadline = time.time() + args.minutes * 60
     last = ""
     while time.time() < deadline:
         if args.stop_file and os.path.exists(args.stop_file):
-            print("[peers] stop file found", flush=True)
+            print(time.strftime("%H:%M:%SZ", time.gmtime()), "[peers] stop file found", flush=True)
             break
         for p, asks, accepts in ((a, False, True), (b, True, False)):
             if not p.token:
@@ -493,7 +503,7 @@ def main() -> int:
             write_status(args.status, peers, {"target": args.target, "state": "running"})
         time.sleep(args.interval)
     write_status(args.status, peers, {"target": args.target, "state": "finished"})
-    print("[peers] finished", flush=True)
+    print(time.strftime("%H:%M:%SZ", time.gmtime()), "[peers] finished", flush=True)
     return 0
 
 
