@@ -173,16 +173,39 @@ copy-writing decision.**
 can text you a code, and it is a company in the United States. Already correctly stated in the privacy policy;
 keep it in any shorter summary too.
 
+### 14. "Only the people in the chat can read it" — for groups *(20 Dec, security review night 2)*
+
+**Qualifier: for one-to-one chats this is checkable; for groups it rests on the server's member list.** Group
+membership is not signed, and both apps encrypt a group message to every bundle `GET /api/groups/{id}/keys` returns
+without checking it against the members shown (`docs/SECURITY-AUDIT.md` N2-M5, open). A hostile server could add a
+hidden recipient. Comparing pair aliases does not catch it. Say: *"Group messages are end-to-end encrypted to the
+group's members; group membership itself is not yet signed."*
+
+### 15. "The server cannot tamper with messages" *(20 Dec)*
+
+**Qualifier: it cannot read or alter them, and cannot relabel a message's kind or reorder a chat — but it can file a
+message under a different conversation with the same sender.** Nothing sealed names the conversation (N2-M3, open).
+Never say "the server cannot move, relabel or replay a message".
+
+### 16. "A sealed line means you compared codes in person" *(updated 21 Dec)*
+
+**Now true in the 21 Dec working tree — qualifier: only for builds from 21 Dec on.** N2-H3 (an opened link or a
+typed code could seal a line) is fixed on both apps: iOS `KeyStore.markVerified` refuses `.openedLink`
+(`ios/Hey/Core/Crypto/KeyStore.swift:~342`) and `verifyScanned` only compares for links; Android `markVerified` takes
+a required `SealProof` and `SealRule.decide` seals only `SCANNED_IN_PERSON` (`crypto/SealProof.kt:25-28`). N2-H2
+(iPhone `hey://link/…` one-tap browser linking) is fixed too: `RootView.handle` ignores link URLs. Say "only scanning
+each other's code in person seals a line" once these builds ship. Parity note: on Android an in-person **invite**
+QR scan (`MyCode.kt:282`) no longer seals (it does on iPhone) — requested from android-ui.
+
 ---
 
 ## ⛔ DO NOT MAKE — not supported by the code today
 
-### 0. "Report anyone, from any chat" — on Android *(20 Dec)*
+### 0. ~~"Report anyone, from any chat" — on Android~~ *(20 Dec; resolved 21 Dec)*
 
-🚩 **LAUNCH BLOCKER (Play).** The Android app has Block but **no Report** — no screen and no call to
-`POST /api/reports` anywhere in `android/`. iPhone has it (`ios/Hey/UI/Screens/Chat/ChatTools.swift:576`). The Terms
-("Every chat and profile has Report and Block") and the support page promise it on every platform. Fix the app
-(`docs/store/CONFLICTS.md` #10); until then the claim is iPhone-only.
+✅ **RESOLVED in the 21 Dec working tree.** Android now has Report (`android/.../ui/ReportActions.kt` →
+`POST /api/reports`; chat ⋮ menu, long-press a message, profile, group settings). The claim may be made on both
+platforms for builds from 21 Dec on.
 
 ### 1. "The pair alias is never produced by the server" — as an unqualified claim, while the web app contradicts it
 

@@ -85,7 +85,7 @@ call screen has to.
 |---|---|---|---|
 | Twilio (US) | Phone number. Twilio generates, sends and holds the code | Every sign-in, if configured | `app/sms.py` |
 | Apple APNs | Push token + the payloads above | Per undelivered message / call | `app/push.py` |
-| Google FCM | Same, for Android — **in a Firebase-on build** (20 Dec: the Android FCM client exists, `android/.../notify/HeyPush.kt`, started only when the build has the four `hey.firebase.*` values). Also, from Google's Firebase SDK on the phone itself: the Firebase installation ID, the app version and a Firebase user agent. **The policy (2026-12-18) still says Android does not use FCM — publish a new version before a Firebase-on build ships** (`docs/store/CONFLICTS.md` #9) | Per undelivered message / call, Android | `app/fcm.py`; `android/app/build.gradle.kts:193-194` |
+| Google FCM | Same, for Android — **in a Firebase-on build** (20 Dec: the Android FCM client exists, `android/.../notify/HeyPush.kt`, started only when the build has the four `hey.firebase.*` values). Also, from Google's Firebase SDK on the phone itself: the Firebase installation ID, the app version and a Firebase user agent. Policy version 2026-12-20 discloses this (21 Dec; was missing from 2026-12-18) | Per undelivered message / call, Android | `app/fcm.py`; `android/app/build.gradle.kts:193-194` |
 | Google public STUN | **The user's IP address** | Every call, unless `ICE_SERVERS` is set | `app/routers/calls.py::ice` |
 | Cloudflare / host | Cloudflare **terminates TLS**: it sees IP addresses, request paths and timing, and the sign-in request **including the phone number**. Message contents stay sealed. Also supplies `CF-IPCountry`. Retention is Cloudflare's own | Always | `docs/DEPLOY.md`, `app/routers/geo.py` |
 

@@ -93,21 +93,20 @@ GOOD TO KNOW BEFORE YOU INSTALL
 You must be 13 or older to use Hey.
 ```
 
-**Two checks before you paste (re-verified 20 Dec 2026):**
+**Two checks before you paste (re-verified 20 Dec, updated 21 Dec 2026):**
 
-1. **"Block or report anyone" is true only once the Android app has Report.** Today the Android app has **Block**
-   (chat menu, profile) but **no Report anywhere** — no screen, no call to `POST /api/reports` in `android/`. The
-   iPhone app has it. Google Play's User Generated Content policy requires "an in-app system for reporting and
-   blocking objectionable UGC and users"
-   ([Play UGC policy](https://support.google.com/googleplay/android-developer/answer/9876937)), so the Android build
-   **cannot be submitted without it anyway** — it is blocker #11 in [`PRE-SUBMIT.md`](PRE-SUBMIT.md). Do not remove
-   "or report" to make the copy true; add Report to the app.
+1. **"Block or report anyone" — now true on Android too** (21 Dec working tree: `android/.../ui/ReportActions.kt`;
+   chat ⋮ → Report…, long-press a message → Report…, profile, group settings). Google Play's User Generated Content
+   policy requires "an in-app system for reporting and blocking objectionable UGC and users"
+   ([Play UGC policy](https://support.google.com/googleplay/android-developer/answer/9876937)); confirm Report is in
+   the bundle you upload (PRE-SUBMIT Phase 4).
 2. **The notifications bullet depends on the build.** The Android app now contains Firebase Cloud Messaging, active
    only when the build carries the four `hey.firebase.*` values (`android/app/build.gradle.kts`, `notify/HeyPush.kt`).
    - **Firebase off:** keep the bullet above as written.
    - **Firebase on:** replace it with `• Notifications say only "New message" — never the text, and not the sender unless you switch that on.`
-     (and delete the now-duplicate sentence from PRIVATE BY DEFAULT if you want), and update the privacy policy
-     **before** uploading — [`CONFLICTS.md`](CONFLICTS.md) #9.
+     (and delete the now-duplicate sentence from PRIVATE BY DEFAULT if you want). The privacy policy from version
+     `2026-12-20` already covers Google push on Android ([`CONFLICTS.md`](CONFLICTS.md) #9) — make sure the live
+     server serves it.
 
 **Do not delete "GOOD TO KNOW BEFORE YOU INSTALL".** The facts in it will otherwise arrive as one-star reviews in
 week one: no push on a Firebase-off build, calls die on backgrounding, and there are no backups. *(The old first bullet,
@@ -276,7 +275,7 @@ Privacy: https://hey.your-domain.com/legal/privacy
 | Calls ringing while the app is closed | Firebase-on: an FCM `call` push raises the full-screen ringing notification (`HeyMessagingService.kt`). Firebase-off: no | CallKit — "they ring even when Hey is closed" |
 | Calls in the background | end when you leave Hey (no foreground service) | CallKit carries them |
 | Voice mask | voice notes **and** calls | voice notes only |
-| Report | **missing — must be added before submission** (PRE-SUBMIT #11) | chat menu, profile, long-press a message |
+| Report | chat ⋮ menu, long-press a message, profile, group settings (added 21 Dec, `ui/ReportActions.kt`) | chat menu, profile, long-press a message |
 
 Say each of these on the right store only.
 
@@ -347,7 +346,7 @@ since 19–20 Dec both apps also build in CI and walk sign-up → first message 
 | Voice mask on voice notes **and** calls (Android) | `android/.../voice/CallVoiceMask.kt`, `MaskedRecorder.kt`; `Safety.kt`: "For voice notes and calls. Your voice is changed on this phone before it's encrypted" | True on Android |
 | Voice mask on voice notes only (iPhone) | `ios/APPSTORE.md` §10: "Voice mask: voice notes only on iPhone; the call screen says calls carry the real voice" | True — hence the separate line in the iOS description |
 | Lock a chat to a place | `android/.../security/LocationLock.kt`; `ios/.../Core/Security/LocalStores.swift` `PlaceLockStore` | True. The privacy policy (2026-12-18) now describes it correctly |
-| Block or report anyone (Android) | Block: `ui/screens/Chat.kt:359`, `Profile.kt:389,463` (block menu items). Report: **nothing in `android/`** | **Partly false today** — Block only. Must be fixed in the app before submission (Play UGC policy); see the note under the description |
+| Block or report anyone (Android) | Block: `ui/screens/Chat.kt:359`, `Profile.kt:389,463`. Report (21 Dec): `ui/ReportActions.kt` → `POST /api/reports` (`net/Api.kt:369`); entries `Chat.kt:365,862`, `Profile.kt:390,468`, `Groups.kt:1213` | True (from the 21 Dec build) |
 | Lock Hey behind a PIN or fingerprint / Face ID | `security/AppLock.kt`, `Core/Security/AppLock.swift`, manifest `USE_BIOMETRIC`, `NSFaceIDUsageDescription` | True |
 | Turn the phone face down to hide it | `security/FlipToHide.kt`, `Core/Security/FlipDetector.swift` | True |
 | No ads, no trackers, no analytics, no advertising ID | `android/app/build.gradle.kts` dependency list — no Crashlytics, no Analytics, no ads SDK, and no `AD_ID` permission in the manifest; `PrivacyInfo.xcprivacy` declares `NSPrivacyTracking` false with no tracking domains | True. **Note:** the Android app now includes `firebase-messaging` (push only, started only when the build has Firebase values). That is not analytics or tracking, but it means "no third-party SDKs" or "no Google code" must **not** be said about Android |

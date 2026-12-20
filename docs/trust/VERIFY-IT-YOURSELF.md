@@ -30,8 +30,11 @@ hole that encryption alone cannot close (the explanation of *why* is in
 5. If you are in the same room you can skip the reading: show each other the QR code on that page and tap
    **Scan their code**. Same check, less talking.
 
-**If they match**, a brass seal appears next to their name in the chat and the chat list. Nobody is in the middle,
-and you are done — you never have to repeat it unless Hey tells you something changed.
+**If they match**, a brass seal appears next to their name in the chat and the chat list. Nobody is in the middle
+of your one-to-one chat, and you are done — you never have to repeat it unless Hey tells you something changed.
+(One limit: this does not prove who is in a *group* — group membership is not signed yet, N2-M5. And a seal now
+comes only from the camera scan; builds before 21 Dec also sealed from an opened link, N2-H3. See
+[HOW-IT-WORKS.md](HOW-IT-WORKS.md), "What comparing codes does not cover yet".)
 
 **If they do not match**, something is wrong. Do not shrug and carry on. Either one of you is looking at the wrong
 chat, or somebody has got between you.
@@ -263,6 +266,10 @@ Offered in good faith, because a review that only reads the happy path is not a 
   a wall.
 - Register a web device without having the phone certify it, and confirm it never appears in a key bundle and
   receives no envelopes.
+- The open items from our own night-2 review, which a reviewer should confirm and we would rather you found than
+  missed: a group keys response with a user who is not in `/members` (N2-M5 — the apps encrypt to them today), a
+  1:1 envelope filed under a different conversation (N2-M3 — it opens cleanly today), and a `hey://verify/…` link
+  or a typed code that seals a line (N2-H3 — fixed 21 Dec; please confirm it stays fixed). `docs/SECURITY-AUDIT.md`, "Night 2".
 - Send a message with one envelope missing, or one too many, and confirm the server rejects the whole request
   rather than delivering a partial set.
 - Try to fetch somebody's key bundle without being a connection, a fellow group member, or having a pending

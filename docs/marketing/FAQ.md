@@ -224,7 +224,7 @@ This is the question we most want asked.
 
 **A caveat we have to give you:** the repository has no licence file yet, so the source is readable but it
 is not formally open source — you cannot legally fork or redistribute it until that changes. You can read
-and check everything; that is a licensing gap, not a transparency one, and it is being fixed.
+and check everything; that is a licensing gap, not a transparency one. Which licence to choose is still to be decided.
 
 ---
 
@@ -244,12 +244,25 @@ fingerprints. Any reports that were filed, including the messages reporters chos
 photos (unless one happened to be inside the 7-day review window), or any full document number.
 
 **What they could do going forward:** this is the part most answers skip. An attacker controlling the
-server could hand your contact's phone a *different* identity key and try to sit in the middle of a new
-conversation. They cannot read anything already sent. And they cannot do it quietly: every phone
-remembers the key it has seen for each contact, so a substituted key raises the "line was re-issued"
-alert on the other person's phone and drops the sealed state. That alert is the thing standing between a
-compromised server and a readable conversation, which is exactly why we put the pair alias in the app and
-ask you to compare it.
+server could hand your contact's phone a *different* identity key and try to sit in the middle of new
+messages. They cannot read anything already sent. If the phone had already seen the real key, the swap is
+not quiet: it raises the "line was re-issued" alert and drops the sealed state. If the two of you had
+never talked before, the phone has nothing to compare against — **only comparing the pair alias in person
+catches that.** That is exactly why the pair alias is in the app and why we ask you to compare it.
+
+Two things a hostile server could do that comparing codes does **not** catch today, both found by our own
+security review (`docs/SECURITY-AUDIT.md`, "Night 2") and still open:
+
+- **Add a hidden recipient to a group.** Group membership is not signed: the phones encrypt each group
+  message to every member the server lists, and do not yet check that list against the members you see
+  (N2-M5). One-to-one chats are not affected that way — every device must be signed by the person's own
+  identity key, which is what the pair alias checks.
+- **Move a message to a different chat** with the same sender — from a group into your one-to-one chat, for
+  example. Nothing sealed inside a message says which conversation it belongs to yet (N2-M3).
+
+A third, now fixed: in builds before 21 Dec a verify link opened from a message could mark a line "sealed"
+without an in-person scan (N2-H3). Now only the camera scan seals; if you sealed a line from a link in an older
+build, scan again in person.
 
 **What we would do:** take the server down first and investigate second; say what happened, what was
 reached, and when, including the parts that look bad; and notify as the law requires — India's DPDP Act
@@ -330,7 +343,9 @@ courtesy, not a guarantee. A screen can always be photographed some other way. T
 
 **Are group chats encrypted?** The messages are — one sealed envelope per device of every member. The
 group's name, description, photo, membership and the "joined" / "left" notices are not; the server
-generates those and can see them.
+generates those and can see them. And membership is not signed yet: a hostile server could add a hidden
+recipient without the members seeing it (security review N2-M5, open). Groups are the weaker promise;
+one-to-one chats with a compared pair alias are the strong one.
 
 **Is there forward secrecy?** Partly, and less than Signal's. Each message uses a fresh ephemeral key on
 the sender's side, and the receiver's prekeys rotate weekly, with the previous one kept 14 days so late

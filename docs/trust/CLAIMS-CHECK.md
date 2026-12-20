@@ -18,6 +18,44 @@ Who fixes what: files under `docs/store/`, `docs/legal/`, `docs/trust/`, `docs/m
 
 ---
 
+## 0. Pass 2 — 21 December 2026: what the night's fixes resolved
+
+Re-checked against the working tree on 21 Dec (owners' changes, some not yet committed when read). §1–§9 below are
+the 20 Dec audit, kept as written; this table is the current status of each finding.
+
+| §1 # | Finding | Status 21 Dec | Evidence |
+|---|---|---|---|
+| 1 | Android had no Report | **Fixed** | `android/.../ui/ReportActions.kt` (`ReportSheet`, "Report and block", disclosure line as iOS) → `HeyViewModel.report` → `Api.report` `POST /api/reports` (`net/Api.kt:369`); entries `Chat.kt:365` (⋮), `:862` (long-press a message), `Profile.kt:390,468`, `Groups.kt:1213` |
+| 2 | Policy/support said Android doesn't use Google push | **Fixed** | legal version `2026-12-20`: `legal.py:434-438` "on an Android phone where Hey's notifications are set up… Google (Firebase Cloud Messaging)… plus the identifier and app version"; support `:738-739` |
+| 3, 4, 7, 9, 12, 13 | Docs findings | **Fixed** (pass 1) | — |
+| 5 | iOS "Nobody else ever sees it" / "nobody can open a Hey account pretending to be you" | **Fixed** | `ios/Hey/UI/Onboarding/OnboardingView.swift:751,753` now carry the requested wording |
+| 6 | "Your ID number is never kept / Nothing else off the card" | **Fixed** | Android `Verification.kt:1107`; iOS `Media/IdCaptureView.swift:456` ("Your full ID number…") |
+| 8 | Terms promised a suspension reason | **Fixed** | terms 2026-12-20 `legal.py:567` "tell you that it has been suspended" |
+| 10 | Delete flow / "Hey 6.1" | **Fixed** | Android `DeleteAccountDialog` (DELETE + PIN); `BuildConfig.VERSION_NAME`; delete page `legal.py:633,639` mentions the PIN |
+| 11 | `START-SERVER.bat` logged every request | **Fixed** | `server/START-SERVER.bat:19` `--log-level warning` |
+| 14 | "safety numbers" vs "pair alias" | **Fixed** | `legal.py:222-223,498` |
+| §2 | iOS PIN wording; Android "Reveal real destination" | **Fixed** | `LockViews.swift:103`; `Line.kt:233` |
+
+**New in pass 2 — the night-2 security audit (`docs/SECURITY-AUDIT.md`, "Night 2") against the trust claims:**
+
+| Finding | What it means for claims | Status in code | Docs |
+|---|---|---|---|
+| **N2-H3** — a line could be "sealed" from an opened link or a typed code, not only an in-person scan | "a seal means you compared codes in person" was not guaranteed | **Fixed in the working tree**, both apps: iOS `KeyStore.markVerified` refuses `.openedLink`, `verifyScanned` only compares for links (`AppModel.swift:2020-2036`); Android `markVerified(…, proof: SealProof)` + `SealRule.decide` seals only `SCANNED_IN_PERSON` (`crypto/SealProof.kt:25-28`) | `HOW-IT-WORKS.md`, `VERIFY-IT-YOURSELF.md`, `FAQ.md`, `CLAIMS.md` QUALIFIED #16 say it, as fixed from 21 Dec builds |
+| **N2-H2** — iPhone `hey://link/…` could link an attacker's browser in one tap | "only devices you approved get your messages" was weaker on iPhone | **Fixed in the working tree**: `RootView.handle` ignores link URLs (`DeepLink`) | `CLAIMS.md` QUALIFIED #16 |
+| **N2-M5** — group membership not signed; apps encrypt to whatever the server's keys response lists | "only the people in the chat can read it" is not checkable for **groups**; comparing pair aliases does not catch a hidden group recipient (1:1 chats are protected: every device must be certified by the identity key) | **Open** (protocol item) | added to `README.md`, `HOW-IT-WORKS.md` ("What comparing codes does not cover yet"), `WHAT-WE-CANNOT-SEE.md` (groups), `VERIFY-IT-YOURSELF.md`, `FAQ.md`, `landing.html` ("Not signed group membership"), `POSITIONING.md`, `CLAIMS.md` QUALIFIED #14 |
+| **N2-M3** — nothing sealed names the conversation | the README claimed "the server cannot relabel or replay a message" — overstated: a hostile server can move a message to another chat with the same sender (it still cannot read or alter it) | **Open** | `README.md` corrected; `HOW-IT-WORKS.md`, `FAQ.md`, `landing.html`, `CLAIMS.md` QUALIFIED #15 |
+
+**Still open from this audit:** the privacy policy (`legal.py:196`, "only the people in the chat can open them")
+does not mention the group-membership limit — request 17 below. In-app "Encrypted · only you and the N members can
+read this" (Android `Groups.kt`, iOS group header) is the same claim for groups — request 18 (low). Android's
+in-person **invite**-QR scan no longer seals (`MyCode.kt:282` calls `joinWithAlias(code)` with the default
+`scannedInPerson = false`), while iPhone's does (`LineAndCode.swift:337`, `.scannedInPerson`) — request 19.
+
+**Store blockers after pass 2** (`docs/store/PRE-SUBMIT.md`): #10 and #11 are fixed in the tree; what remains is
+the owner's list — Apple Developer account, permanent HTTPS host, legal `.env` values and lawyer review, Twilio,
+the placeholders (#12), and a device test (#6). Publish legal version 2026-12-20 on the live server before the first
+upload.
+
 ## 1. The findings that matter, in order
 
 | # | Finding | Severity | Fix owner | Status |
@@ -321,6 +359,19 @@ No `lorem`, no `example.com` in any owned doc (the only "lorem" is "not lorem" i
     shown or sent to you — not by Hey, not by your server."
 
 ---
+
+**Added in pass 2 (21 Dec):**
+
+17. **server-qa, `server/app/routers/legal.py` privacy "What Hey cannot see"** — while 2026-12-20 is unpublished
+    (no extra re-consent), add after the calls bullet: *"<strong>Who is in a group.</strong> Group messages are
+    end-to-end encrypted to the group's members, but the member list itself comes from the server and is not yet
+    signed, so a Hey server that had been changed to attack it could add a hidden recipient to a group. Comparing
+    codes protects one-to-one chats, not group membership."* (SECURITY-AUDIT N2-M5.) Update the page digest pin.
+18. **android-ui / ios-ui (low)** — group header "Encrypted · only you and the N members can read this": consider
+    "Encrypted for the N members" until N2-M5 is fixed.
+19. **android-ui (parity)** — `ui/screens/MyCode.kt:282`: an invite QR read by the camera should pass
+    `scannedInPerson = true` to `joinWithAlias`, as iPhone does (`LineAndCode.swift:337`); today an in-person
+    invite scan connects but no longer seals on Android.
 
 ## 10. Sources consulted (20 Dec 2026)
 

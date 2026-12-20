@@ -13,11 +13,11 @@ the file that proves it.
 >    versions — **"Firebase off"** and **"Firebase on"** — and you must fill the form for the bundle you actually
 >    upload. See "Device or other IDs" and "App info and performance" below. iOS is not affected: it uses APNs
 >    directly, with no SDK.
-> 2. **Before you upload a Firebase-on bundle, the privacy policy must change.** `/legal/privacy` (version
->    2026-12-18) still says *"the current Android app does not use it yet, so an Android phone's details are not
->    sent to Google for notifications"*, and `/legal/support` says Android can only notify while the app is running.
->    Both become false the moment a Firebase-on build ships. That is the server owner's file; the request is in
->    [`CONFLICTS.md`](CONFLICTS.md) #9 and [`../trust/CLAIMS-CHECK.md`](../trust/CLAIMS-CHECK.md).
+> 2. **The privacy policy now covers it (21 Dec).** Version `2026-12-20` (working tree) says that *"on an Android
+>    phone where Hey's notifications are set up"* the token and content-free notifications go through Google (FCM),
+>    plus the identifier and app version Firebase's SDK sends — true of both builds. Version 2026-12-18 said the
+>    Android app did not use Google push. Make sure the live server serves 2026-12-20 before a Firebase-on upload
+>    ([`CONFLICTS.md`](CONFLICTS.md) #9).
 > 3. Resolved since writing: the location sentence in the policy (CONFLICTS #1) and the Audio Data row in
 >    `PrivacyInfo.xcprivacy` (CONFLICTS #3) are both fixed in the code.
 

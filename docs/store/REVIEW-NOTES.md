@@ -43,11 +43,10 @@ Choose **"All functionality is restricted"** and add one instruction with the fo
 server address built in (`hey.serverUrl`), so the reviewer never sees a server-address screen — do not tell them to
 type one.
 
-> **Two lines below depend on the build (re-checked 20 Dec 2026).**
-> - **Report** — the Android app has **no Report today** (Block only). Google Play's UGC policy requires in-app
->   reporting, so the Android build cannot be submitted until the Android UI owner adds it (`PRE-SUBMIT.md` #11).
->   The "WHERE TO FIND" lines assume it has been added with the same entry points as iPhone; **check them against
->   the build you upload** and correct the path if the Android UI puts it elsewhere.
+> **Check two lines against the build (updated 21 Dec 2026).**
+> - **Report** — added to Android on 21 Dec (`ui/ReportActions.kt`): chat ⋮ → Report…, long-press a message →
+>   Report…, a person's profile (menu and "Report <name>" row), group settings → Report…. The "WHERE TO FIND" line
+>   below matches; check it once in the bundle you upload.
 > - **Notifications** — keep the "no push service" bullet only for a **Firebase-off** build. For a **Firebase-on**
 >   build replace it with: `• Notifications arrive even when Hey is closed. They say only "New message" — never the
 >   text, and not the sender unless the person turns that on.`

@@ -147,6 +147,10 @@ description, kind, parent community and photo, and the full membership list with
 (`app/models.py`, `class Group`, `class GroupMember`).
 
 Group **messages** are sealed exactly like one-to-one messages — one envelope per device of every current member.
+**But "every current member" is whatever the server says it is.** Membership is not signed, and the apps do not yet
+check the list they encrypt to against the member list they show (security review N2-M5, open). The server cannot
+read a group message it was not given an envelope for — but a hostile server could give itself one, by listing a
+hidden recipient. One-to-one chats do not have this gap: every device must be signed by the person's identity key.
 Group **notices** are not: "Aarav created the group", "Aarav added Priya, Rahul", "Priya left", "A member left"
 are composed by the server as plain-text rows with `kind="system"` (`app/routers/groups.py:112`, `_system`). They
 contain display names.

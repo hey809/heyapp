@@ -532,6 +532,10 @@
         <li><b>Not checkable on calls</b><span>Call audio and video go directly between the two devices and are
           never recorded, but the two phones swap their connection details through the server and a call has no
           code to compare. A chat is the stronger promise; the privacy policy says so too.</span></li>
+        <li><b>Not signed group membership</b><span>Comparing codes proves who is on a one-to-one line. It does not
+          yet prove who is in a group: the phones encrypt to the member list the server gives them, so a hostile
+          server could add a hidden recipient, and nothing sealed says which chat a message belongs to. Both were
+          found by our own security review and are open.</span></li>
         <li><b>Not backed up</b><span>Keys never leave your phone and the app disables cloud backup of its
           own data. Lose the phone and the old messages cannot be opened again — not by you, not by us,
           not by anyone. WhatsApp is more convenient here and this is the trade.</span></li>
@@ -608,7 +612,7 @@
           <h3>Read the source</h3>
           <p>Server, Android app and iPhone app, in one public repository. There is no licence file yet,
             so you can read and check everything but cannot yet legally fork it — a licensing gap, not a
-            transparency one, and it is being fixed.</p>
+            transparency one. Which licence to choose is still to be decided.</p>
           <p class="path">github.com/hey809/heyapp</p>
         </li>
         <li>

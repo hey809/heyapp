@@ -102,8 +102,12 @@ the git history, and automated scanners find published credentials within minute
 X25519, weekly-rotated signed prekeys, a fresh ephemeral key per message, XChaCha20-Poly1305 for the
 payload, BLAKE2b throughout. Every conversation has a pair alias — `PAIR-XXXX-XXXX-XXXX-XXXX` — that both
 sides can read aloud to confirm nobody is sitting in the middle of the chat (calls have no such code yet: their
-set-up is relayed by the server). The server stores ciphertext it cannot read; message context is sealed
-*inside* the encrypted payload so the server cannot relabel or replay a message either. Forward secrecy is
+set-up is relayed by the server). The server stores ciphertext it cannot read. The message's kind, send time and file
+details are sealed *inside* the encrypted payload, so the server cannot relabel a photo as view-once or reorder a
+chat. Two limits found by the night-2 security audit (`docs/SECURITY-AUDIT.md`) and still open: nothing sealed says
+*which conversation* a message belongs to, so a malicious server could move a message between chats with the same
+sender (N2-M3); and group membership is not signed, so a malicious server could add a hidden recipient to a group
+(N2-M5). Forward secrecy is
 bounded at about two weeks — there is no double ratchet in version 1.
 
 What the server *can* see (metadata, profiles, group names, profile photos) is listed in
@@ -142,5 +146,4 @@ Version 8.0 (Android `versionName 8.0` / `versionCode 18`, iOS `8.0` / build 19)
 pass their tests in CI, and both apps walk sign-up → first message on an emulator / simulator; nothing has run on a
 physical phone yet. Current state: [`docs/STATUS.md`](docs/STATUS.md). Store submission pack and its blockers:
 [`docs/store/PRE-SUBMIT.md`](docs/store/PRE-SUBMIT.md) — the significant ones are an Apple Developer account, a
-permanent HTTPS domain, Twilio SMS compliance approval, legal review of the consent and privacy pages, and a Report
-feature in the Android app (Google Play requires it).
+permanent HTTPS domain, Twilio SMS compliance approval, and legal review of the consent and privacy pages.

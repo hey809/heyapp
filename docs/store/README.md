@@ -9,8 +9,8 @@ Written for Hey **8.0** — Android `versionCode 18` / `versionName "8.0"`, iOS 
 
 **One build decision changes several answers: is the Android bundle built with Firebase (push) or without?** The
 Android app now contains Firebase Cloud Messaging, started only when the build has the four `hey.firebase.*`
-values. `DATA-SAFETY.md`, `LISTING-COPY.md` and `REVIEW-NOTES.md` give both versions; a Firebase-on bundle also needs a
-new privacy-policy version first (`CONFLICTS.md` #9).
+values. `DATA-SAFETY.md`, `LISTING-COPY.md` and `REVIEW-NOTES.md` give both versions; the privacy policy from version
+`2026-12-20` covers both (`CONFLICTS.md` #9).
 
 **Read the legal page version off the server, not off this pack.** `LEGAL_VERSIONS` in
 `server/app/routers/legal.py` is a pair of **dates**, and it was being changed while this was written (it read

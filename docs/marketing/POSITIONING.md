@@ -13,6 +13,11 @@ listing or a post until it still matches the code.
 > say they are, because their account is tied to a real identity document, and that nobody else can read
 > the conversation, because the app shows you the exact record the server keeps.**
 
+*(20 Dec: "tied to a real identity document" is true only of verified accounts — verification is optional — and
+"nobody else can read the conversation" is checkable for **one-to-one** chats by comparing the pair alias; group
+membership is not signed yet, so for groups it rests on the server's member list — security review N2-M5. Keep
+the sentence for 1:1 framing; never use it about groups without that limit.)*
+
 Short form, for places where one line is all you get:
 
 > **Know who you are talking to. Check that nobody else can read it.**

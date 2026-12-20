@@ -21,12 +21,11 @@ and that combination has consequences the owner should understand before clickin
    only, not reports: `server/app/routers/admin.py` has no report view); a suspended account is signed out and told
    that it is suspended (403 `"This account has been suspended."`, socket close 4403) — it is not told the reason.
 
-   ⛔ **Re-checked 20 Dec 2026: the server and the iPhone app have Report; the Android app does not.** Android has
-   Block (chat menu, profile) but no Report screen and no call to `POST /api/reports`. Until the Android UI owner adds
-   it, every "can be reported" sentence in this file is true of iPhone only, and the Android build fails Play's UGC
-   requirement for "an in-app system for reporting and blocking objectionable UGC and users"
-   ([Play UGC policy](https://support.google.com/googleplay/android-developer/answer/9876937)). Do not answer the
-   IARC moderation question for Android until it ships. `PRE-SUBMIT.md` #11. That is exactly the set of four things Play's
+   ✅ **Updated 21 Dec 2026: Report is now on all three** — server, iPhone, and Android (`android/.../ui/ReportActions.kt`,
+   added 21 Dec: chat ⋮ menu, long-press a message, profile, group settings, with "Report and block"). That meets
+   Play's requirement for "an in-app system for reporting and blocking objectionable UGC and users"
+   ([Play UGC policy](https://support.google.com/googleplay/android-developer/answer/9876937)), provided the bundle
+   you upload contains it. That is exactly the set of four things Play's
    User Generated Content policy and App Store guideline 1.2 ask for: a published content policy, in-app reporting,
    in-app blocking, and acting on reports.
 

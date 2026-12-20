@@ -6,7 +6,7 @@ what happens if it ships unfixed. **Nothing here was fixed by guessing**, and no
 
 Ordered by what it costs if it ships.
 
-## Status on 20 December 2026 (night-2 re-check against the code)
+## Status on 20 December 2026 (night-2 re-check against the code) — updated 21 Dec, pass 2
 
 | # | Item | Status now |
 |---|---|---|
@@ -16,14 +16,14 @@ Ordered by what it costs if it ships.
 | 4 | Screenshot sizes | Stands as written (documentation fix, done) |
 | 5 | "Android has no push client" | **Changed** — the Android FCM client now exists (Firebase-on builds only). New conflict: #9 |
 | 6–8 | | Stand as written |
-| 9 | Policy and support page say Android does not use Google push | **New — open** |
-| 10 | Android has no Report | **New — open, Play blocker** |
+| 9 | Policy and support page said Android does not use Google push | **Fixed in the working tree (21 Dec)** — legal version 2026-12-20, `legal.py:433-437`, `:739` |
+| 10 | Android had no Report | **Fixed in the working tree (21 Dec)** — `android/.../ui/ReportActions.kt`; entries in `Chat.kt:365,862`, `Profile.kt:390,468`, `Groups.kt:1213` |
 | 11 | Delete-account page says "type DELETE"; Android did not ask for it | **Resolved in the working tree on 20 Dec** by android-ui (`Profile.kt` `DeleteAccountDialog`: type DELETE + app PIN, like iPhone). One small page edit still suggested |
 | 12 | Android Settings showed "Hey 6.1" | **Resolved in the working tree on 20 Dec** by android-ui (`Profile.kt:773` → `BuildConfig.VERSION_NAME`) |
-| 13 | In-app ID-check copy overclaims (both apps) | **New — open** |
-| 14 | Terms promise a suspension reason the server never sends | **New — open** |
-| 15 | Policy says no per-request log "set up the way we recommend"; `START-SERVER.bat` logs every request | **New — open** |
-| 16 | "Safety numbers" (legal pages) vs "pair alias" / "code" (apps, listings) | **New — low** |
+| 13 | In-app ID-check copy overclaimed (both apps) | **Fixed in the tree (21 Dec)** — `OnboardingView.swift:751,753`, `IdCaptureView.swift:456`, `Verification.kt:1107` now use the requested wording |
+| 14 | Terms promised a suspension reason | **Fixed in the working tree** — terms 2026-12-20 `legal.py:567` "tell you that it has been suspended" |
+| 15 | `START-SERVER.bat` logged every request | **Fixed in the working tree** — `--log-level warning` (`START-SERVER.bat:19`) |
+| 16 | "Safety numbers" vs "pair alias" | **Fixed in the working tree** — `legal.py:222-223,498` now say "the code on the chat's Line page (the pair alias)" |
 
 The new items are written out at the end of this file (§9–§16). The full claim-by-claim audit is
 [`../trust/CLAIMS-CHECK.md`](../trust/CLAIMS-CHECK.md).

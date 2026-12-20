@@ -56,7 +56,8 @@ do not cover:
       form. See `DATA-SAFETY.md`, "Correction 2".
 - [ ] ~~Fix the location sentence in `/legal/privacy`~~ — done in version 2026-12-18 ([`CONFLICTS.md`](CONFLICTS.md) #1).
 - [ ] **STOP (Android, Firebase-on builds only) — the privacy policy and support page describe Android push.**
-      Version 2026-12-18 still says the Android app does not use Google's push service. Publish the corrected pages
+      Fixed in legal version `2026-12-20` (working tree, 21 Dec) — confirm the live server serves that version.
+      Version 2026-12-18 said the Android app does not use Google's push service. Publish the corrected pages
       (a new dated version) **before** uploading a bundle built with the `hey.firebase.*` values —
       [`CONFLICTS.md`](CONFLICTS.md) #9. Doing it before launch costs one re-consent screen for nobody.
 - [ ] `REVIEW_PHONE`, `REVIEW_CODE`, `REVIEW_PHONE_2`, `REVIEW_CODE_2` set to **one** pair, used in both stores, with
@@ -181,6 +182,7 @@ is false; these are the ones that cannot be fixed by typing.
 | 7 | ~~**Neither app has ever been compiled**~~ | `docs/STATUS.md` | **Closed 19–20 Dec**: both compile, test and walk sign-up → first message in CI |
 | 8 | **A lawyer has not read the privacy policy or the biometric consent text** for the launch countries | `docs/VERIFICATION.md` §6, `docs/legal/REVIEW-NOTES.md` | Open. Blocks the country list, not the upload |
 | 9 | ~~**The privacy policy contradicts the app about location**~~ | [`CONFLICTS.md`](CONFLICTS.md) #1 | **Closed** in legal version 2026-12-18 |
-| 10 | **Android push: the app half now exists (FCM, Firebase-on builds only); the policy still says it does not** | [`CONFLICTS.md`](CONFLICTS.md) #9 | Open. Blocker **only for a Firebase-on bundle**: new policy version first |
-| 11 | **The Android app has no Report** (Block only) | [`CONFLICTS.md`](CONFLICTS.md) #10 | **Open — STOP for Play.** Play's UGC policy requires in-app reporting; the Terms and support page promise it on "every chat and profile". Android UI owner |
+| 10 | ~~**Android push: the policy said Android does not use Google push**~~ | [`CONFLICTS.md`](CONFLICTS.md) #9 | **Fixed in the working tree (21 Dec)**: legal version `2026-12-20` describes Google/FCM for Android; support page updated. Publish that version before (or with) the first upload |
+| 11 | ~~**The Android app has no Report**~~ | [`CONFLICTS.md`](CONFLICTS.md) #10 | **Fixed in the working tree (21 Dec)**: chat ⋮ → Report…, long-press a message → Report…, profile menu and row, group settings → Report… (`ui/ReportActions.kt`, `POST /api/reports`). Keep the STOP check in Phase 4: open the build and find it |
+| 13 | **Night-2 security findings that bear on claims**: verification could be granted from a link (N2-H3), iPhone `hey://link` one-tap linking (N2-H2), group membership not signed (N2-M5), no sealed conversation context (N2-M3) | `docs/SECURITY-AUDIT.md` "Night 2"; `docs/trust/CLAIMS.md` QUALIFIED #14–16 | H2/H3 **fixed in the working tree** (21 Dec, both apps: only the camera seals; iOS ignores `hey://link`); M3/M5 open (protocol). Not store blockers, but **no listing may say a seal can only come from an in-person scan, or that groups are checkable** |
 | 12 | **Placeholders the owner must fill** — `hey.your-domain.com` (LISTING-COPY, DATA-SAFETY, REVIEW-NOTES), `[Company legal name]` (copyright line), `<phone/code 1,2>`, `<contact …>`, `<hours, time zone>` (REVIEW-NOTES), and the four `.env` legal keys | owner | Open. Each is listed in `docs/trust/CLAIMS-CHECK.md` §6 |

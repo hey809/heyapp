@@ -138,8 +138,29 @@ The QR carries the padlock itself, so your phone can compare it directly against
 that person. Same check, less talking. In Hey, open a chat and tap the lock, or tap the alias — the page is
 called **the line**.
 
-Hey also puts your padlock into your invite QR code. So if somebody adds you by scanning your invite code in
-person, their line with you is sealed from the very first message, and neither of you has to do anything.
+Hey also puts your padlock into your invite QR code. On iPhone, if somebody adds you by scanning your invite code
+in person, their line with you is sealed from the very first message. (On Android, scanning an invite connects you;
+seal the line afterwards by scanning each other's code on the line page.)
+
+> **Only your camera seals a line.** A seal is only worth something if it came from your own camera reading the
+> other person's screen — a channel the server cannot touch. Our own security review (N2-H3, December 2026) found
+> that earlier builds also let a verify or invite *link* opened from a message, or a code pasted into "type a code",
+> seal a line — and a server in the middle could rewrite such a link. Fixed on both apps on 21 Dec: links and typed
+> codes now only *compare* ("that code matches the key this phone holds… scan their code in person to seal"); only
+> the camera scan seals. If you sealed a line by tapping a link in an older build, scan again in person.
+
+### What comparing codes does not cover yet
+
+Comparing the pair alias proves that the identity key you hold for someone is really theirs, and every one of
+their devices must be signed by that key — so in a **one-to-one chat** a server cannot slip in an extra device
+without the codes giving it away. Two things it does not prove, both open in this version (security review
+`docs/SECURITY-AUDIT.md`, N2-M5 and N2-M3):
+
+- **Group membership is not signed.** Your phone encrypts each group message to every member the server lists,
+  and does not yet check that list against the members you see. A hostile server could add a hidden recipient.
+- **A message does not carry its conversation inside the seal.** A hostile server could move a message from one
+  chat to another chat with the same sender (from a group into your one-to-one chat, say). It still could not read
+  it or change a word of it.
 
 ---
 

@@ -289,10 +289,9 @@ engineering fixes land. Counsel and the owner should both know these exist.
   definitions of "collected" differ, and `android/PLAYSTORE.md` currently answers "location never leaves the
   phone".
 - **Android notifications through Google — the client now exists (20 Dec).** The Android app has an FCM client,
-  switched on only when the build carries Firebase values (`android/.../notify/HeyPush.kt`). The page still says the
-  Android app does not use it. **Before a Firebase-on build ships, publish a new policy version** — otherwise the
-  page understates who receives data, and breaks its own promise to update first. Proposed wording:
-  `docs/store/CONFLICTS.md` #9. Also add Google (Firebase) to the processor list for the DPA.
+  switched on only when the build carries Firebase values (`android/.../notify/HeyPush.kt`). Policy version
+  `2026-12-20` (21 Dec) now names Google's push service for Android, with the Firebase identifier and app version.
+  Still to do: add Google (Firebase) to the processor list for the DPA, and publish 2026-12-20 before launch.
 - **Notification previews.** Off by default; when on, the phone adds the sender's name locally. All three pages
   that mentioned notifications now say this, instead of "never who sent it".
 - **Cloudflare** terminates TLS and sees the phone number at sign-in. Disclosed, with the note that Cloudflare's

@@ -3,6 +3,48 @@
 A work list for the Android and iOS UI leads. Audited against **WCAG 2.2 AA**, Android's Material/TalkBack
 guidance and Apple's HIG/VoiceOver guidance.
 
+## Status on 21 December 2026 — re-checked against the code
+
+The audit below was written on 18 Dec. Since then both UI leads have worked through it (Android wave 3, commit
+`c93dfed`; night 2; iOS `5e5a6c7`, `9f60d45`). Each row was re-verified by reading the working tree on 21 Dec;
+"open" means the code still shows the problem, "not re-checked" means I did not confirm it either way tonight.
+The detailed sections further down are the original findings, kept for their reasoning and fixes.
+
+| § | Item | Status | Evidence |
+|---|---|---|---|
+| 1 | View-once 10 s timer | **Fixed** (both) | Android `ui/screens/ViewOnce.kt:188,242` ("Was a countdown… With no timer"); `docs/STATUS.md` |
+| 2 | Face step dies after 30 s | **Partly** — sessions now live up to 300 s while the person makes progress | `server/app/routers/verify.py:40` `SESSION_MAX_SECONDS = 300`; per-step client timing not re-checked |
+| 3 | Online dot: not announced | **Fixed** (both) | Android `ui/Components.kt:160` `contentDescription = "online"` (rows merge it); iOS `Kit/Avatar.swift` |
+| 3 | Online dot: colour alone | **Partly** — the word "online" is now written in the People list and group members | Android `People.kt:111` ("online · …"), `Groups.kt:720`; the chats list still shows only the dot |
+| I1 | Nothing announced to VoiceOver | **Fixed** | `ios/Hey/UI/Kit/Feedback.swift:87` posts every toast as an announcement |
+| I3 | Settings switches merged away | **Fixed** | `ios/Hey/UI/Kit/Rows.swift:240-242` (`.accessibilityValue(isOn ? "On" : "Off")`) |
+| A1 | Fixed 64 dp top bars | **Fixed** | `heightIn(min = 64.dp)` at `ui/Kit.kt:149,172`, `Chat.kt:310`, `Groups.kt:944`, `SignIn.kt:257`, `Verification.kt`, `MyCode.kt:350`, `Chats.kt:393` |
+| I4 | Chat header fixed height | **Fixed** | `ChatsTab.swift:275` `minHeight: 64`; `TopBars.swift` |
+| I2 | Brass status text | not re-checked (brass is still used as text for "sealed" in `LineAndCode.swift:35`, `ProfileScreens.swift:311`) | — |
+| A2 | Off switch 1.52:1 | **Fixed** | `ui/Kit.kt:339`, `Components.kt:475-477` (Slate thumb and border) |
+| A3 | Video-call row overflows | **Fixed** | `ui/screens/Calls.kt:401` |
+| A4 | Search field 46 dp | **Fixed** | `ui/Kit.kt:361` `heightIn(min = 48.dp)` |
+| A6 / A6b / I6 | Placeholders and borders | **Fixed** (Android Slate 5.41:1; iOS composer prompt Slate) | `ui/Kit.kt:367`, `Slash.kt:600`; `ChatView.swift:727` |
+| A7 | Red view-once cards | **Fixed** | `ui/theme/Theme.kt:65`, `Chat.kt:702` |
+| A5 | Android small buttons | **Fixed** (48 dp) | `ui/Components.kt:232` |
+| I5 | iOS small buttons 36 pt | **Open** | `ios/Hey/UI/Kit/Controls.swift:72` still `small ? 36 : 50`. Link chips in bubbles now have a 44 pt target (`Bubbles.swift:128`) |
+| A8 | Dead Send announced | **Fixed** | `ui/Components.kt:265`, `Chat.kt:562` |
+| I8 | Dead Send announced (iOS) | not re-checked | — |
+| A9 | Bubbles claim a tap that does nothing | **Fixed (night 2)** | text bubbles use `longPressOnly("Message actions", …)` — `Chat.kt:977,1021,1039,1256`, `Groups.kt:1354` |
+| A10 | Second unnamed photo button | **Fixed** | `Groups.kt:639-646` (`clearAndSetSemantics {}`, no click) |
+| A11 | Call status not announced | **Fixed** | `Calls.kt:345` live region |
+| A12 | `ListRow` long-press-only row announced as a button | **Fixed (night 2)** | `ui/Kit.kt:209-217`: `Role.Button` only with `onClick`; long-press-only rows expose "More actions" |
+| A12 | Call button label read twice | **Fixed** | `Calls.kt:481` `clearAndSetSemantics {}` on the label |
+| A12 | "Remove animations" read once | **Open** | `ui/CipherField.kt:225-227` still `remember {}` with no key |
+| I7 | Call-control labels at AX sizes | not re-checked (`CallScreen.swift:106` still `lineLimit(1)`, 11 pt) | — |
+| I9 | Row actions need a long press | **Fixed (night 2)** | `ios/Hey/UI/Kit/Rows.swift:47` `accessibilityAction(named: "More actions")`; bubbles use `.contextMenu` (`Bubbles.swift:178`), which VoiceOver exposes |
+| — | Fields named by their label; decorative row icons silent | **Fixed (night 2, new)** | `5e5a6c7`: `Rows.swift` icon `.accessibilityHidden(true)`; onboarding / profile fields labelled |
+| I10 | No dark theme | Open (note, not a WCAG failure) | `ios/Hey/App/HeyApp.swift:22` `.preferredColorScheme(.light)` |
+| I11 | PiP preview drag-only | **Open** | no accessibility action in `Calls/CallScreen.swift` |
+
+**Still open, in order:** I5 (36 pt small buttons), colour-alone online dot in the chats list, A12 animation
+staleness, I11, then the not-re-checked rows (I2, I7, I8) on a device.
+
 ## How this was produced, and what it is worth
 
 **No screen reader was run.** There is no device, emulator, Android SDK or Xcode in this workspace, and neither
@@ -300,7 +342,7 @@ enabled "Send" button that does nothing. WCAG 4.1.2: the state is not exposed.
 **Fix:** give `IconBtn` an `enabled: Boolean = true` parameter and pass `enabled = false` here;
 `Modifier.clickable(enabled = false)` sets the disabled semantics for free.
 
-### A9. Every message bubble claims a tap action that does nothing
+### A9. ~~Every message bubble claims a tap action that does nothing~~ — **FIXED (night 2)**
 **MEASURED.** `ui/screens/Chat.kt:911`, `:955`, `:973` —
 `combinedClickable(onClick = {}, onLongClick = onLong)` with no `role` and no `onClickLabel`. TalkBack will
 offer "double tap to activate" on every bubble in every thread and nothing will happen; the real action
@@ -309,7 +351,7 @@ offer "double tap to activate" on every bubble in every thread and nothing will 
 **Fix:** drop `onClick = {}` and keep only `onLongClick`, or set
 `onClickLabel = "Message actions"` and make the tap open the menu.
 
-### A10. The camera badge on the group photo is a second, unnamed button
+### A10. ~~The camera badge on the group photo is a second, unnamed button~~ — **FIXED**
 **MEASURED.** `ui/screens/Groups.kt:638-644` — a 26 dp `Box` with its own
 `clickable(role = Role.Button, onClick = changePhoto)` and `Icon(…, contentDescription = null)`. The parent
 avatar at `:629` already carries `.semantics { contentDescription = "Change group photo" }` and the same
@@ -319,7 +361,7 @@ action, so TalkBack gets two targets: one named, one announced as a bare "Button
 **Fix:** remove the badge's `clickable` (the parent handles the tap) and add
 `Modifier.clearAndSetSemantics {}` so it is pure decoration.
 
-### A11. Call status is never announced
+### A11. ~~Call status is never announced~~ — **FIXED**
 **MEASURED.** `ui/screens/Calls.kt:259-264, 332` — `status` moves through "Calling…" → "Connected" →
 duration, in a plain `T()` with no `liveRegion`. A blind user hears nothing when the call connects. The toast
 next to it (`Calls.kt:411`) *is* a live region, so the mechanism is already in the file.
@@ -511,7 +553,7 @@ Dimmed, labelled "Send", with an empty action and no `.disabled(true)`. Identica
 **Fix:** `.disabled(true)` on it, or `.accessibilityHidden(true)` since the enabled variant at `:741` is the
 real control.
 
-### I9. Row context actions are unreachable without a long press
+### I9. ~~Row context actions are unreachable without a long press~~ — **FIXED (night 2)**
 **MEASURED.** `UI/Kit/Rows.swift:56` — `.onLongPressGesture(minimumDuration: 0.45) { longPress?() }`.
 SwiftUI does not expose a long-press gesture as an accessibility action, so the row's context actions (pin,
 mute, delete) have no VoiceOver or Switch Control equivalent. Android is better off here: Compose maps
