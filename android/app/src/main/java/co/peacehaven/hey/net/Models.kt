@@ -568,7 +568,17 @@ fun parseTime(s: String?): Instant? {
         ?: runCatching { LocalDateTime.parse(s).toInstant(ZoneOffset.UTC) }.getOrNull()
 }
 
-private val HHMM = DateTimeFormatter.ofPattern("HH:mm")
+/**
+ * Follows the phone's 12/24-hour setting (Settings > System > Date & time). Set from Android by HeyApplication at
+ * start and by MainActivity on resume, since the setting can change while Hey runs. 8.1: times were always 24-hour,
+ * so a phone showing "3:52" in its status bar showed "15:52" on the message beside it.
+ */
+object Clock24 {
+    @Volatile var enabled: Boolean = true
+    fun pattern(): String = if (enabled) "HH:mm" else "h:mm a"
+    fun format(t: java.time.temporal.TemporalAccessor): String =
+        DateTimeFormatter.ofPattern(pattern(), java.util.Locale.getDefault()).format(t)
+}
 private val DAY = DateTimeFormatter.ofPattern("d MMM")
 private val DAY_YEAR = DateTimeFormatter.ofPattern("d MMM yyyy")
 
@@ -579,13 +589,13 @@ fun shortTime(s: String?): String {
     val d = t.atZone(zone)
     val today = java.time.LocalDate.now(zone)
     return when (d.toLocalDate()) {
-        today -> d.format(HHMM)
+        today -> Clock24.format(d)
         today.minusDays(1) -> "Yest."
         else -> d.format(DAY)
     }
 }
 
-fun clockTime(s: String?): String = parseTime(s)?.atZone(ZoneId.systemDefault())?.format(HHMM) ?: ""
+fun clockTime(s: String?): String = parseTime(s)?.atZone(ZoneId.systemDefault())?.let { Clock24.format(it) } ?: ""
 
 fun longDate(s: String?): String = parseTime(s)?.atZone(ZoneId.systemDefault())?.format(DAY_YEAR) ?: ""
 

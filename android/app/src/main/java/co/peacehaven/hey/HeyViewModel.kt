@@ -3361,11 +3361,11 @@ fun scheduleLabel(iso: String?): String {
     val zone = java.time.ZoneId.systemDefault()
     val d = t.atZone(zone)
     val today = java.time.LocalDate.now(zone)
-    val clock = d.format(java.time.format.DateTimeFormatter.ofPattern("HH:mm"))
+    val clock = co.peacehaven.hey.net.Clock24.format(d)
     return when (d.toLocalDate()) {
         today -> "Today $clock"
         today.plusDays(1) -> "Tomorrow $clock"
-        else -> d.format(java.time.format.DateTimeFormatter.ofPattern("EEE d MMM HH:mm"))
+        else -> d.format(java.time.format.DateTimeFormatter.ofPattern("EEE d MMM")) + " " + clock
     }
 }
 

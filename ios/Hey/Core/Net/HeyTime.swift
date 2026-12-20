@@ -100,10 +100,17 @@ enum HeyTime {
         f.dateFormat = format
         return f
     }
-    private static let hhmm = formatter("HH:mm")
+    /// The phone's own clock style: "14:05" or "2:05 PM", per Settings > General > Date & Time. 8.1: this was a fixed
+    /// "HH:mm", so a phone on 12-hour time showed "15:52" beside a status bar reading "3:52".
+    private static let hhmm: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale.autoupdatingCurrent
+        f.setLocalizedDateFormatFromTemplate("jmm")
+        return f
+    }()
     private static let dayMonth = formatter("d MMM")
     private static let dayMonthYear = formatter("d MMM yyyy")
-    private static let weekdayDayTime = formatter("EEE d MMM HH:mm")
+    private static let weekdayDay = formatter("EEE d MMM")
 
     /// "14:05" today, "Yest." yesterday, otherwise "3 Nov".
     static func shortTime(_ date: Date?, now: Date = Date()) -> String {
@@ -146,7 +153,7 @@ enum HeyTime {
         let clock = hhmm.string(from: date)
         if cal.isDate(date, inSameDayAs: now) { return "Today \(clock)" }
         if let t = cal.date(byAdding: .day, value: 1, to: now), cal.isDate(date, inSameDayAs: t) { return "Tomorrow \(clock)" }
-        return weekdayDayTime.string(from: date)
+        return weekdayDay.string(from: date) + " " + clock
     }
 
     /// "1:05" for 65 000 ms.

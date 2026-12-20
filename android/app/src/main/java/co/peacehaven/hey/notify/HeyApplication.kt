@@ -13,6 +13,7 @@ import android.app.Application
 class HeyApplication : Application() {
     override fun onCreate() {
         super.onCreate()
+        co.peacehaven.hey.net.Clock24.enabled = android.text.format.DateFormat.is24HourFormat(this)
         HeyPush.start(this)
     }
 }

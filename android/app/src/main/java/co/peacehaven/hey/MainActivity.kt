@@ -79,6 +79,8 @@ class MainActivity : FragmentActivity() {
     // Flip to hide (5.1 §6) listens only while Hey is in the foreground.
     override fun onResume() {
         super.onResume()
+        // The 12/24-hour setting can change while Hey is in the background.
+        co.peacehaven.hey.net.Clock24.enabled = android.text.format.DateFormat.is24HourFormat(this)
         vm.onResumed()
     }
 
