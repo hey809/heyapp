@@ -81,8 +81,14 @@ class Api(var base: String, var token: String?) {
     /** Runs one request; its answer — a reply OR an error, a late 401 included — is dropped if [endSession] ran meanwhile. */
     private suspend fun <T> fromThisSession(block: suspend () -> T): T {
         val ticket = gate.current
+        // The request was built just before this, with no suspension in between: this is the token it carries.
+        val sentWith = token
         val result = runCatching { block() }
         gate.check(ticket)
+        val e = result.exceptionOrNull()
+        if (e is ApiError && gate.replacedTokenRefused(e.code, sentWith, token)) {
+            throw kotlinx.coroutines.CancellationException("Sent with a token this phone has since replaced")
+        }
         return result.getOrThrow()
     }
 

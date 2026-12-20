@@ -188,7 +188,11 @@ fun CallScreen(vm: HeyViewModel, call: Call) {
     val connected = call.status == "connected"
     var granted by remember { mutableStateOf(context.hasMicPermission() && (!call.isVideo || context.hasCameraPermission())) }
     var denied by remember { mutableStateOf(false) }
-    var accepted by remember { mutableStateOf(!call.incoming) }
+    var accepted by remember(call.id) { mutableStateOf(!call.incoming) }
+    // Night 2: a call answered from the notification arrives here already "connected" with accepted still false, so
+    // the microphone was never asked for, media was never started and no "Allow microphone" button showed. Being
+    // connected counts as accepted. Keyed on the call: a new call never inherits the last one's answer.
+    val acceptedNow = accepted || connected
 
     val permissions = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
         granted = result.values.all { it }
@@ -199,11 +203,11 @@ fun CallScreen(vm: HeyViewModel, call: Call) {
     }
 
     // Caller: ask right away. Callee: ask once they accept.
-    LaunchedEffect(accepted) {
-        if (accepted && !granted) permissions.launch(needed)
+    LaunchedEffect(acceptedNow) {
+        if (acceptedNow && !granted) permissions.launch(needed)
     }
-    LaunchedEffect(accepted, granted) {
-        if (accepted && granted) vm.callMediaReady()
+    LaunchedEffect(acceptedNow, granted) {
+        if (acceptedNow && granted) vm.callMediaReady()
     }
     LaunchedEffect(denied) {
         if (denied) {
@@ -226,7 +230,7 @@ fun CallScreen(vm: HeyViewModel, call: Call) {
 
     val calls = vm.calls
     val remote = if (connected && call.isVideo) calls.remoteVideo else null
-    val local = if (accepted && call.isVideo) calls.localVideo else null
+    val local = if (acceptedNow && call.isVideo) calls.localVideo else null
     val muted = calls.muted
     val speaker = calls.speaker
     val cameraOff = calls.cameraOff
@@ -371,7 +375,7 @@ fun CallScreen(vm: HeyViewModel, call: Call) {
                 Spacer(Modifier.height(16.dp))
             }
 
-            if (!granted && accepted) {
+            if (!granted && acceptedNow) {
                 HeyButton(
                     "Allow microphone${if (call.isVideo) " and camera" else ""}",
                     onClick = { permissions.launch(needed) },

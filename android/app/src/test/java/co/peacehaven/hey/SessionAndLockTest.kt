@@ -50,6 +50,18 @@ class SessionAndLockTest {
         try { gate.check(ticket); fail() } catch (e: CancellationException) { }
     }
 
+    @Test
+    fun `a 401 for a token this phone has already replaced (keys registered) is not a sign-out`() {
+        val gate = SessionGate()
+        assertTrue(gate.replacedTokenRefused(401, sentWith = "sign-in-token", current = "device-token"))
+        // the current token refused: a real end of session
+        assertFalse(gate.replacedTokenRefused(401, sentWith = "device-token", current = "device-token"))
+        // other errors, or no token at all, are not this case
+        assertFalse(gate.replacedTokenRefused(403, sentWith = "sign-in-token", current = "device-token"))
+        assertFalse(gate.replacedTokenRefused(401, sentWith = null, current = "device-token"))
+        assertFalse(gate.replacedTokenRefused(401, sentWith = "sign-in-token", current = null))
+    }
+
     // ---- live connection refused ------------------------------------------------------------------------------------
 
     @Test

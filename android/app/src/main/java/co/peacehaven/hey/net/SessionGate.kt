@@ -21,6 +21,16 @@ class SessionGate {
     @Synchronized
     fun end() { generation++ }
 
+    /**
+     * Night 2 (server N2-H1: the sign-in token dies the moment this phone registers its keys, which replaces it): a
+     * 401 for a request that went out with [sentWith] while the token is now [current] refuses a token this phone has
+     * ALREADY replaced — not the session. Treating it as "signed out elsewhere" signed the person out right after
+     * sign-up whenever a screen fetched something while POST /api/keys/device was in flight. Such a reply is dropped;
+     * startApp reloads everything with the new token.
+     */
+    fun replacedTokenRefused(code: Int, sentWith: String?, current: String?): Boolean =
+        code == 401 && sentWith != null && current != null && sentWith != current
+
     /** Throws [CancellationException] when the session that took [ticket] has ended since. */
     fun check(ticket: Int) {
         if (ticket != generation) throw CancellationException("The session that made this request has ended")
