@@ -827,3 +827,12 @@ including `exc_text` (or use a redacting `Formatter`). Extend the pattern to `"t
   3. `link_id` still grants a device token to whoever polls first — binding it to the starting browser (a cookie
      set at `link/start`), as recommended originally, is not done. Low now that iOS can't approve links from a
      URL (N2-H2).
+
+### Wave 3 follow-up — fixed 21 Dec (server 67cdb60, deploy 67cdb60^)
+
+| Finding | Status |
+|---|---|
+| N2-W2 client_id repeat before the block/membership check | **Fixed** — repeats answered only after `require_allowed` / `_require_member`; test un-xfailed. |
+| N2-W3 unauthenticated sockets held open | **Fixed** — ≤ 20 pending per address, ≤ 500 total (4429), 5 s auth window, first frame ≤ 8 KB; uvicorn `--ws-max-size 1048576` in every start command; test un-xfailed. |
+| N2-W4 redaction gaps | **Fixed** — filter on the handlers (child loggers covered), traceback text redacted, `"token": …` and `hey.token.<jwt>` forms covered (`test_log_redaction_n2.py`). |
+| First-audit M3 secrets in URLs | **Partly** — both apps now send the socket token as a subprotocol (CI shows `/api/ws` accepted with no query); the server still accepts `?token=` and `GET /link/{id}` for Hey for web until it is rebuilt. |
