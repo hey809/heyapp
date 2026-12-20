@@ -371,8 +371,9 @@ private fun Tabs(vm: HeyViewModel) {
 @Composable
 private fun HeyNavigationBar(vm: HeyViewModel) {
     Box(Modifier.fillMaxWidth().background(HeyColors.Ink)) {
-        // Every item is a touch target that covers the bar, so the field here is scenery only.
-        CipherField(Modifier.matchParentSize(), preset = CipherPreset.Strip, interactive = false)
+        // 8.1 (emulator screenshots): no cipher strip here. Its digits sat on the same line as the item labels
+        // ("Chats 0 1 0 Groups") on every screen of the app, which reads as a rendering fault, not decoration. The
+        // field stays on the hero screens and the top bars, where there is room around the text.
         NavigationBar(containerColor = Color.Transparent, contentColor = Color.White, tonalElevation = 0.dp) {
             NavItem("Chats", Icons.Outlined.ChatBubbleOutline, Icons.Filled.ChatBubble, vm.tab == Tab.CHATS, vm.unreadTotal) { vm.tab = Tab.CHATS }
             NavItem("Groups", Icons.Outlined.Groups, Icons.Filled.Groups, vm.tab == Tab.GROUPS, vm.groupUnreadTotal) { vm.tab = Tab.GROUPS }

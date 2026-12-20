@@ -143,7 +143,7 @@ fun SealMark(text: String, size: Dp = 44.dp, dim: Boolean = false, onDark: Boole
 @Composable
 fun TabTopBar(title: String, actions: @Composable RowScope.() -> Unit = {}) {
     Box(Modifier.fillMaxWidth().background(HeyColors.Ink)) {
-        CipherField(Modifier.matchParentSize(), preset = CipherPreset.Strip)
+        CipherField(Modifier.matchParentSize(), preset = CipherPreset.Strip, density = 0.5f)  // 8.1: half density — texture, not noise behind the title
         Row(
             Modifier.fillMaxWidth().statusBarsPadding().heightIn(min = 64.dp).padding(start = HeySpace.Gutter, end = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -166,7 +166,7 @@ fun ScreenTopBar(
     actions: @Composable RowScope.() -> Unit = {},
 ) {
     Box(Modifier.fillMaxWidth().background(HeyColors.Ink)) {
-        CipherField(Modifier.matchParentSize(), preset = CipherPreset.Strip)
+        CipherField(Modifier.matchParentSize(), preset = CipherPreset.Strip, density = 0.5f)  // 8.1: half density — texture, not noise behind the title
         Row(
             Modifier.fillMaxWidth().statusBarsPadding().heightIn(min = 64.dp).padding(horizontal = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
