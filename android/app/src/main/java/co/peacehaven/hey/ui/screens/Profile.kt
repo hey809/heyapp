@@ -440,7 +440,7 @@ fun ProfileScreen(vm: HeyViewModel, userId: String) {
                     val since = longDate(connectedAt)
                     if (since.isNotBlank()) T("Connected since $since", Modifier.padding(top = 4.dp), size = HeyType.Secondary, color = HeyColors.Slate)
                     if (contact != null) {
-                        T(if (online) "online" else lastSeenText(contact.lastSeen), size = HeyType.Secondary, color = HeyColors.Slate)
+                        T(if (online) "Online" else lastSeenText(contact.lastSeen), size = HeyType.Secondary, color = HeyColors.Slate) // own line: capitalised, like "Last seen …"
                     }
                     if (theirs.requireFace) {
                         Row(Modifier.padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {

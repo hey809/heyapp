@@ -41,6 +41,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
+import co.peacehaven.hey.ui.theme.Body
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.Text
+import androidx.compose.material3.AlertDialog
 import co.peacehaven.hey.ui.PinWait
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.runtime.remember
@@ -173,6 +177,7 @@ fun LockScreen(vm: HeyViewModel) {
     val haptics = LocalHapticFeedback.current
     val canBio = remember { vm.lock.biometrics && biometricsAvailable(context) }
     var bioShown by remember { mutableStateOf(false) }
+    var forgotOpen by remember { mutableStateOf(false) }
     // Too many wrong tries: a pause between attempts. Night 2 (N2-L4): the pause is AppLock's, kept on disk with the
     // failure count (security/PinCooldown.kt, the same schedule as iPhone's AppLock.cooldown), so closing and
     // reopening Hey no longer skips it. It used to be a delay in this screen's state, which a restart reset to zero.
@@ -221,7 +226,31 @@ fun LockScreen(vm: HeyViewModel) {
         primaryEnabled = pin.length >= PIN_MIN && !cooling,
         onPrimary = { tryPin() },
         onBiometric = if (canBio) ({ askBiometric() }) else null,
+        footer = "Forgot your PIN?",
+        onFooter = { forgotOpen = true },
     )
+    // Night 2: there was no way out of a forgotten PIN at all — not even the truth about what to do. Same words as
+    // iPhone (LockViews.swift).
+    if (forgotOpen) {
+        AlertDialog(
+            onDismissRequest = { forgotOpen = false },
+            containerColor = HeyColors.Surface,
+            shape = RoundedCornerShape(20.dp),
+            title = { Text("Forgot your PIN?", fontFamily = Body, fontWeight = FontWeight.SemiBold, fontSize = 18.sp, color = HeyColors.Ink) },
+            text = {
+                Text(
+                    "Hey keeps only a scrambled form of your PIN, on this phone, so it can't be shown or sent to you — not by Hey, not by your server.\n\n" +
+                        "The way back is to delete Hey, install it again and sign in with your phone number. Your account, your profile and your connections come back. " +
+                        "Your older messages don't: they were sealed to the keys on this phone, and a new install has new keys.",
+                    fontFamily = Body, fontSize = 15.sp, color = HeyColors.Slate, lineHeight = 21.sp,
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { forgotOpen = false }) { Text("OK", fontFamily = Body, fontWeight = FontWeight.SemiBold, color = HeyColors.Cobalt) }
+            },
+        )
+    }
 }
 
 /** Ink full-screen PIN pad shared by "choose a PIN" and "unlock". */
@@ -239,6 +268,9 @@ private fun PinShell(
     onBiometric: (() -> Unit)? = null,
     /** What TalkBack says for [error] when it differs from the drawn text (a ticking count is said once). */
     errorSpoken: String? = null,
+    /** A quiet text link under the main button ("Forgot your PIN?"). */
+    footer: String? = null,
+    onFooter: () -> Unit = {},
 ) {
     Box(Modifier.fillMaxSize().background(HeyColors.Ink)) {
         // Quiet, sparse and touch-free so it never competes with the PIN pad.
@@ -303,6 +335,14 @@ private fun PinShell(
             }
             Spacer(Modifier.height(16.dp))
             HeyButton(primary, onClick = onPrimary, enabled = primaryEnabled, variant = Variant.WHITE, modifier = Modifier.fillMaxWidth())
+            if (footer != null) {
+                // A quiet link, not a second button (as on iPhone). Blue400 on Ink: the cobalt used on white is too dark here.
+                Box(
+                    Modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(8.dp))
+                        .clickable(role = Role.Button, onClick = onFooter).padding(horizontal = 12.dp),
+                    contentAlignment = Alignment.Center,
+                ) { T(footer, size = 15.sp, weight = FontWeight.Medium, color = HeyColors.Blue400, maxLines = 1) }
+            }
         }
     }
 }
@@ -470,7 +510,7 @@ fun LockSettingsScreen(vm: HeyViewModel) {
                 SwitchRow(
                     icon = Icons.Outlined.Fingerprint,
                     title = "Fingerprint / face unlock",
-                    subtitle = if (canBio) null else "Not set up on this phone",
+                    subtitle = if (canBio) null else "Not set up on this phone — add a fingerprint or face in the Settings app",
                     checked = bio && canBio,
                     enabled = canBio,
                 ) { on ->

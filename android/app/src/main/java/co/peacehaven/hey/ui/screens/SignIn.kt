@@ -374,7 +374,8 @@ fun WelcomeScreen(vm: HeyViewModel) {
                         enabled = !busy && server.isNotBlank(),
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    Footnote("Creating an account takes a few minutes: your name, a photo of your face and a photo of your ID.")
+                    // Approved wording, both apps: the face and ID checks are optional, so the footnote no longer says they are needed.
+                    Footnote("Creating an account takes a phone number, your name and date of birth. The face and ID checks are optional.")
                 }
             }
         }

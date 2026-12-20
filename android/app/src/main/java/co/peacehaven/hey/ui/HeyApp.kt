@@ -229,7 +229,7 @@ fun HeyApp(vm: HeyViewModel) {
                 body = "Hey will show a notification when a message or a call comes in. It never shows what was " +
                     "said — at most who it is from.\n\n" +
                     "If you say no, everything still works: messages arrive as usual and you'll see them when you open " +
-                    "Hey. You can turn notifications on later in the phone's Settings.",
+                    "Hey. You can turn notifications on later in the phone's Settings → Apps → Hey → Notifications.",
                 confirmLabel = "Allow",
                 onConfirm = {
                     vm.dismissNotificationPrompt()
