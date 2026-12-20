@@ -748,7 +748,10 @@ struct LockSettingsView: View {
             ScreenTopBar("App lock", onBack: { model.back() })
             ScrollView {
                 VStack(spacing: 0) {
-                    SwitchRow(icon: "faceid", title: AppLock.biometryName, subtitle: "Unlock Hey without the PIN",
+                    // Wave 3 (CI walk-38/39): greyed out with no reason given when the phone has none set up.
+                    SwitchRow(icon: "faceid", title: AppLock.biometryName,
+                              subtitle: AppLock.biometricsAvailable ? "Unlock Hey without the PIN"
+                                                                    : "Not set up on this iPhone — turn it on in the Settings app",
                               isOn: Binding(get: { model.appLock.biometrics }, set: { model.setBiometricsEnabled($0) }),
                               enabled: AppLock.biometricsAvailable)
                     SectionHeader("Lock Hey")

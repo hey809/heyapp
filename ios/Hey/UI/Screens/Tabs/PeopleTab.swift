@@ -68,12 +68,20 @@ struct PeopleTab: View {
     }
 
     @ViewBuilder private func results(searching: Bool) -> some View {
-        let people = model.people.filter { !model.isSelf($0.id) }
+        // Wave 3 (CI walk-18): someone with a pending request showed twice — under "Requests" with Decline / Accept
+        // and again under "On Hey" with Accept. Outside a search, the people already in Requests or Sent are left out
+        // of "On Hey" (as on Android); a search still finds everyone.
+        let listed = searching ? Set<String>()
+            : Set(model.requests.incoming.map { $0.person.id } + model.requests.outgoing.map { $0.person.id })
+        let people = model.people.filter { !model.isSelf($0.id) && !listed.contains($0.id) }
         if people.isEmpty {
             if model.peopleLoading {
                 ProgressView().tint(HeyColors.slate).frame(maxWidth: .infinity, minHeight: 120)
             } else if searching {
                 EmptyState(icon: "person.crop.circle.badge.questionmark", title: "No one found", message: "Try a name, @username or company.")
+            } else if !listed.isEmpty {
+                // Everyone listed is already in Requests or Sent above — "Nobody else is here yet" would be untrue.
+                EmptyView()
             } else {
                 EmptyState(icon: "person.2", title: "Nobody else is here yet", message: "Invite someone with your code or QR.",
                            actionLabel: "Share your invite code") { model.open(.myCode) }

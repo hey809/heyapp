@@ -202,7 +202,9 @@ struct ChatView: View {
             GroupAvatarView(group: g, size: HeySpace.barAvatar)
         } else if let uid = userId {
             let me = model.me
-            AvatarImage(id: uid, name: title, hasPhoto: isSelf ? (me?.hasAvatar ?? false) : (contact?.hasAvatar ?? false),
+            // Wave 3 (CI walk-24 vs walk-31): "Message yourself" showed "Y" (from "You") here but "RM" in the chat
+            // list. The initials come from my name, as everywhere else.
+            AvatarImage(id: uid, name: isSelf ? (me?.name ?? title) : title, hasPhoto: isSelf ? (me?.hasAvatar ?? false) : (contact?.hasAvatar ?? false),
                         size: HeySpace.barAvatar,
                         online: !isSelf && contact.map { model.isOnline(uid, fallback: $0.online) } == true,
                         ring: HeyColors.ink)

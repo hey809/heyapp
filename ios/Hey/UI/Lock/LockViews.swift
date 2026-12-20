@@ -227,8 +227,17 @@ struct PinShell: View {
             HeyButton(primary, variant: .white, enabled: primaryEnabled, fullWidth: true, action: onPrimary)
                 .padding(.top, compact ? 12 : 20)
             if let footer, let onFooter {
-                HeyButton(footer, variant: .ghostLight, small: true, fullWidth: true, action: onFooter)
-                    .padding(.top, 4)
+                // Wave 3 (CI walk-40): as an outlined full-width button, "Forgot your PIN?" read as a second action
+                // of the same weight as Unlock. It is the quiet line under it that the 8.1 note describes.
+                Button(action: onFooter) {
+                    Text(footer)
+                        .font(HeyFont.body(14, .medium, relativeTo: .subheadline))
+                        .foregroundColor(HeyColors.onDarkMuted)
+                        .frame(maxWidth: .infinity, minHeight: HeySpace.touch)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(PressFadeStyle())
+                .padding(.top, 4)
             }
         }
         .padding(.horizontal, 24)

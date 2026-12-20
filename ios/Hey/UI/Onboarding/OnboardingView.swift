@@ -317,7 +317,8 @@ struct WelcomeChoiceView: View {
             HeyButton(AuthIntent.signup.title, variant: .outline, icon: AuthIntent.signup.icon, fullWidth: true) {
                 model.chooseIntent(.signup)
             }
-            Footnote(text: "Creating an account takes a phone number, your name and date of birth, then the face and ID checks.")
+            // Wave 3: the face and ID checks are optional ("Verify later"); the line made them sound required.
+            Footnote(text: "Creating an account takes a phone number, your name and date of birth. The face and ID checks are optional.")
         }
         .toastHost(model.toast)
         .onAppear { model.loadCountriesAndGeo() }

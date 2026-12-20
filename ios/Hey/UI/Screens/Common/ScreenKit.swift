@@ -283,7 +283,7 @@ struct NotificationPrimer: View {
                 .font(HeyFont.body(HeyType.body))
                 .foregroundColor(HeyColors.slate)
                 .fixedSize(horizontal: false, vertical: true)
-            Text("A Hey notification never carries what was written. At most it names who it is from, and only if you choose that in Settings ▸ Privacy ▸ Notification previews — it says nothing by default.")
+            Text("A Hey notification never carries what was written. At most it names who it is from, and only if you choose that in Settings ▸ Privacy & encryption ▸ Notification previews — it says nothing by default.")
                 .font(HeyFont.body(HeyType.secondary, relativeTo: .subheadline))
                 .foregroundColor(HeyColors.slate)
                 .fixedSize(horizontal: false, vertical: true)
@@ -494,6 +494,9 @@ struct GroupAvatarView: View {
 }
 
 // MARK: - text helpers
+
+/// "Last seen today at 7:12" for "last seen today at 7:12": a status shown on its own line starts with a capital.
+func sentenceCase(_ s: String) -> String { s.prefix(1).uppercased() + s.dropFirst() }
 
 /// "1 member" / "5 members".
 func membersText(_ n: Int) -> String { n == 1 ? "1 member" : "\(n) members" }

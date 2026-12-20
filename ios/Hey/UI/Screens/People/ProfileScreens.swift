@@ -321,7 +321,8 @@ struct ProfileView: View {
                 if let since {
                     Text("Connected since \(HeyTime.longDate(since))").font(HeyFont.body(HeyType.secondary)).foregroundColor(HeyColors.slate)
                 }
-                Text(online ? "online" : HeyTime.lastSeenText(contact?.lastSeen))
+                // Wave 3 (CI walk-30): a lone lower-case "offline" under "Connected since …" looked unfinished.
+                Text(sentenceCase(online ? "online" : HeyTime.lastSeenText(contact?.lastSeen)))
                     .font(HeyFont.body(HeyType.secondary)).foregroundColor(HeyColors.slate)
                 if contact?.theirs.requireFace == true {
                     Label("\(first) asks for a face check each time you open the chat", systemImage: "faceid")

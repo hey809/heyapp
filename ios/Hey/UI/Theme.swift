@@ -222,7 +222,10 @@ extension View {
     /// Paints the status-bar area Ink (the status bar text is light app-wide) — for screens with a white top.
     func inkStatusBar() -> some View {
         overlay(alignment: .top) {
-            HeyColors.ink.frame(height: 0).ignoresSafeArea(edges: .top)
+            // Wave 3 (CI walk-04/06/07: the clock and signal were white on white): the colour must ignore the safe
+            // area INSIDE the zero-height frame. The other way round — `.frame(height: 0).ignoresSafeArea()` — the
+            // frame stays 0 pt tall and nothing is painted.
+            HeyColors.ink.ignoresSafeArea(edges: .top).frame(height: 0)
         }
     }
 }
