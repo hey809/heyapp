@@ -67,4 +67,5 @@ HEALTHCHECK --interval=30s --timeout=6s --start-period=60s --retries=3 \
 # --proxy-headers: trust X-Forwarded-For/-Proto from FORWARDED_ALLOW_IPS only (compose sets it to Caddy's fixed
 # address), so rate limits see each phone's real IP and /admin knows the request came over HTTPS.
 # --log-level warning: no access log — it would hold every user's IP address and request paths.
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers", "--log-level", "warning", "--timeout-graceful-shutdown", "20"]
+# --ws-max-size 1048576: a WebSocket frame over 1 MiB is refused (security W3); uvicorn's default is 16 MiB.
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers", "--log-level", "warning", "--ws-max-size", "1048576", "--timeout-graceful-shutdown", "20"]

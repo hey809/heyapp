@@ -11,6 +11,13 @@ for testing, but an App Store app needs one address that never changes, always o
   log rotation, one-command upgrade and rollback. Thirteen numbered steps from a fresh Ubuntu 24.04 to
   `https://hey.<your-domain>`. Option B below is the same thing by hand, without containers.
 
+> **Hey for web, until it is rebuilt:** the web client in `server/web` (built output only) still sends its sign-in
+> token in the WebSocket URL (`?token=`) and polls the device link with `GET /api/devices/link/<code>`, so both the
+> token and the link code appear in request URLs. The server never logs them (`--log-level warning`, and its log
+> filter redacts both), but anything in front of it that logs requests would. Prefer the Caddy setup (B, or C in
+> Docker), which keeps no request log and strips the request from its error entries. Behind a Cloudflare tunnel
+> (A), Cloudflare sees full URLs — do not offer Hey for web through it until the web app is rebuilt.
+
 Either way: **HTTPS only**. Never open port 8000 to the internet, and never use an `http://` address in the app
 (iOS refuses it anyway). The app must have the permanent address built in for the App Store build — reviewers can't
 type a server address.
@@ -153,7 +160,7 @@ Check **services.msc** → *Cloudflared* is **Running** and *Startup type* is **
 ```bat
 @echo off
 cd /d "%~dp0"
-".venv\Scripts\python.exe" -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --log-level warning
+".venv\Scripts\python.exe" -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --log-level warning --ws-max-size 1048576
 ```
 `127.0.0.1` means only the tunnel on this PC can reach the server: the only way in is HTTPS through Cloudflare.
 (cloudflared connects from this PC, so uvicorn trusts its `X-Forwarded-For` header and the sign-in rate limit still sees
@@ -194,7 +201,7 @@ After=network.target postgresql.service
 [Service]
 User=hey
 WorkingDirectory=/opt/hey/server
-ExecStart=/opt/hey/server/.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000 --log-level warning
+ExecStart=/opt/hey/server/.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000 --log-level warning --ws-max-size 1048576
 Restart=always
 
 [Install]
