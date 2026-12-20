@@ -458,6 +458,8 @@ data class GroupMessageIn(
     val envelopes: List<Envelope>,
     /** ISO time for a scheduled message (5.1 §7); null = send now. */
     @SerialName("deliver_at") val deliverAt: String? = null,
+    /** Night 2, wave 3: this message's own id, the same on every retry of it, so the server stores it once (net/SendAttempt.kt). */
+    @SerialName("client_id") val clientId: String? = null,
 )
 
 @Serializable
@@ -471,6 +473,8 @@ data class MessageIn(
     val envelopes: List<Envelope>,
     /** ISO time for a scheduled message (5.1 §7); null = send now. */
     @SerialName("deliver_at") val deliverAt: String? = null,
+    /** Night 2, wave 3: this message's own id, the same on every retry of it, so the server stores it once (net/SendAttempt.kt). */
+    @SerialName("client_id") val clientId: String? = null,
 )
 
 @Serializable

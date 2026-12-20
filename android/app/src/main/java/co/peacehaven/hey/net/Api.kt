@@ -446,6 +446,11 @@ class Api(var base: String, var token: String?) {
 
     // ---- live events -------------------------------------------------------------------
 
+    /** The token the last [openSocket] authenticated with (a refusal of an older one is not a sign-out). */
+    @Volatile
+    var lastSocketToken: String? = null
+        private set
+
     fun openSocket(listener: WebSocketListener): WebSocket? {
         val t = token ?: return null
         val wsBase = when {
@@ -453,8 +458,15 @@ class Api(var base: String, var token: String?) {
             base.startsWith("http://") -> "ws://" + base.removePrefix("http://")
             else -> return null
         }
+        // Night 2 (first audit M3, server 18d6c40): the token is no longer in the URL, where proxies, tunnels and server
+        // logs keep it. It goes as a WebSocket subprotocol, `hey.token.<token>` beside `hey.v1`; the server answers
+        // `hey.v1` only and never echoes the token. [lastSocketToken] remembers which token this socket used.
+        lastSocketToken = t
         return runCatching {
-            client.newWebSocket(Request.Builder().url("$wsBase/api/ws?token=$t").build(), listener)
+            client.newWebSocket(
+                Request.Builder().url("$wsBase/api/ws").header("Sec-WebSocket-Protocol", wsProtocols(t)).build(),
+                listener,
+            )
         }.getOrNull()
     }
 
@@ -464,6 +476,9 @@ class Api(var base: String, var token: String?) {
          * no host in it at all. The rules live in [HeyAddress] so they can be unit-tested without OkHttp.
          */
         fun cleanAddress(input: String): String = HeyAddress.clean(input)
+
+        /** The `Sec-WebSocket-Protocol` value for [token] (server/app/routers/ws.py SUBPROTOCOL, TOKEN_PROTOCOL_PREFIX). */
+        fun wsProtocols(token: String): String = "hey.v1, hey.token.$token"
 
         fun event(text: String): JsonObject? = runCatching { json.parseToJsonElement(text).jsonObject }.getOrNull()
     }

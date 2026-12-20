@@ -86,6 +86,7 @@ import co.peacehaven.hey.notify.CallTapAct
 import co.peacehaven.hey.notify.CallTaps
 import co.peacehaven.hey.notify.IncomingToast
 import co.peacehaven.hey.net.Live
+import co.peacehaven.hey.net.SendAttempt
 import co.peacehaven.hey.media.Capped
 import co.peacehaven.hey.media.MediaKey
 import co.peacehaven.hey.net.ChatVisibility
@@ -1504,6 +1505,7 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
         val plain = withDeliverAt(unsealed, deliverAt).copy(to = userId, g = null)
         ensureDevice()
         val my = me?.id ?: throw ApiError("Sign in again to send messages.")
+        val attempt = SendAttempt() // Night 2, wave 3: one client_id for this message, kept across its retries
         var retry = false
         while (true) {
             val targets = if (userId == my) listOf(e2ee.bundle(my, fresh = retry))
@@ -1514,15 +1516,18 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
             }
             val envelopes = withContext(Dispatchers.Default) { e2ee.sealAll(plain, targets) }
             try {
-                val m = api.send(MessageIn(userId, kind, attachmentId, envelopes, deliverAt))
+                val m = api.send(MessageIn(userId, kind, attachmentId, envelopes, deliverAt, clientId = attempt.clientId))
                 opened["m:${m.id}"] = Opened.Ok(plain)
                 addMessage(m)
                 return m
             } catch (e: ApiError) {
                 if (e.code == 400 && e.message.orEmpty().contains("hasn't opened the new Hey")) lineDevices[userId] = emptyList()
-                if (retry || !keysOutdated(e)) throw e
-                retry = true
-                e2ee.bundles.invalidate()
+                when (attempt.afterFailure(e.code, keysOutdated(e))) {
+                    SendAttempt.Next.GIVE_UP -> throw e
+                    SendAttempt.Next.REFRESH_KEYS -> { retry = true; e2ee.bundles.invalidate() }
+                    SendAttempt.Next.SAME_ID -> delay(SEND_RETRY_MS)
+                    SendAttempt.Next.NEW_ID -> Unit
+                }
             }
         }
     }
@@ -2575,7 +2580,7 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
     private suspend fun sendGroupSealed(groupId: String, kind: String, attachmentId: String?, unsealed: Plain, deliverAt: String? = null): GroupMessage {
         val plain = withDeliverAt(unsealed, deliverAt).copy(g = groupId, to = null) // Night 2, N2-M3: as sendSealed
         ensureDevice()
-        var retry = false
+        val attempt = SendAttempt() // Night 2, wave 3: as sendSealed
         while (true) {
             // Night 2, N2-M5: sealed only for the members this phone shows — the list is fetched fresh, kept for the
             // group info screen, and any key the server lists for someone else gets no copy.
@@ -2583,13 +2588,16 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
             val targets: List<VerifiedBundle> = e2ee.groupBundles(groupId, members)
             val envelopes = withContext(Dispatchers.Default) { e2ee.sealAll(plain, targets) }
             try {
-                val m = api.sendGroupMessage(groupId, GroupMessageIn(kind, attachmentId, envelopes, deliverAt))
+                val m = api.sendGroupMessage(groupId, GroupMessageIn(kind, attachmentId, envelopes, deliverAt, clientId = attempt.clientId))
                 opened["g:${m.id}"] = Opened.Ok(plain)
                 addGroupMessage(m)
                 return m
             } catch (e: ApiError) {
-                if (retry || !keysOutdated(e)) throw e
-                retry = true
+                when (attempt.afterFailure(e.code, keysOutdated(e))) {
+                    SendAttempt.Next.GIVE_UP -> throw e
+                    SendAttempt.Next.SAME_ID -> delay(SEND_RETRY_MS)
+                    SendAttempt.Next.REFRESH_KEYS, SendAttempt.Next.NEW_ID -> Unit // the member list and keys are fetched fresh each time round
+                }
             }
         }
     }
@@ -2678,6 +2686,8 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---- live events (WebSocket) --------------------------------------------------------------
     private var socket: WebSocket? = null
+    /** Night 2: the token each socket authenticated with (a 4401 for an old one after keys were registered is not a sign-out). */
+    private val socketTokens = java.util.concurrent.ConcurrentHashMap<WebSocket, String>()
     private var wantLive = false
     private var retryJob: Job? = null
     private var attempts = 0
@@ -2706,7 +2716,7 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
     private fun startLive() {
         wantLive = true
         if (socket != null) return
-        socket = api.openSocket(listener)
+        socket = api.openSocket(listener)?.also { ws -> api.lastSocketToken?.let { socketTokens[ws] = it } }
     }
 
     private fun stopLive() {
@@ -2723,7 +2733,7 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
         retryJob = viewModelScope.launch {
             delay(minOf(15_000L, 1_000L * (1L shl minOf(attempts, 4))))
             attempts++
-            if (wantLive && socket == null) socket = api.openSocket(listener)
+            if (wantLive && socket == null) socket = api.openSocket(listener)?.also { ws -> api.lastSocketToken?.let { socketTokens[ws] = it } }
         }
     }
 
@@ -2755,11 +2765,15 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
             dropped(webSocket, Live.refused(httpCode = response?.code, closeCode = null))
 
         private fun dropped(webSocket: WebSocket, rejected: Boolean) {
+            val socketToken = socketTokens.remove(webSocket)
             viewModelScope.launch {
                 if (webSocket !== socket) return@launch
                 socket = null
                 live = false
                 if (!rejected) { retryLater(); return@launch }
+                // Refused a token this phone has since replaced (keys registered: ensureDevice reopened the socket with
+                // the new one): not a sign-out — the same rule as SessionGate.replacedTokenRefused for requests.
+                if (socketToken != null && socketToken != api.token) { retryLater(); return@launch }
                 // Ask the API whether the token is really gone: a 401 signs out (launchSafe). A 403 (a suspended
                 // account) is said once, with no reconnect loop putting the same toast up every few seconds.
                 launchSafe {
@@ -3606,6 +3620,8 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
         private const val SOS_SEEN = "sosSeen"
         private const val SOS_HANDLED = "sosHandled"
         private const val VERIFY_OFFERED = "verifyOffered"
+        /** Night 2, wave 3: the pause before resending a message whose answer was lost (same client_id). */
+        private const val SEND_RETRY_MS = 1_500L
     }
 }
 
