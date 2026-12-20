@@ -1,4 +1,4 @@
-# Hey — status, 19 December 2026
+# Hey — status, 20 December 2026
 
 ## The headline
 
@@ -78,6 +78,21 @@ simulator at normal and largest text. That turned up problems no test could:
 - **iPhone at the largest text size**: the headline, subtitle and helper text truncated, and the logo became "…". Fixed.
 - **Android 13+ themed icon** added; the iPhone danger colour now matches Android's contrast-safe value.
 
+## 20 Dec — both apps now sign up for real in CI
+
+**The iPhone app is now driven like a person would.** A new UI test (`ios/HeyUITests/SignUpWalkTests.swift`)
+starts a throwaway Hey server on the CI Mac and, in the simulator, creates an account (phone number, Terms tick,
+demo code, profile, skip face and ID checks, PIN twice), opens every tab, and sends an end-to-end encrypted
+"Message yourself". It passed on its first run. All 23 screens are screenshotted into the log, the same as
+Android's walk. Both platforms now prove the whole sign-up-to-first-message path on every push.
+
+**Fixed from what the walks showed**
+- **"Wrong code" after a right code (iPhone).** After "Fill in" (and potentially after an SMS autofill), the code
+  was sent a second time once the first had worked, so the profile step opened under a red "Wrong code. Check the
+  SMS and try again." A code is now sent once, and both apps only verify on the code step. The walk now checks it.
+- **12/24-hour time.** Message times were always 24-hour ("15:52") even on phones set to 12-hour, whose status
+  bar read "3:52". Both apps now follow the phone's setting, on Android live when it changes.
+
 ## What only you can do, in order
 
 1. **Rotate the three credentials that were in the old `.env`**: Twilio auth token, PostgreSQL password,
@@ -94,5 +109,4 @@ simulator at normal and largest text. That turned up problems no test could:
 - The web app (`server/web`) displays a server-supplied "pair alias", which contradicts the protocol. Its
   source is not in this repository, so it cannot be fixed here.
 - Calls have no safety number; forward secrecy is bounded at about two weeks (no double ratchet).
-- Message order uses the server's clock rather than the sealed send time.
-- Nothing has run on a physical phone yet.
+- Nothing has run on a physical phone yet (both apps now run on an emulator / simulator against a real server).
