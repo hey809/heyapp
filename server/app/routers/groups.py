@@ -3,7 +3,7 @@ see its groups and can join them; the community itself also has an announcement 
 
 from collections.abc import Callable
 
-from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile, status
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, UploadFile, status
 from fastapi.responses import FileResponse
 from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -14,11 +14,11 @@ from ..e2ee import active_devices, bundles_for, check_envelopes
 from ..lifecycle import announce_pin, check_deliver_at, deliver_group, delete_blobs, expiry, hard_delete_group
 from ..models import Attachment, Device, Envelope, Group, GroupMember, GroupMessage, User
 from ..realtime import hub
-from ..schemas import BundleOut, GroupIn, GroupMemberOut, GroupMessageIn, GroupMessageOut, GroupOut, GroupPatch, MembersIn, PinOut, WorldUserOut
+from ..schemas import INT32_MAX, BundleOut, GroupIn, GroupMemberOut, GroupMessageIn, GroupMessageOut, GroupOut, GroupPatch, MembersIn, PinOut, WorldUserOut
 from ..security import current_device, current_user, sending_device
 from ..services import _visible as privacy_visible, contact_ids, envelope_out, envelopes_for_device, is_connected, touch_sent
 from ..world import world
-from .attachments import ENCRYPTED, blob_path, delete_blob
+from .attachments import ENCRYPTED, PHOTO_HEADERS, PHOTO_TYPES_TEXT, blob_path, delete_blob, photo_type, served_photo_type
 
 router = APIRouter(prefix="/api/groups", tags=["groups"])
 
@@ -423,7 +423,10 @@ async def set_group_avatar(group_id: str, file: UploadFile, me: User = Depends(c
     data = await file.read(10 * 1024 * 1024 + 1)
     if not data or len(data) > 10 * 1024 * 1024:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Photos can be up to 10 MB.")
-    att = Attachment(owner_id=me.id, recipient_id=me.id, size=len(data), content_type=(file.content_type or "image/jpeg")[:80], filename="group.jpg", purpose="group", group_id=group_id, used=True)
+    ctype = photo_type(data)  # N2-L2
+    if ctype is None:
+        raise HTTPException(status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, PHOTO_TYPES_TEXT)
+    att = Attachment(owner_id=me.id, recipient_id=me.id, size=len(data), content_type=ctype, filename="group.jpg", purpose="group", group_id=group_id, used=True)
     session.add(att)
     await session.flush()
     blob_path(att.id).write_bytes(data)
@@ -438,12 +441,15 @@ async def set_group_avatar(group_id: str, file: UploadFile, me: User = Depends(c
 @router.get("/{group_id}/avatar")
 async def group_avatar(group_id: str, me: User = Depends(current_user), session: AsyncSession = Depends(get_session)):
     g = await session.get(Group, group_id)
-    if not g or not g.avatar_id or not blob_path(g.avatar_id).exists():
+    # N2-L1: for the people who can see the group at all (members, and members of its community — as GET /{id}),
+    # with the same answer as a group without a photo for everyone else.
+    allowed = g is not None and (await _member(session, group_id, me.id) is not None
+                                 or bool(g.parent_id and await _member(session, g.parent_id, me.id)))
+    if not allowed or not g.avatar_id or not blob_path(g.avatar_id).exists():
         raise HTTPException(status.HTTP_404_NOT_FOUND, "No photo.")
     att = await session.get(Attachment, g.avatar_id)
-    return FileResponse(blob_path(g.avatar_id), media_type=att.content_type if att else "image/jpeg", headers={
-        "Cache-Control": "private, no-cache",
-        "ETag": f'"{g.avatar_id}"',
+    return FileResponse(blob_path(g.avatar_id), media_type=served_photo_type(att.content_type if att else None), headers={
+        **PHOTO_HEADERS, "ETag": f'"{g.avatar_id}"',
     })
 
 
@@ -451,7 +457,7 @@ async def group_avatar(group_id: str, me: User = Depends(current_user), session:
 
 @router.get("/{group_id}/messages", response_model=list[GroupMessageOut])
 async def group_messages(
-    group_id: str, before: int | None = Query(default=None), limit: int = Query(default=100, ge=1, le=300),
+    group_id: str, before: int | None = Query(default=None, le=INT32_MAX), limit: int = Query(default=100, ge=1, le=300),
     me: User = Depends(current_user), device: Device | None = Depends(current_device), session: AsyncSession = Depends(get_session),
 ):
     """Each user message comes with only the envelope addressed to the requesting device; system messages keep text."""
@@ -527,7 +533,7 @@ async def push_group(session: AsyncSession, msg: GroupMessage, sender: User | No
 
 
 @router.post("/{group_id}/attachments", status_code=201)
-async def upload_group_file(group_id: str, file: UploadFile, kind: str = Query(default=""), duration_ms: int = Query(default=0), me: User = Depends(current_user), session: AsyncSession = Depends(get_session)):
+async def upload_group_file(group_id: str, file: UploadFile, kind: str = Query(default=""), duration_ms: int = Query(default=0, le=INT32_MAX), me: User = Depends(current_user), session: AsyncSession = Depends(get_session)):
     """Upload the encrypted blob of a photo / file / voice note / video for a group, then POST .../messages with its id.
     Stored as application/octet-stream whatever it is (PROTOCOL.md §2.2)."""
     from ..config import settings  # noqa: PLC0415
@@ -544,7 +550,7 @@ async def upload_group_file(group_id: str, file: UploadFile, kind: str = Query(d
     if not data:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "The file is empty.")
     await guard_upload(session, me.id, len(data))  # v8.0
-    att = Attachment(owner_id=me.id, recipient_id=me.id, size=len(data), content_type=content_type, filename=(file.filename or "")[:200], duration_ms=max(0, duration_ms), purpose="group", group_id=group_id)
+    att = Attachment(owner_id=me.id, recipient_id=me.id, size=len(data), content_type=content_type, filename=(file.filename or "").replace("\x00", "")[:200], duration_ms=max(0, duration_ms), purpose="group", group_id=group_id)
     session.add(att)
     await session.flush()
     blob_path(att.id).write_bytes(data)
@@ -569,7 +575,7 @@ async def download_group_file(group_id: str, att_id: str, me: User = Depends(cur
 
 
 @router.post("/{group_id}/read")
-async def mark_group_read(group_id: str, up_to: int = Query(...), me: User = Depends(current_user), session: AsyncSession = Depends(get_session)):
+async def mark_group_read(group_id: str, up_to: int = Query(..., le=INT32_MAX), me: User = Depends(current_user), session: AsyncSession = Depends(get_session)):
     _, m = await _require_member(session, group_id, me)
     if up_to > m.last_read_id:
         m.last_read_id = up_to
@@ -578,7 +584,7 @@ async def mark_group_read(group_id: str, up_to: int = Query(...), me: User = Dep
 
 
 @router.delete("/{group_id}/messages/{message_id}", response_model=GroupMessageOut)
-async def delete_group_message(group_id: str, message_id: int, me: User = Depends(current_user), session: AsyncSession = Depends(get_session)):
+async def delete_group_message(group_id: str, message_id: int = Path(le=INT32_MAX), me: User = Depends(current_user), session: AsyncSession = Depends(get_session)):
     """Delete for everyone: the sender, or any admin. v5.1: on a scheduled message (sender only) this cancels it —
     removed for good, only the sender's devices are told."""
     g, m = await _require_member(session, group_id, me)
@@ -614,7 +620,7 @@ async def delete_group_message(group_id: str, message_id: int, me: User = Depend
 
 
 @router.post("/{group_id}/messages/{message_id}/send-now", response_model=GroupMessageOut)
-async def group_send_now(group_id: str, message_id: int, me: User = Depends(current_user), device: Device | None = Depends(current_device), session: AsyncSession = Depends(get_session)):
+async def group_send_now(group_id: str, message_id: int = Path(le=INT32_MAX), me: User = Depends(current_user), device: Device | None = Depends(current_device), session: AsyncSession = Depends(get_session)):
     """v5.1 §7 — deliver one of my scheduled group messages right away."""
     await _require_member(session, group_id, me)
     msg = await session.get(GroupMessage, message_id)
@@ -627,7 +633,7 @@ async def group_send_now(group_id: str, message_id: int, me: User = Depends(curr
 
 
 @router.post("/{group_id}/messages/{message_id}/pin", response_model=PinOut)
-async def pin_group_message(group_id: str, message_id: int, me: User = Depends(current_user), session: AsyncSession = Depends(get_session)):
+async def pin_group_message(group_id: str, message_id: int = Path(le=INT32_MAX), me: User = Depends(current_user), session: AsyncSession = Depends(get_session)):
     """v5.1 §4 — any member pins a message for the whole group (one pin per group: replaces the earlier one).
     Members get {"type":"pinned","group_id","message_id","by"}."""
     g, _ = await _require_member(session, group_id, me)
@@ -641,7 +647,7 @@ async def pin_group_message(group_id: str, message_id: int, me: User = Depends(c
 
 
 @router.delete("/{group_id}/messages/{message_id}/pin", response_model=PinOut)
-async def unpin_group_message(group_id: str, message_id: int, me: User = Depends(current_user), session: AsyncSession = Depends(get_session)):
+async def unpin_group_message(group_id: str, message_id: int = Path(le=INT32_MAX), me: User = Depends(current_user), session: AsyncSession = Depends(get_session)):
     """Remove the group's pin (if this message is the pinned one; otherwise nothing changes)."""
     g, _ = await _require_member(session, group_id, me)
     if g.pinned_message_id == message_id:

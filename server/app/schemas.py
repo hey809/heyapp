@@ -7,8 +7,33 @@ from pydantic import BaseModel, Field, model_validator
 VisibilityLevel = Literal["everyone", "connections", "nobody"]
 
 
+def _has_nul(value) -> bool:
+    if isinstance(value, str):
+        return "\x00" in value
+    if isinstance(value, dict):
+        return any(_has_nul(k) or _has_nul(v) for k, v in value.items())
+    if isinstance(value, (list, tuple)):
+        return any(_has_nul(v) for v in value)
+    return False
+
+
 class Strict(BaseModel):
     model_config = {"extra": "forbid"}
+
+    @model_validator(mode="before")
+    @classmethod
+    def _no_nul(cls, data):
+        """Night 2: PostgreSQL can't store U+0000 (a bare 500 there; SQLite stored it). No app sends one, so every
+        request body refuses it, nested fields included. tests/test_nul_bytes_n2.py."""
+        if _has_nul(data):
+            raise ValueError("Something you sent contains a character that isn't allowed (U+0000). Remove it and try again.")
+        return data
+
+
+# Night 2: every integer column is `Integer` — int4 on PostgreSQL. A number a client sends that the column can't hold
+# is refused here (422 with a sentence) instead of reaching the driver: SQLite raised OverflowError past 64 bits (a
+# 500) and asyncpg past 32 (answered as "database down", 503). tests/test_int_range_n2.py.
+INT32_MAX = 2**31 - 1
 
 
 # ---- auth / profile --------------------------------------------------------------
@@ -242,7 +267,7 @@ class EnvelopeIn(Strict):
     dev: str = Field(min_length=1, max_length=32)  # recipient device id
     from_dev: str = Field(min_length=1, max_length=32)  # the sending device (must be the caller's device)
     eph: str = Key32  # sender's ephemeral X25519 public key
-    spk: int = Field(ge=1)  # recipient's prekey id that was used
+    spk: int = Field(ge=1, le=INT32_MAX)  # recipient's prekey id that was used
     n: str = Nonce24  # nonce
     c: str = Field(min_length=1, max_length=65536, pattern=B64U)  # ciphertext (with its 16-byte tag)
 
@@ -340,7 +365,7 @@ class LinkResolveOut(BaseModel):
 
 class ReadIn(Strict):
     with_user: str
-    up_to: int
+    up_to: int = Field(le=INT32_MAX)
 
 
 class ConversationOut(BaseModel):
@@ -386,7 +411,7 @@ class LinkStartIn(Strict):
     name: str = Field(default="Web", max_length=80)
     kind: str = Field(default="web", max_length=16)
     sign_pk: str | None = Field(default=None, min_length=43, max_length=43, pattern=B64U)
-    spk_id: int | None = Field(default=None, ge=1)
+    spk_id: int | None = Field(default=None, ge=1, le=INT32_MAX)
     spk_pk: str | None = Field(default=None, min_length=43, max_length=43, pattern=B64U)
     spk_sig: str | None = Field(default=None, min_length=86, max_length=86, pattern=B64U)
 
@@ -438,7 +463,7 @@ class DeviceKeysIn(Strict):
     kind: Literal["phone", "web"] = "phone"
     name: str | None = Field(default=None, max_length=80)
     sign_pk: str = Key32
-    spk_id: int = Field(ge=1)
+    spk_id: int = Field(ge=1, le=INT32_MAX)
     spk_pk: str = Key32
     spk_sig: str = Sig64
     cert: str | None = Field(default=None, min_length=86, max_length=86, pattern=B64U)
@@ -455,7 +480,7 @@ class CertifyIn(Strict):
 
 
 class PrekeyIn(Strict):
-    spk_id: int = Field(ge=1)
+    spk_id: int = Field(ge=1, le=INT32_MAX)
     spk_pk: str = Key32
     spk_sig: str = Sig64
 

@@ -45,13 +45,37 @@ def new_otp() -> str:
     return f"{secrets.randbelow(1_000_000):06d}"
 
 
-def create_token(user: User, device=None) -> str:
-    """Phone token, or a linked-device token (carries the device id and its own version so it can be revoked alone)."""
+NO_PHONE = -1  # `pv` of a device-less token issued while the account had no registered phone
+
+
+def create_token(user: User, device=None, *, phone_version: int = NO_PHONE) -> str:
+    """Phone token, or a linked-device token (carries the device id and its own version so it can be revoked alone).
+
+    N2-H1 (docs/SECURITY-AUDIT.md, Night 2): a device-less token — what /auth/verify returns, before the app registers
+    its keys — carries `pv`, the phone device's token_version at the time (NO_PHONE if there was none). Registering a
+    new identity key bumps that version, so every device-less token issued before it stops working."""
     payload = {"sub": user.id, "ver": user.token_version, "exp": utcnow() + timedelta(days=settings.token_days)}
     if device is not None:
         payload["dev"] = device.id
         payload["dver"] = device.token_version
+    else:
+        payload["pv"] = phone_version
     return jwt.encode(payload, settings.secret_key, algorithm="HS256")
+
+
+async def phone_version(session: AsyncSession, user_id: str) -> int:
+    """The `pv` a device-less token issued now carries (see create_token). The phone's device id is the user's id."""
+    phone = await session.get(Device, user_id)
+    return phone.token_version if phone is not None else NO_PHONE
+
+
+def _deviceless_ok(payload: dict, current: int) -> bool:
+    pv = payload.get("pv")
+    if pv is None:
+        # Issued before night 2 (no `pv`): good only while the identity has never been re-registered (a phone row
+        # starts at version 0). Worst case for a real person: one more sign-in.
+        return current in (NO_PHONE, 0)
+    return pv == current
 
 
 async def auth_from_token(token: str, session: AsyncSession) -> Auth | None:
@@ -66,6 +90,8 @@ async def auth_from_token(token: str, session: AsyncSession) -> Auth | None:
         return None
     dev_id = payload.get("dev")
     device = None
+    if not dev_id and not _deviceless_ok(payload, await phone_version(session, user.id)):
+        return None
     if dev_id:
         device = await session.get(Device, dev_id)
         if not device or device.revoked_at is not None or device.user_id != user.id or device.token_version != payload.get("dver"):

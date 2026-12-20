@@ -36,8 +36,6 @@ def _connect(client, a, b):
 
 # ---- N2-H1: a sign-in token with no device outlives a new identity and can take the identity back -----------------
 
-@pytest.mark.xfail(strict=True, reason="N2-H1: deviceless sign-in tokens survive re-registration of the identity key "
-                                       "(server-qa: bump user.token_version in register_device when the key changes)")
 def test_old_signin_token_cannot_retake_identity_after_owner_re_registers(client):
     phone = "+919009900001"
     # The attacker once completed the SMS step (SIM swap, a stolen phone showing the code on its lock screen) and
@@ -72,8 +70,6 @@ def _drain_until(ws, wanted):
             return ev
 
 
-@pytest.mark.xfail(strict=True, reason="N2-M1: a revoked linked device keeps its open /api/ws socket and its event "
-                                       "stream (server-qa: hub.close of that device's sockets in revoke/logout)")
 def test_revoked_device_socket_is_closed(client):
     a = sign_in(client, "+919009900002", "Qx Sectest A", "qx_secn2_a", register=False)
     b = sign_in(client, "+919009900003", "Qx Sectest B", "qx_secn2_b")
@@ -90,8 +86,6 @@ def test_revoked_device_socket_is_closed(client):
         assert ev is None, f"revoked device still received: {ev}"
 
 
-@pytest.mark.xfail(strict=True, reason="N2-M1: POST /api/auth/logout ('sign out everywhere') leaves every open "
-                                       "socket of the account running")
 def test_sign_out_everywhere_closes_sockets(client):
     a = sign_in(client, "+919009900004", "Qx Sectest C", "qx_secn2_c")
     b = sign_in(client, "+919009900005", "Qx Sectest D", "qx_secn2_d")
@@ -106,9 +100,6 @@ def test_sign_out_everywhere_closes_sockets(client):
 
 # ---- N2-M4: the web catch-all resolves any absolute path the request names (Windows: UNC → NTLM leak) -------------
 
-@pytest.mark.xfail(strict=True, reason="N2-M4: app/main.py web_app() joins the raw path onto WEB_DIR and resolves it "
-                                       "before checking containment; on Windows a UNC path makes the server open an "
-                                       "SMB connection to an attacker host")
 def test_web_catch_all_never_touches_paths_outside_web_dir(client, monkeypatch):
     from app.main import WEB_DIR
 
@@ -131,7 +122,6 @@ def test_web_catch_all_never_touches_paths_outside_web_dir(client, monkeypatch):
 
 # ---- N2-L1: a group's photo is served to anyone signed in ----------------------------------------------------------
 
-@pytest.mark.xfail(strict=True, reason="N2-L1: GET /api/groups/{id}/avatar has no membership check")
 def test_group_photo_is_for_members_only(client):
     a = sign_in(client, "+919009900006", "Qx Sectest E", "qx_secn2_e")
     b = sign_in(client, "+919009900007", "Qx Sectest F", "qx_secn2_f")
@@ -148,8 +138,6 @@ def test_group_photo_is_for_members_only(client):
 
 # ---- N2-L2: profile/group photos are served with whatever Content-Type the uploader claimed -------------------------
 
-@pytest.mark.xfail(strict=True, reason="N2-L2: avatars keep the client's Content-Type (text/html, image/svg+xml...) "
-                                       "and are served with it and without X-Content-Type-Options: nosniff")
 def test_avatar_is_never_served_as_active_content(client):
     a = sign_in(client, "+919009900009", "Qx Sectest H", "qx_secn2_h")
     page = b"<html><script>alert(document.domain)</script></html>"

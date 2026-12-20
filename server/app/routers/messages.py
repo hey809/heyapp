@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, status
 from sqlalchemy import and_, case, delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -9,6 +9,7 @@ from ..lifecycle import announce_pin, check_deliver_at, deliver_direct, delete_b
 from ..models import POLICY_KEYS, Attachment, Device, Envelope, GroupMessage, Message, User
 from ..realtime import hub
 from ..schemas import (
+    INT32_MAX,
     ContactOut,
     ConversationOut,
     DisappearingIn,
@@ -202,7 +203,7 @@ async def scheduled_messages(me: User = Depends(current_user), device: Device | 
 @router.get("/messages/{user_id}", response_model=list[MessageOut])
 async def list_messages(
     user_id: str,
-    before: int | None = Query(default=None),
+    before: int | None = Query(default=None, le=INT32_MAX),
     limit: int = Query(default=100, ge=1, le=300),
     me: User = Depends(current_user),
     device: Device | None = Depends(current_device),
@@ -312,7 +313,7 @@ async def mark_read(body: ReadIn, me: User = Depends(current_user), session: Asy
 
 
 @router.post("/messages/{message_id}/opened", response_model=MessageOut)
-async def mark_opened(message_id: int, me: User = Depends(current_user), session: AsyncSession = Depends(get_session)):
+async def mark_opened(message_id: int = Path(le=INT32_MAX), me: User = Depends(current_user), session: AsyncSession = Depends(get_session)):
     """A view-once photo was seen. Its file is deleted from the server for good."""
     msg = await session.get(Message, message_id)
     if not msg or msg.recipient_id != me.id or msg.kind != "viewonce" or msg.deliver_at is not None:
@@ -331,7 +332,7 @@ async def mark_opened(message_id: int, me: User = Depends(current_user), session
 
 
 @router.post("/messages/{message_id}/flag", response_model=MessageOut)
-async def flag_message(message_id: int, body: FlagIn, me: User = Depends(current_user), session: AsyncSession = Depends(get_session)):
+async def flag_message(body: FlagIn, message_id: int = Path(le=INT32_MAX), me: User = Depends(current_user), session: AsyncSession = Depends(get_session)):
     """The recipient's phone closed a view-once photo because it saw a camera pointed at the screen
     (`reason="camera"`) or a screenshot being taken (`reason="screenshot"`, 7.3 B): the photo is destroyed and the
     SENDER is told — a `flagged` event carrying the reason, which the chat shows as a red system row. Nothing is
@@ -355,7 +356,7 @@ async def flag_message(message_id: int, body: FlagIn, me: User = Depends(current
 
 
 @router.delete("/messages/{message_id}", response_model=MessageOut)
-async def delete_message(message_id: int, me: User = Depends(current_user), session: AsyncSession = Depends(get_session)):
+async def delete_message(message_id: int = Path(le=INT32_MAX), me: User = Depends(current_user), session: AsyncSession = Depends(get_session)):
     """Delete for everyone (sender only). The envelopes and the file are removed from the server.
     v5.1: on a scheduled message this cancels it — it is removed for good and only the sender's devices are told."""
     msg = await session.get(Message, message_id)
@@ -389,7 +390,7 @@ async def delete_message(message_id: int, me: User = Depends(current_user), sess
 
 
 @router.post("/messages/{message_id}/send-now", response_model=MessageOut)
-async def send_now(message_id: int, me: User = Depends(current_user), device: Device | None = Depends(current_device), session: AsyncSession = Depends(get_session)):
+async def send_now(message_id: int = Path(le=INT32_MAX), me: User = Depends(current_user), device: Device | None = Depends(current_device), session: AsyncSession = Depends(get_session)):
     """v5.1 §7 — deliver one of my scheduled messages right away (exactly as the sweeper would)."""
     msg = await session.get(Message, message_id)
     if not msg or msg.sender_id != me.id or msg.deliver_at is None:
@@ -412,7 +413,7 @@ async def _pinnable(session: AsyncSession, message_id: int, me: User) -> tuple[M
 
 
 @router.post("/messages/{message_id}/pin", response_model=PinOut)
-async def pin_message(message_id: int, me: User = Depends(current_user), session: AsyncSession = Depends(get_session)):
+async def pin_message(message_id: int = Path(le=INT32_MAX), me: User = Depends(current_user), session: AsyncSession = Depends(get_session)):
     """v5.1 §4 — pin a message at the top of the chat for both people (either person; one pin per chat, so this
     replaces any earlier pin). Both get {"type":"pinned","with":<the other person>,"message_id","by"}."""
     msg, row = await _pinnable(session, message_id, me)
@@ -423,7 +424,7 @@ async def pin_message(message_id: int, me: User = Depends(current_user), session
 
 
 @router.delete("/messages/{message_id}/pin", response_model=PinOut)
-async def unpin_message(message_id: int, me: User = Depends(current_user), session: AsyncSession = Depends(get_session)):
+async def unpin_message(message_id: int = Path(le=INT32_MAX), me: User = Depends(current_user), session: AsyncSession = Depends(get_session)):
     """Remove the pin (if this message is the pinned one; otherwise nothing changes)."""
     msg = await session.get(Message, message_id)
     if not msg or me.id not in (msg.sender_id, msg.recipient_id):

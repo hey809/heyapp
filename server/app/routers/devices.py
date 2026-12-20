@@ -141,6 +141,7 @@ async def revoke_device(device_id: str, me: User = Depends(current_user), sessio
     d.push_token = d.voip_token = d.push_platform = None
     await session.commit()
     await hub.send(me.id, {"type": "devices_changed", "revoked": d.id})
+    await hub.close_device(me.id, d.id)  # N2-M1: its token is dead; its open socket must not keep streaming
     return {"ok": True}
 
 
@@ -164,4 +165,5 @@ async def logout_device(me: User = Depends(current_user), device: Device | None 
     device.push_token = device.voip_token = device.push_platform = None
     await session.commit()
     await hub.send(me.id, {"type": "devices_changed"})
+    await hub.close_device(me.id, device.id)  # N2-M1
     return {"ok": True}

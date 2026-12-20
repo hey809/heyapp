@@ -177,7 +177,39 @@ def test_the_page_is_honest_that_call_encryption_cannot_be_checked_by_the_user(c
     t = _text(client, "privacy")
     assert "never pass through the Hey server" in t
     assert "the server does pass the two phones the connection details" in t
-    assert "a call has no safety number you can compare" in t
+    assert "a call has no such code you can compare" in t
+
+
+def test_the_pages_name_the_pair_alias_as_the_apps_do(client):
+    """docs/store/CONFLICTS.md #16: Hey has no "safety numbers"; both apps call it the pair alias, on the chat's
+    Line page. A reader comparing the policy with the app must find the same thing."""
+    for page in ("privacy", "terms", "support", "delete-account"):
+        assert "safety number" not in _text(client, page).lower(), page
+    assert "the code on the chat's Line page (the pair alias)" in _text(client, "privacy")
+
+
+def test_the_page_says_group_membership_is_not_protected_by_comparing_codes(client):
+    """Security audit, Night 2: a group's member list comes from the server unsigned, so the server could add a
+    recipient. The page must not let "compare codes" read as covering groups."""
+    t = _text(client, "privacy")
+    assert "the member list itself comes from the server and is not yet signed" in t
+    assert "Comparing codes protects one-to-one chats, not group membership." in t
+
+
+def test_the_terms_promise_only_what_a_suspended_account_is_told(client):
+    """docs/store/CONFLICTS.md #14: a banned account gets the fixed sentence security.SUSPENDED and the server keeps
+    no reason (User.banned_at only). The terms must not promise a reason."""
+    from app import security
+
+    t = _text(client, "terms")
+    assert "tell you the reason" not in t
+    assert "we will tell you that it has been suspended" in t
+    assert "suspended" in security.SUSPENDED
+
+
+def test_the_delete_page_mentions_the_app_lock_pin(client):
+    """Both apps ask for the app lock PIN (if one is set) alongside DELETE (CONFLICTS.md #11)."""
+    assert "(and your app lock PIN, if you set one)" in _text(client, "delete-account")
 
 
 def test_the_page_says_profile_and_group_photos_are_not_end_to_end_encrypted(client):
@@ -294,12 +326,22 @@ def test_the_notification_wording_matches_the_previews_setting(client):
     assert "never who sent it" not in _text(client, "support")
 
 
-def test_the_page_does_not_claim_android_push_goes_through_google_today(client):
-    """docs/trust/CLAIMS.md: the Android app has no FCM client yet. The page must not list Google as receiving
-    Android tokens today — and must say what happens when it does."""
+def test_the_pages_say_android_push_goes_through_google_when_it_is_set_up(client):
+    """docs/store/CONFLICTS.md #9: the Android app now has an FCM client (Firebase-on builds; app/fcm.py sends to
+    it). The old sentence ("the current Android app does not use it yet") became false the day that shipped. The
+    wording is true of both builds: Google carries Android notifications only where they are set up, and the page
+    lists what Google then sees — the same fields app/fcm.py `message_push` / `call_push` really send."""
+    from app import fcm
+
     t = _text(client, "privacy")
-    assert "the current Android app does not use it yet" in t
-    assert "we will update this policy first" in t
+    assert "does not use it yet" not in t
+    assert "Google's push service" in t and "Firebase Cloud Messaging" in t
+    assert "where Hey's notifications are set up" in t
+    assert fcm.message_push("T", "TID", 3)["data"]["body"] == "New message"
+    assert "the caller's display name and account id" in t
+    s = _text(client, "support")
+    assert "can only notify you while the app is running" not in s
+    assert "only if this Hey service has notifications set up" in s
 
 
 def test_the_page_discloses_what_cloudflare_sees(client):

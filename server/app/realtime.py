@@ -67,13 +67,26 @@ class Hub:
                 cache[dev] = build(dev)
             await self._push(user_id, ws, cache[dev])
 
-    async def close_user(self, user_id: str, code: int = 4401) -> None:
-        """Closes every socket of the user (their tokens were just invalidated, e.g. by the emergency wipe)."""
-        for ws in list(self.sockets.get(user_id, {})):
-            try:
-                await ws.close(code=code)
-            except Exception:  # noqa: BLE001  (already closing)
-                log.debug("socket of %s already closed", user_id)
+    async def close_user(self, user_id: str, code: int = 4401, *, keep_device: str | None = None) -> None:
+        """Closes every socket of the user (their tokens were just invalidated, e.g. by the emergency wipe or "sign
+        out everywhere"). `keep_device`: leave that device's sockets open (night 2: the phone that just re-registered
+        its identity gets its new token in the HTTP answer; a 4401 racing ahead of it would make the app sign out)."""
+        for ws, dev in list(self.sockets.get(user_id, {}).items()):
+            if keep_device is not None and dev == keep_device:
+                continue
+            await self._close(user_id, ws, code)
+
+    async def close_device(self, user_id: str, device_id: str, code: int = 4401) -> None:
+        """Closes the sockets of one device of the user (N2-M1: it was just removed; its token is dead)."""
+        for ws, dev in list(self.sockets.get(user_id, {}).items()):
+            if dev == device_id:
+                await self._close(user_id, ws, code)
+
+    async def _close(self, user_id: str, ws: WebSocket, code: int) -> None:
+        try:
+            await ws.close(code=code)
+        except Exception:  # noqa: BLE001  (already closing)
+            log.debug("socket of %s already closed", user_id)
 
     async def send_many(self, user_ids, event: dict) -> None:
         await asyncio.gather(*(self.send(uid, event) for uid in set(user_ids)))

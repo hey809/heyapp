@@ -67,7 +67,11 @@ async def register_device(body: DeviceKeysIn, auth: Auth = Depends(current_auth)
     phone.spk_id, phone.spk_pk, phone.spk_sig = body.spk_id, body.spk_pk, body.spk_sig
     if new_key:
         me.identity_pk = body.sign_pk
-        phone.token_version += 1  # a previous install of the app is signed out
+        # A previous install of the app is signed out — and (N2-H1, docs/SECURITY-AUDIT.md Night 2) so is every
+        # device-less token /auth/verify handed out before now: those carry this number as `pv` (security.py), so one
+        # kept by whoever once had the SMS code can no longer call this endpoint later and take the identity back.
+        # Linked browsers keep their tokens: they wait for the phone's "Confirm" (a new cert), as before.
+        phone.token_version += 1
         # Certs made with the old identity are worthless: every other device waits for a new cert from this phone.
         await session.execute(update(Device).where(Device.user_id == me.id, Device.id != device_id).values(active=False, cert=None))
     await session.commit()

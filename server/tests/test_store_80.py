@@ -46,11 +46,19 @@ PUBLISHED: dict[str, dict[str, str]] = {
         # This digest was re-pointed several times on 18 Dec 2026 while the version was being written, BEFORE any
         # server served it. Once a server has served 2026-12-18, it is frozen like 2026-12-16 above.
         "2026-12-18": "b71c408008b35da4",
+        # Night 2 claims audit (docs/trust/CLAIMS-CHECK.md, docs/store/CONFLICTS.md #9, #16): Android notifications go
+        # through Google's Firebase Cloud Messaging where the operator has set it up (the FCM client shipped), and
+        # "safety numbers" became the pair alias the apps actually show; and the honest limit that a group's member
+        # list is not signed (security audit, Night 2). Not yet served by any server when this digest was set.
+        "2026-12-20": "0f2e5f0f1b8ab87e",
     },
     "terms": {
         "2026-12-16": "249a7b762f7adc4d",  # 8.0
         # 8.0 legal review: withdrawing biometric consent, the age constant, Notification previews.
         "2026-12-18": "e68b38a7111cbda6",
+        # Night 2 (CONFLICTS.md #14): a suspended account is told that it is suspended, not why — the server stores
+        # no reason; write to the operator to ask.
+        "2026-12-20": "f8fbac49f7f785ca",
     },
 }
 

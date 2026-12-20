@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..config import settings
 from ..db import get_session
 from ..models import Attachment, Message, User
+from ..schemas import INT32_MAX
 from ..security import UserRateLimiter, current_user
 from ..services import KIND_PERMISSION, require_allowed
 
@@ -77,6 +78,27 @@ async def guard_upload(session: AsyncSession, user_id: str, size: int) -> None:
         )
 
 
+PHOTO_TYPES_TEXT = "Photos must be JPEG, PNG or WebP images."
+PHOTO_HEADERS = {"Cache-Control": "private, no-cache", "X-Content-Type-Options": "nosniff"}
+
+
+def photo_type(data: bytes) -> str | None:
+    """N2-L2 (docs/SECURITY-AUDIT.md, Night 2): what a profile or group photo really is, from its first bytes —
+    never the Content-Type the uploader claimed, which could be text/html or image/svg+xml (script). None = refuse."""
+    if data[:3] == b"\xff\xd8\xff":
+        return "image/jpeg"
+    if data[:8] == b"\x89PNG\r\n\x1a\n":
+        return "image/png"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    return None
+
+
+def served_photo_type(stored: str | None) -> str:
+    """For photos stored before night 2 with the client's claimed type: only an image type we accept is echoed."""
+    return stored if stored in ("image/jpeg", "image/png", "image/webp") else "application/octet-stream"
+
+
 ENCRYPTED = "application/octet-stream"  # every chat file is an encrypted blob (PROTOCOL.md §2.2); the real MIME type is inside the message
 
 
@@ -85,7 +107,7 @@ async def upload(
     file: UploadFile,
     to: str = Form(...),
     kind: str = Form(default=""),
-    duration_ms: int = Form(default=0),
+    duration_ms: int = Form(default=0, le=INT32_MAX),
     me: User = Depends(current_user),
     session: AsyncSession = Depends(get_session),
 ):
@@ -104,7 +126,7 @@ async def upload(
     await guard_upload(session, me.id, len(data))  # v8.0
     att = Attachment(
         owner_id=me.id, recipient_id=to, size=len(data), content_type=ENCRYPTED,
-        filename=(file.filename or "")[:200], duration_ms=max(0, duration_ms), purpose="message",
+        filename=(file.filename or "").replace("\x00", "")[:200], duration_ms=max(0, duration_ms), purpose="message",
     )
     session.add(att)
     await session.flush()

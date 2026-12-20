@@ -169,8 +169,14 @@ _PWA_HEADERS = {
 async def web_app(path: str):
     if path.startswith(("api/", "docs", "openapi.json", "redoc", "legal/")):
         raise HTTPException(404, "Not found.")
-    candidate = (WEB_DIR / path).resolve()
-    if path and candidate.is_file() and WEB_DIR.resolve() in candidate.parents:
+    # N2-M4 (docs/SECURITY-AUDIT.md, Night 2): decide from the text alone before touching the filesystem. `%2F` and
+    # `%5C` decode into the path, so `WEB_DIR / path` could be an absolute path ("/etc/x") or, on Windows, a UNC path
+    # ("\\host\share") that resolve()/is_file() would open over SMB. Anything that isn't a plain relative path of
+    # ordinary segments gets the app shell, like any other client-side route.
+    plain = bool(path) and not (path.startswith("/") or "\\" in path or ":" in path or "\x00" in path
+                                or any(seg in ("", ".", "..") for seg in path.split("/")))
+    candidate = (WEB_DIR / path).resolve() if plain else None
+    if candidate is not None and candidate.is_file() and WEB_DIR.resolve() in candidate.parents:
         return FileResponse(candidate, headers=_PWA_HEADERS.get(path, {}))
     index = WEB_DIR / "index.html"
     if index.is_file():

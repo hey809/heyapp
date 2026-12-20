@@ -411,6 +411,26 @@ async def close_suspended(session: AsyncSession) -> int:
     return len(banned)
 
 
+# ---- night 2: calls left ringing by a restart ------------------------------------------------------------
+
+async def end_stale_calls(session: AsyncSession, now: datetime) -> int:
+    """A ringing call is ended after RING_SECONDS by a task in the server process (routers/calls.py
+    `_ring_timeout`); a restart loses that task and the call would ring in the database for ever, blocking both
+    people ("You're already in a call."). Ended here as the task would have: missed, both told."""
+    from .models import Call  # noqa: PLC0415
+    from .routers.calls import RING_SECONDS, _notify  # noqa: PLC0415
+
+    cutoff = now - timedelta(seconds=RING_SECONDS + SWEEP_SECONDS)
+    stale = list((await session.execute(select(Call).where(Call.status == "ringing", Call.created_at < cutoff))).scalars())
+    for c in stale:
+        c.status, c.ended_at = "missed", now
+    if stale:
+        await session.commit()
+        for c in stale:
+            await _notify(c, "ended")
+    return len(stale)
+
+
 # ---- the sweeper ---------------------------------------------------------------------------------------
 
 _sweep_lock = asyncio.Lock()
@@ -434,6 +454,7 @@ async def sweep_once(now: datetime | None = None) -> dict:
             stats["expired"], stats["group_expired"] = await expire_due(session, now)
             stats["sos_warned"], stats["sos_wiped"] = await sos_due(session, now)
             stats["suspended"] = await close_suspended(session)
+            stats["stale_calls"] = await end_stale_calls(session, now)
             # v8.0 (SECURITY-AUDIT.md H2): collect blobs whose rows are gone — a failed unlink after a deletion,
             # or a crash between the commit and the unlink. Nothing else can ever find them.
             stats["unsent_uploads"] = await purge_unsent_uploads(session, now)

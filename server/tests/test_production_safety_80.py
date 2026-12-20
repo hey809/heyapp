@@ -30,6 +30,8 @@ def env(monkeypatch):
     """A clean, fully production-ready configuration; each test spoils the one thing it is about."""
     monkeypatch.setattr(settings, "demo_otp", False)
     monkeypatch.setattr(settings, "hey_env", "production")
+    # conftest sets ADMIN_INSECURE_COOKIE=true for the test client; production readiness must see the real default
+    monkeypatch.setattr(settings, "admin_insecure_cookie", False)
     monkeypatch.setattr(settings, "secret_key", "a-real-secret-key-that-nobody-else-has-0123456789")
     monkeypatch.setattr(settings, "legal_company", "Peacehaven Labs Private Limited")
     monkeypatch.setattr(settings, "legal_address", "12 Example Road, Pune 411001")
@@ -146,6 +148,9 @@ def test_health_never_says_whether_demo_codes_are_on(client, monkeypatch):
     off = client.get("/api/health").json()
     monkeypatch.setattr(settings, "demo_otp", True)
     on = client.get("/api/health").json()
+    # `sweeper` reports the background sweeper's last pass, which can tick over between the two calls (flaky)
+    off.pop("sweeper", None)
+    on.pop("sweeper", None)
     assert on == off, "the health endpoint changed when demo codes were switched on"
     assert "demo_otp" not in on and "demo_code" not in on
 

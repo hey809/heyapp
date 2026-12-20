@@ -11,6 +11,7 @@ not_found = no such message, e.g. it disappeared). It can't verify the text. The
 `python -m app.tools.reports list|show <id>|resolve <id> [--ban]`. At most 10 reports per user per hour."""
 
 import json
+import logging
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select
@@ -18,16 +19,19 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..db import as_utc, get_session
 from ..models import Group, GroupMember, GroupMessage, Message, Report, User
-from ..schemas import ReportIn, ReportOut
+from ..schemas import INT32_MAX, ReportIn, ReportOut
 from ..security import current_user, report_limit
 
 router = APIRouter(prefix="/api/reports", tags=["reports"])
+log = logging.getLogger("hey.reports")
 
 
 async def _check(session: AsyncSession, item, reporter_id: str, user_id: str, group_id: str | None) -> str:
     try:
         mid = int(item.id)
     except (TypeError, ValueError):
+        return "not_found"
+    if not 1 <= mid <= INT32_MAX:  # no message has this id, and the database can't even be asked (night 2)
         return "not_found"
     if group_id:
         m = await session.get(GroupMessage, mid)
@@ -78,4 +82,8 @@ async def report(body: ReportIn, me: User = Depends(current_user), session: Asyn
     )
     session.add(r)
     await session.commit()
+    # Night 2: the terms promise review within 24 hours, so a new report shows up in the server log for the operator.
+    # Ids and the reason only — never the note, a disclosed message or a phone number.
+    log.warning("new report %s (%s, %d message(s)) — review with: python -m app.tools.reports show %s",
+                r.id, body.reason, len(messages), r.id)
     return ReportOut(ok=True, id=r.id)

@@ -9,6 +9,9 @@ shapes they already parse are unchanged, and only fields are ever ADDED:
     (type, loc, msg only — pydantic's `input` echoed the whole request body back, phone numbers and disclosed
     message text included, and `ctx` can hold exception objects).
   - Database errors a request can run into: a sentence that says what kind of trouble it is, nothing more.
+  - Night 2: U+0000 anywhere in a path, a query or a JSON body is refused up front (400 / 422 + sentence): PostgreSQL
+    cannot store or even compare it and answered with a bare DBAPIError (500), while SQLite stored it. Any other
+    PostgreSQL "data exception" (SQLSTATE class 22) that still gets through is the client's data, so 400 too.
   - Anything else: 500, a generic sentence and a short `request_id` (also sent as X-Request-ID). The traceback, the
     method, the path and that id go to the server log — never the query string, where the websocket token lives.
 """
@@ -20,7 +23,7 @@ from fastapi import FastAPI, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from sqlalchemy.exc import DataError, IntegrityError, InterfaceError, OperationalError
+from sqlalchemy.exc import DataError, DBAPIError, IntegrityError, InterfaceError, OperationalError
 from sqlalchemy.exc import TimeoutError as PoolTimeout
 
 log = logging.getLogger("hey.errors")
@@ -30,6 +33,7 @@ CONFLICT = "That changed while you were doing it. Try again."
 BAD_DATA = "Something you sent is too long or in the wrong format. Check it and try again."
 DB_DOWN = "The server is having trouble reaching its database. Try again in a minute."
 BAD_REQUEST = "Something in that request isn't right."
+NUL_CHAR = "Something you sent contains a character that isn't allowed (U+0000). Remove it and try again."
 _SOURCES = {"body", "query", "path", "header", "cookie"}
 
 
@@ -78,6 +82,30 @@ async def _data(_request: Request, _exc: DataError) -> JSONResponse:
     return JSONResponse({"detail": BAD_DATA}, status_code=400)
 
 
+async def _dbapi(request: Request, exc: DBAPIError) -> JSONResponse:
+    """A driver error none of the handlers above claimed. asyncpg reports PostgreSQL's own errors as a plain
+    DBAPIError; those of SQLSTATE class 22 (data exception: a character PostgreSQL can't store, a number out of
+    range, a malformed value) are about what the client sent."""
+    if str(getattr(exc.orig, "sqlstate", "") or "").startswith("22"):
+        log.warning("data exception on %s %s: %s", request.method, request.url.path, getattr(exc.orig, "sqlstate", ""))
+        return JSONResponse({"detail": BAD_DATA}, status_code=400)
+    return await _unexpected(request, exc)
+
+
+class RejectNul:
+    """ASGI middleware: a path or query string carrying U+0000 (raw or as %00) never reaches a route."""
+
+    def __init__(self, app) -> None:
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http" and ("\x00" in scope.get("path", "") or b"%00" in scope.get("query_string", b"").lower()
+                                        or b"\x00" in scope.get("query_string", b"")):
+            await JSONResponse({"detail": NUL_CHAR}, status_code=400)(scope, receive, send)
+            return
+        await self.app(scope, receive, send)
+
+
 async def _db_down(_request: Request, exc: Exception) -> JSONResponse:
     log.error("database unavailable on %s %s: %s", _request.method, _request.url.path, exc.__class__.__name__)
     return JSONResponse({"detail": DB_DOWN}, status_code=503, headers={"Retry-After": "30"})
@@ -95,4 +123,6 @@ def install(app: FastAPI) -> None:
     app.add_exception_handler(DataError, _data)
     for cls in (OperationalError, InterfaceError, PoolTimeout):
         app.add_exception_handler(cls, _db_down)
+    app.add_exception_handler(DBAPIError, _dbapi)
     app.add_exception_handler(Exception, _unexpected)
+    app.add_middleware(RejectNul)

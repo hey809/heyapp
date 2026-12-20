@@ -1,3 +1,4 @@
+import logging
 import re
 import secrets
 from datetime import datetime, timedelta, timezone
@@ -22,14 +23,16 @@ from ..security import (
     new_otp,
     normalise_phone,
     phone_code_limit,
+    phone_version,
     phone_verify_limit,
 )
 from ..services import _visible, contact_ids, ensure_alias, is_connected, me_out, new_alias, qr_text, record_terms_acceptance
 from ..countries import valid_phone
 from .. import sms as sms_mod
-from .attachments import blob_path, delete_blob
+from .attachments import PHOTO_HEADERS, PHOTO_TYPES_TEXT, blob_path, delete_blob, photo_type, served_photo_type
 
 router = APIRouter(prefix="/api", tags=["auth"])
+log = logging.getLogger("hey.auth")
 
 USERNAME_RE = re.compile(r"^[a-z0-9][a-z0-9_.]{2,31}$")
 RESERVED = {"hey", "admin", "support", "help", "me", "you", "root", "system"}
@@ -152,6 +155,8 @@ async def verify(body: VerifyIn, session: AsyncSession = Depends(get_session)):
         # Review account: check against the fixed code
         if not secrets.compare_digest(body.code.strip(), review_code):
             raise HTTPException(status.HTTP_400_BAD_REQUEST, "That code is wrong. Check it and try again.")
+        # Night 2: a fixed code is a standing key to an account; the operator should see every time it is used.
+        log.warning("review account signed in: %s", sms_mod.mask_phone(phone))
     elif sms_mod.sms_enabled():
         # Twilio Verify: check the code with Twilio
         # But first check if there's a local OTP (fallback from a failed Twilio send in demo mode)
@@ -215,7 +220,7 @@ async def verify(body: VerifyIn, session: AsyncSession = Depends(get_session)):
             changed = True
         if changed:
             await session.commit()
-    return AuthOut(token=create_token(user), user=me_out(user))
+    return AuthOut(token=create_token(user, phone_version=await phone_version(session, user.id)), user=me_out(user))
 
 
 @router.post("/auth/logout")
@@ -225,6 +230,7 @@ async def logout(me: User = Depends(current_user), session: AsyncSession = Depen
     me.token_version += 1
     await clear_push_tokens(session, user_id=me.id)
     await session.commit()
+    await hub.close_user(me.id)  # N2-M1: every open socket was opened with a token that just died
     return {"ok": True}
 
 
@@ -309,9 +315,12 @@ async def _store_photo(session: AsyncSession, me: User, file: UploadFile, purpos
         raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, f"Photos can be up to {max_mb} MB.")
     if not data:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "The file is empty.")
+    ctype = photo_type(data)
+    if ctype is None:
+        raise HTTPException(status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, PHOTO_TYPES_TEXT)
     att = Attachment(
-        owner_id=me.id, recipient_id=me.id, size=len(data), content_type=(file.content_type or "image/jpeg")[:80],
-        filename=(file.filename or "photo.jpg")[:200], purpose=purpose, used=True,
+        owner_id=me.id, recipient_id=me.id, size=len(data), content_type=ctype,
+        filename=(file.filename or "photo.jpg").replace("\x00", "")[:200], purpose=purpose, used=True,
     )
     session.add(att)
     await session.flush()
@@ -381,9 +390,8 @@ async def get_avatar(user_id: str, me: User = Depends(current_user), session: As
     att = await session.get(Attachment, u.avatar_id)
     if not att or not blob_path(att.id).exists():
         raise HTTPException(status.HTTP_404_NOT_FOUND, "No photo.")
-    return FileResponse(blob_path(att.id), media_type=att.content_type, headers={
-        "Cache-Control": "private, no-cache",
-        "ETag": f'"{att.id}"',
+    return FileResponse(blob_path(att.id), media_type=served_photo_type(att.content_type), headers={
+        **PHOTO_HEADERS, "ETag": f'"{att.id}"',
     })
 
 

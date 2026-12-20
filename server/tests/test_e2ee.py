@@ -61,13 +61,10 @@ def test_phone_registration_and_token_refresh(client):
         {"device_id": me, "kind": "phone", "sign_pk": keys.sign_pk, "cert": body["cert"], "spk_id": 1, "spk_pk": keys.spk_pk(), "spk_sig": keys.spk_sig()}
     ]}
 
-    # the old token (no `dev`) still works for everything except sending
-    assert client.get("/api/me", headers=old).status_code == 200
-    assert client.get("/api/conversations", headers=old).status_code == 200
-    r = client.post("/api/messages", json={"to": me, "kind": "text", "text": "hi"}, headers=old)
-    assert r.status_code == 400 and r.json()["detail"] == "Update Hey to keep messaging."
+    # Night 2 (N2-H1): the sign-in token (no `dev`) ends when the phone registers its identity — the app has just
+    # been handed its replacement. Kept, it could re-register the identity later (docs/SECURITY-AUDIT.md).
+    assert client.get("/api/me", headers=old).status_code == 401
     assert send(client, new, me).status_code == 201
-    assert client.get(f"/api/messages/{me}", headers=old).json()[-1]["envelope"] is None
     assert client.get(f"/api/messages/{me}", headers=new).json()[-1]["envelope"]["dev"] == me
 
     # re-registering with the same key keeps the identity (and the token)

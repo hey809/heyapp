@@ -40,8 +40,8 @@ api_router = APIRouter(prefix="/api/legal", tags=["legal"])
 # A date, YYYY-MM-DD. Bump the page's entry whenever its wording changes; every app then shows its re-consent screen
 # once. tests/test_store_80.py::test_a_legal_page_cannot_change_without_a_new_version enforces the pairing.
 LEGAL_VERSIONS: dict[str, str] = {
-    "privacy": "2026-12-18",
-    "terms": "2026-12-18",
+    "privacy": "2026-12-20",
+    "terms": "2026-12-20",
 }
 
 # ---- the numbers the pages print ----------------------------------------------------------------------------------
@@ -219,10 +219,13 @@ devices, or through a relay (TURN) server that only forwards encrypted packets. 
 Hey server</strong> and are never recorded. Two honest limits. First, the server does know <em>that</em> you and the
 other person had a call — see the call log below. Second, to set the call up the two phones have to swap connection
 details, and <strong>the server does pass the two phones the connection details</strong> they use to agree their
-encryption keys. For a chat you can check that nobody got in the middle, by comparing your safety numbers;
-<strong>a call has no safety number you can compare</strong>. So a call is private from everyone except, in theory, a
+encryption keys. For a chat you can check that nobody got in the middle, by comparing the code on the chat's Line
+page (the pair alias); <strong>a call has no such code you can compare</strong>. So a call is private from everyone except, in theory, a
 Hey server that had been changed to attack it. We do not do that. We are telling you it is possible because it is,
 and because a chat is the stronger promise of the two.</li>
+<li><strong>Who is in a group.</strong> Group messages are end-to-end encrypted to the group's members, but the member
+list itself comes from the server and is not yet signed, so a Hey server that had been changed to attack it could add
+a hidden recipient to a group. Comparing codes protects one-to-one chats, not group membership.</li>
 <li><strong>Your face, from the face template.</strong> If you verify, we keep a <em>template</em> —
 {TEMPLATE_NUMBERS} numbers worked out from your face. It is not a photograph, we never keep the camera frames it was
 worked out from, and Hey has no feature that turns a template back into a picture. We will not tell you it is
@@ -430,10 +433,12 @@ so your phone number goes there to be texted.</li>
 <li><strong>Apple's push service</strong> — on an iPhone, your push token and the notifications described above go
 through Apple (APNs), to wake your phone. Apple sees the token, the words “Hey — New message”, the scrambled chat code
 and the unread count — and, for a call, the caller's display name and account id. Apple is a company in the United
-States. <strong>Android today:</strong> the Hey server can send notifications through Google's equivalent (Firebase
-Cloud Messaging), but the current Android app does not use it yet, so an Android phone's details are not sent to
-Google for notifications. When the Android app starts using it, we will update this policy first; Google will then
-see exactly what Apple sees.</li>
+States.</li>
+<li><strong>Google's push service</strong> — on an Android phone where Hey's notifications are set up, your push token
+and the notifications described above go through Google (Firebase Cloud Messaging), to wake your phone. Google sees the
+token, the words “New message”, the scrambled chat code and the unread count — and, for a call, the caller's display
+name and account id — plus the identifier and app version that Google's own Firebase software on your phone sends to
+make delivery work. Google is a company in the United States.</li>
 <li><strong>Network and hosting providers</strong> — the companies that host the server or carry its traffic (for
 example a cloud provider or Cloudflare). They handle encrypted connections and envelopes on our behalf.
 <strong>Cloudflare deserves a plain word.</strong> When Hey runs behind Cloudflare, Cloudflare is where the secure
@@ -493,7 +498,8 @@ together by hand.</li>
 
 <h2>Security, and what it does not cover</h2>
 <p>Messages and the files inside them are end-to-end encrypted. Every connection uses HTTPS. Device keys are made on
-your device and never leave it, and you can compare safety numbers with the person you are talking to. Face templates
+your device and never leave it, and you can compare the code on the chat's Line page (the pair alias) with the person
+you are talking to. Face templates
 and ID photos awaiting review are encrypted with a key kept apart from the database.</p>
 <p>Three limits we would rather tell you about than have you discover:</p>
 <ul>
@@ -561,8 +567,8 @@ promotes terrorism or hate against people for who they are, or infringes someone
 the messages you choose to include (we can't read messages otherwise, because they are <strong>end-to-end
 encrypted</strong>). We review reports <strong>within 24 hours</strong> and, when these terms have been broken,
 suspend the account responsible, remove it from search, and may report illegal content to the authorities. Suspended
-accounts can't sign in. If we suspend your account we will tell you the reason when you try to sign in; write to
-{op.email} if you think we got it wrong.</p>
+accounts can't sign in. If we suspend your account we will tell you that it has been suspended when you try to sign
+in; write to {op.email} to ask why, or if you think we got it wrong.</p>
 
 <h2>Your content</h2>
 <p>You own what you send. You give us only the permission needed to store and deliver it — and since messages are
@@ -627,13 +633,13 @@ def _delete_account_body(op: _Operator) -> str:
 to read it.</p>
 
 <div class="box"><strong>In the app:</strong> Settings → <strong>Delete account</strong> → type
-<strong>DELETE</strong> → confirm. It happens straight away and cannot be undone.</div>
+<strong>DELETE</strong> (and your app lock PIN, if you set one) → confirm. It happens straight away and cannot be undone.</div>
 
 <h2>In the Hey app (fastest, and no need to contact anyone)</h2>
 <ol>
 <li>Open Hey and go to <strong>Settings</strong>.</li>
 <li>Tap <strong>Delete account</strong>.</li>
-<li>Type <strong>DELETE</strong> to confirm.</li>
+<li>Type <strong>DELETE</strong> (and your app lock PIN, if you set one) to confirm.</li>
 </ol>
 <p>Your account is deleted immediately and permanently. Every device signed in to it is signed out at once.</p>
 <p>One detail, because it is the kind of thing a privacy policy should not round off. Your account and every record
@@ -732,8 +738,8 @@ connection at once and hides you from each other. Reports are reviewed within 24
 <p>Notifications never say what a message says. By default they say only “New message”, not who it is from. To see
 the sender's name, turn on <strong>Notification previews</strong> in the app's settings — the name is added on your
 phone, not sent by our server. A call notification shows who is calling. If notifications don't arrive, check that
-notifications for Hey are allowed in your phone's settings. On Android, this version of Hey can only notify you
-while the app is running; if Android has closed it, open Hey to catch up.</p>
+notifications for Hey are allowed in your phone's settings. On Android, notifications reach you when Hey is closed
+only if this Hey service has notifications set up; otherwise open Hey to catch up.</p>
 
 <h2>Lost your phone?</h2>
 <p>Sign in on a new phone with the same number. Your old messages <strong>cannot be moved to the new phone</strong>.
