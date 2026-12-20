@@ -183,8 +183,9 @@ struct DeleteAccountSheet: View {
     @State private var pin = ""
     @State private var error: String? = nil
     @State private var busy = false
+    @State private var cooling = false
 
-    private var ready: Bool { word.trimmingCharacters(in: .whitespaces) == "DELETE" && pin.count >= 4 && !busy }
+    private var ready: Bool { word.trimmingCharacters(in: .whitespaces) == "DELETE" && pin.count >= 4 && !busy && !cooling }
 
     var body: some View {
         ScrollView {
@@ -238,7 +239,9 @@ struct DeleteAccountSheet: View {
 
     private func delete() {
         guard ready else { return }
+        if coolDown(wrong: false) { return }
         guard model.appLock.checkPin(pin) else {
+            if coolDown(wrong: true) { return }
             Haptics.error()
             error = "That isn't your PIN."
             pin = ""
@@ -258,6 +261,23 @@ struct DeleteAccountSheet: View {
                 self.error = "Couldn't delete the account. Try again."
             }
         }
+    }
+
+    /// Night 2: during the stored PIN cool-down (`AppLock.cooldownRemaining`) nothing is checked — `checkPin` refuses
+    /// without looking, which used to read as "That isn't your PIN". The button waits and the line says how long.
+    private func coolDown(wrong: Bool) -> Bool {
+        let left = model.appLock.cooldownRemaining()
+        guard left > 0 else { return false }
+        Haptics.error()
+        error = PinCooldown.message(left, wrong: wrong)
+        pin = ""
+        cooling = true
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: UInt64(left * 1_000_000_000))
+            cooling = false
+            error = nil
+        }
+        return true
     }
 }
 
@@ -416,9 +436,10 @@ private struct WipeNowSheet: View {
     @State private var word = ""
     @State private var pin = ""
     @State private var error: String? = nil
+    @State private var cooling = false
 
     var body: some View {
-        let ready = word.trimmingCharacters(in: .whitespaces) == "WIPE" && pin.count >= 4
+        let ready = word.trimmingCharacters(in: .whitespaces) == "WIPE" && pin.count >= 4 && !cooling
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 SheetHeading("Wipe everything now?").padding(.horizontal, -HeySpace.gutter)
@@ -439,7 +460,8 @@ private struct WipeNowSheet: View {
                     }
                 FieldError(text: error)
                 HeyButton("Wipe everything", variant: .danger, enabled: ready, fullWidth: true) {
-                    if model.sosWipeNow(pin: pin) { dismiss() } else {
+                    if coolDown(wrong: false) { return }
+                    if model.sosWipeNow(pin: pin) { dismiss() } else if !coolDown(wrong: true) {
                         Haptics.error()
                         error = "That isn't your PIN."
                         pin = ""
@@ -450,6 +472,23 @@ private struct WipeNowSheet: View {
             .padding(.vertical, 16)
         }
         .scrollDismissesKeyboard(.interactively)
+    }
+
+    /// Night 2: during the stored PIN cool-down (`AppLock.cooldownRemaining`) nothing is checked — `checkPin` refuses
+    /// without looking, which used to read as "That isn't your PIN". The button waits and the line says how long.
+    private func coolDown(wrong: Bool) -> Bool {
+        let left = model.appLock.cooldownRemaining()
+        guard left > 0 else { return false }
+        Haptics.error()
+        error = PinCooldown.message(left, wrong: wrong)
+        pin = ""
+        cooling = true
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: UInt64(left * 1_000_000_000))
+            cooling = false
+            error = nil
+        }
+        return true
     }
 }
 
@@ -732,6 +771,7 @@ private struct ChangePinView: View {
     @State private var pin = ""
     @State private var first = ""
     @State private var error: String? = nil
+    @State private var cooling = false
 
     var body: some View {
         PinShell(
@@ -739,10 +779,10 @@ private struct ChangePinView: View {
             subtitle: step == 1 ? "4 to 6 digits." : nil,
             pin: pin,
             error: error,
-            onDigit: { d in if pin.count < 6 { pin.append(d); error = nil } },
+            onDigit: { d in if !cooling && pin.count < 6 { pin.append(d); error = nil } },
             onDelete: { if !pin.isEmpty { pin.removeLast() } },
             primary: step == 2 ? "Save PIN" : "Continue",
-            primaryEnabled: pin.count >= 4,
+            primaryEnabled: pin.count >= 4 && !cooling,
             onPrimary: next,
             onBiometric: nil
         )
@@ -754,7 +794,9 @@ private struct ChangePinView: View {
     private func next() {
         switch step {
         case 0:
-            if model.appLock.checkPin(pin) { step = 1; pin = "" } else { Haptics.error(); error = "Wrong PIN."; pin = "" }
+            if coolDown(wrong: false) { return }
+            if model.appLock.checkPin(pin) { step = 1; pin = "" }
+            else if !coolDown(wrong: true) { Haptics.error(); error = "Wrong PIN."; pin = "" }
         case 1:
             first = pin; pin = ""; step = 2
         default:
@@ -768,6 +810,23 @@ private struct ChangePinView: View {
                 pin = ""; first = ""; step = 1
             }
         }
+    }
+
+    /// Night 2: during the stored PIN cool-down (`AppLock.cooldownRemaining`) nothing is checked — `checkPin` refuses
+    /// without looking, which used to read as "That isn't your PIN". The button waits and the line says how long.
+    private func coolDown(wrong: Bool) -> Bool {
+        let left = model.appLock.cooldownRemaining()
+        guard left > 0 else { return false }
+        Haptics.error()
+        error = PinCooldown.message(left, wrong: wrong)
+        pin = ""
+        cooling = true
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: UInt64(left * 1_000_000_000))
+            cooling = false
+            error = nil
+        }
+        return true
     }
 }
 

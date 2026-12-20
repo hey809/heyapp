@@ -478,29 +478,33 @@ struct ChatView: View {
             if isSelf { return "Notes, links and files only your devices can read" }
             return "End-to-end encrypted with \(first)"
         }()
-        return Button {
-            if let uid = userId, !isSelf { model.open(.line(userId: uid)) }
-        } label: {
-            VStack(spacing: 2) {
-                HStack(spacing: 6) {
-                    Image(systemName: "lock.fill").font(.system(size: 10))
-                    Text(label).font(HeyFont.body(HeyType.caption)).multilineTextAlignment(.center)
-                }
-                .foregroundColor(HeyColors.slate)
-                if let alias {
-                    Text(alias).font(HeyFont.mono(HeyType.caption, relativeTo: .caption)).foregroundColor(HeyColors.ink).lineLimit(1)
-                }
+        let pill = VStack(spacing: 2) {
+            HStack(spacing: 6) {
+                Image(systemName: "lock.fill").font(.system(size: 10))
+                Text(label).font(HeyFont.body(HeyType.caption)).multilineTextAlignment(.center)
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
-            .background(RoundedRectangle(cornerRadius: 12).fill(HeyColors.surface.opacity(0.85)))
+            .foregroundColor(HeyColors.slate)
+            if let alias {
+                Text(alias).font(HeyFont.mono(HeyType.caption, relativeTo: .caption)).foregroundColor(HeyColors.ink).lineLimit(1)
+            }
         }
-        .buttonStyle(PressFadeStyle())
-        .disabled(isGroup || isSelf)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(RoundedRectangle(cornerRadius: 12).fill(HeyColors.surface.opacity(0.85)))
+        // Night 2: in a group or "Message yourself" the pill opens nothing, and as a disabled button VoiceOver
+        // announced it as "dimmed, button". There it is plain text now; only a one-to-one chat's pill is a button.
+        return Group {
+            if let uid = userId, !isSelf, !isGroup {
+                Button { model.open(.line(userId: uid)) } label: { pill }
+                    .buttonStyle(PressFadeStyle())
+                    .accessibilityHint("Opens the line page")
+            } else {
+                pill.accessibilityElement(children: .combine)
+            }
+        }
         .frame(maxWidth: .infinity)
         .padding(.horizontal, 24)
         .padding(.bottom, 4)
-        .accessibilityHint(isGroup || isSelf ? "" : "Opens the line page")
     }
 
     private func unreadStartId(_ list: [ChatItem]) -> Int? {
@@ -759,7 +763,8 @@ struct ChatView: View {
                         Button {
                             let t = text
                             text = ""
-                            model.sendText(t, to: ref, silent: true)
+                            // A failed send comes back into the composer (if nothing new was typed meanwhile).
+                            model.sendText(t, to: ref, silent: true, onFailure: { if text.isEmpty { text = t } })
                             Haptics.tap()
                             model.showToast("Sent without a notification")
                         } label: { Label("Send without notification", systemImage: "bell.slash") }
@@ -802,8 +807,10 @@ struct ChatView: View {
         guard !value.isEmpty else { return }
         // a slash command runs on this phone and is never sent (5.1 §4)
         if runSlash(value) { return }
-        model.sendText(value, to: ref)
         text = ""
+        // Night 2: a send that fails (offline, server error) used to lose the message behind a toast; it now comes
+        // back into the composer, unless something new has been typed there since.
+        model.sendText(value, to: ref, onFailure: { if text.isEmpty { text = value } })
         initialUnread = 0
         Haptics.tap()
     }
@@ -830,7 +837,7 @@ struct ChatView: View {
         case "/silent":
             if arg.isEmpty { text = "/silent " }
             else {
-                model.sendText(arg, to: ref, silent: true)
+                model.sendText(arg, to: ref, silent: true, onFailure: { if text.isEmpty { text = "/silent " + arg } })
                 Haptics.tap()
                 model.showToast("Sent without a notification")
             }

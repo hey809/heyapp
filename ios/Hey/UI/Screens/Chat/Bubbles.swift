@@ -125,7 +125,9 @@ struct LinkChips: View {
     let onCheck: (String) -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        // Night 2: each chip was a ~25 pt target; the tappable row is now 44 pt (the visible chip keeps its size, and
+        // the extra height stands in for the old 4 pt spacing).
+        VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(links.prefix(5).enumerated()), id: \.offset) { _, l in
                 let r = LinkAnalyser.analyse(l.url)
                 let host = r.unicodeHost.isEmpty ? r.scheme + ":" : r.unicodeHost
@@ -137,6 +139,8 @@ struct LinkChips: View {
                     .padding(.horizontal, 8)
                     .padding(.vertical, 5)
                     .background(RoundedRectangle(cornerRadius: 10).fill(onDark ? Color.white.opacity(0.10) : HeyColors.ground))
+                    .frame(minHeight: HeySpace.touch)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(PressFadeStyle())
                 .accessibilityLabel("\(r.verdict.label): \(host). Check this link before opening it.")

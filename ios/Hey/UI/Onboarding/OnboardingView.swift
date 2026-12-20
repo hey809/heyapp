@@ -730,7 +730,7 @@ struct VerificationFlowView: View {
      * to undo. So one screen comes first. It is a separate screen rather than a header above the camera on purpose:
      * `IdCheckView` draws a live preview in a `GeometryReader` and needs the height.
      *
-     * `IdCheckView` already says what happens to the photos ("Your ID number is never stored. The photos are deleted
+     * `IdCheckView` already says what happens to the photos ("Your full ID number is never stored. The photos are deleted
      * after the check."), so this says the three things it does not: what the seal buys, who sees it, the way out.
      */
     @ViewBuilder private var idStep: some View {
@@ -748,9 +748,9 @@ struct VerificationFlowView: View {
                             .fixedSize(horizontal: false, vertical: true)
                             .accessibilityAddTraits(.isHeader)
                         idPoint("checkmark.seal",
-                                "This is what the seal means. A document said this name is yours, so nobody can open a Hey account pretending to be you.")
+                                "This is what the seal means: a document showed this name is yours. Nobody else can get a seal with your document.")
                         idPoint("eye.slash",
-                                "Nobody else ever sees it. Other people see the seal beside your name and nothing else — not the photo, not the number, not your date of birth.")
+                                "Other people never see it — only the seal beside your name. If the automatic check is unsure, a person at Hey looks at the photos, which are kept encrypted for at most 7 days.")
                         idPoint("camera",
                                 "Next, Hey asks for the camera. You photograph the front of the document, and the back if it has one. You can pick a photo from your library instead.")
                         idPoint("clock.arrow.circlepath",

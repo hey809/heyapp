@@ -90,6 +90,8 @@ struct LockView: View {
             footer: "Forgot your PIN?",
             onFooter: { showForgot = true }
         )
+        // Night 2: the cool-down is kept with the failure count (AppLock), so it survives closing Hey — pick it up here.
+        .onAppear { startCooldown(wrong: false) }
         .task {
             guard canBio, !askedBiometrics else { return }
             askedBiometrics = true
@@ -98,25 +100,47 @@ struct LockView: View {
         .alert("Forgot your PIN?", isPresented: $showForgot) {
             Button("OK", role: .cancel) {}
         } message: {
-            Text("Hey keeps only a one-way hash of your PIN, so nobody can read it back — not Hey, not your server, not anyone who takes this phone. That's the point of it, and it's also why it can't be sent to you.\n\nThe way back is to delete Hey, install it again and sign in with your phone number. Your account, your profile and your connections come back. Your older messages don't: they were sealed to the keys on this phone, and a new install has new keys.")
+            Text("Hey keeps only a scrambled form of your PIN, on this phone, so it can't be shown or sent to you — not by Hey, not by your server.\n\nThe way back is to delete Hey, install it again and sign in with your phone number. Your account, your profile and your connections come back. Your older messages don't: they were sealed to the keys on this phone, and a new install has new keys.")
         }
     }
 
     private func tryPin() {
         guard !cooling else { return }
+        // During the cool-down `checkPin` refuses without looking, which would have read as "Wrong PIN".
+        if model.appLock.cooldownRemaining() > 0 {
+            pin = ""
+            startCooldown(wrong: false)
+            return
+        }
         if model.unlock(pin: pin) { return }
         UINotificationFeedbackGenerator().notificationOccurred(.error)
         pin = ""
-        let failed = model.appLock.failedAttempts
-        error = "Wrong PIN" + (failed >= 3 ? ". Wait a moment and try again." : ".")
-        if failed >= 3 {
-            cooling = true
-            let wait = 3.0 * Double(min(failed - 2, 10))
-            Task {
-                try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
-                cooling = false
+        if model.appLock.cooldownRemaining() > 0 { startCooldown(wrong: true) } else { error = "Wrong PIN." }
+    }
+
+    /// Runs the stored cool-down (if any): the keypad waits, and the line under the dots counts down "Wait N s".
+    private func startCooldown(wrong: Bool) {
+        guard !cooling, model.appLock.cooldownRemaining() > 0 else { return }
+        cooling = true
+        Task { @MainActor in
+            while true {
+                let left = model.appLock.cooldownRemaining()
+                if left <= 0 { break }
+                error = PinCooldown.message(left, wrong: wrong)
+                try? await Task.sleep(nanoseconds: UInt64(min(left, 1) * 1_000_000_000))
             }
+            cooling = false
+            error = nil
         }
+    }
+}
+
+/// Night 2: the words for the PIN cool-down (`AppLock.cooldownRemaining()`), shared by the lock screen and the sheets
+/// that ask for the PIN (Delete account, Wipe now, Change PIN).
+enum PinCooldown {
+    static func message(_ seconds: TimeInterval, wrong: Bool) -> String {
+        let n = max(1, Int(seconds.rounded(.up)))
+        return (wrong ? "Wrong PIN. " : "Too many wrong PINs. ") + "Wait \(n) s and try again."
     }
 }
 
