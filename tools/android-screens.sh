@@ -162,7 +162,7 @@ if [ "${HEY_CI_SERVER:-}" = "1" ]; then
           # A real conversation: Message yourself, type, send (sealed end to end like any other chat).
           if tap_text '^new chat$' && sleep 1 && tap_text '^message yourself$'; then
             shot chat-empty 3
-            if tap_text '^(message|type a message|write a message)'; then
+            if tap_text '^message$'; then
               adb shell input text 'Hello%sfrom%sthe%sCI%semulator'
               shot chat-typed 1
               tap_text '^send' && shot chat-sent 4
