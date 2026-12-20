@@ -308,7 +308,7 @@ struct WelcomeChoiceView: View {
                 .foregroundColor(HeyColors.ink)
                 .accessibilityAddTraits(.isHeader)
             ServerRow(server: model.server) { model.editServer() }
-            Text("Hey only works with people who have verified who they are. Nothing is shared that you didn't accept.")
+            Text("Hey shows who has verified who they are. Nothing is shared that you didn't accept.")
                 .font(HeyFont.body(15))
                 .foregroundColor(HeyColors.slate)
                 .fixedSize(horizontal: false, vertical: true)
