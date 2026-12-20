@@ -650,7 +650,9 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Step 2: check the code (or skip with the test code). The ticked box is recorded with it (8.0 §A). */
     fun verify(code: String) {
-        if (busy) return
+        // Only on the code step: a late second send of a used code would put "Wrong code" on the next step (seen on
+        // iOS, 20 Dec, where the hidden code field re-fired after "Fill in").
+        if (busy || stage != Stage.VERIFY) return
         // 8.0 §A: the box must be ticked before an account is created or entered. The screens disable Continue, so
         // this is the backstop (a stale "Skip for now", a resend, a race) rather than the thing the person sees.
         if (!termsAccepted) { error = Terms.blockedReason(accepted = false, ready = true); return }

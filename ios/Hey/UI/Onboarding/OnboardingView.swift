@@ -479,6 +479,8 @@ private struct CountryPickerSheet: View {
 struct VerifyCodeView: View {
     @EnvironmentObject private var model: AppModel
     @State private var code = ""
+    /// The code last sent to the server, so the same one is never sent twice.
+    @State private var sent: String?
     @State private var seconds = 30
     @FocusState private var focused: Bool
     private let length = 6
@@ -569,7 +571,7 @@ struct VerifyCodeView: View {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { focused = true }
         }
         .onReceive(ticker) { _ in if seconds > 0 { seconds -= 1 } }
-        .onChange(of: model.error) { e in if e != nil { code = "" } }
+        .onChange(of: model.error) { e in if e != nil { code = ""; sent = nil } }
     }
 
     private var shownPhone: String {
@@ -579,7 +581,10 @@ struct VerifyCodeView: View {
     }
 
     private func submit(_ value: String) {
-        guard !model.busy, value.count >= length else { return }
+        // Once per code: the hidden one-time-code field can hand the same six digits back after "Fill in" or an
+        // SMS autofill, and a second send of a code already used came back as "Wrong code" on the profile step.
+        guard !model.busy, value.count >= length, value != sent else { return }
+        sent = value
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         model.verify(code: value)
     }

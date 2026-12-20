@@ -34,6 +34,10 @@ final class SignUpWalkTests: XCTestCase {
 
         // Demo servers return the code: "Fill in" submits it.
         tap(["Fill in", "Skip for now"], "code", wait: 15)
+        // 20 Dec: the code was sent twice (the hidden field re-fired after the first verify), so the profile step
+        // opened under a red "Wrong code". Nothing on the next screen may say the code was wrong.
+        let wrong = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Wrong code'")).firstMatch
+        XCTAssertFalse(wrong.waitForExistence(timeout: 3), "The profile step shows a wrong-code error after a right code")
 
         // Profile.
         type(into: "Full name", "Ravi Menon")

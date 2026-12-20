@@ -616,7 +616,8 @@ final class AppModel: ObservableObject {
 
     /// Code step: checks the code (or the demo code).
     func verify(code: String) {
-        guard !busy else { return }
+        // Only on the code step: a late second send (after sign-in moved on) would put "Wrong code" on the next step.
+        guard !busy, stage == .verify else { return }
         error = nil
         busy = true
         Task { [self] in
