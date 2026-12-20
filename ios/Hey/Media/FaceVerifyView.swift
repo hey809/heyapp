@@ -535,7 +535,9 @@ struct FaceCheckView: View {
         VStack(spacing: 6) {
             switch flow.phase {
             case .ready:
-                title(consented ? "Ready when you are" : "Face check")
+                // Night 2: no "Face check" here before consent — every screen that shows this view already has that
+                // heading above it (sign-up step, Settings → Verification, the face gate's top bar).
+                if consented { title("Ready when you are") }
                 sub("You'll follow \(flow.challenges.isEmpty ? "a few" : "\(flow.challenges.count)") short prompts. Good light, no hat or sunglasses.")
                 if let h = flow.hint, consented, camera.state == .running, h != "Starting the camera…" { sub(h, warn: true) }
             case .starting:

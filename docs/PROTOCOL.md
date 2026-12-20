@@ -175,11 +175,33 @@ Keep the previous `spk.sk` for 14 days to decrypt late envelopes; drop older one
   decrypted client-side.
 - Attachments: `POST /api/attachments` unchanged in shape; the server stores whatever bytes it gets with
   `content_type = application/octet-stream`.
+- **Idempotent sends (night 2, wave 3).** Both send endpoints take an optional `"client_id"`: 8–64 characters of
+  `A-Za-z0-9_-` (the apps send a UUID without dashes), made once per outgoing message and kept for all of its retries.
+  Within 24 h the server answers a repeat of the same `client_id` by the same sender for the same chat and kind with
+  the message it already stored (nothing is stored twice); the same id for something else, or an id older than 24 h,
+  is 409. Clients: keys out of date (400 "Missing a device") → refresh and resend with the same id, once; no answer at
+  all (network failure) → resend once after 1.5 s with the same id; 409 → a new id, once; anything else → give up.
+  iOS `Core/Net/SendAttempt.swift`, Android `net/SendAttempt.kt`.
 - Everything else (read, typing, delete-for-everyone, opened, flag camera, calls, presence, groups admin) is unchanged.
 
 ### 5.3 WebSocket delivery
 Sockets are keyed by (user, device). A `message` / `group_message` event goes to every socket of a user, each with
 its own device's envelope. Other events are unchanged.
+
+**The token (night 2, first audit M3).** A token in the URL ends up in proxy and server logs, so `/api/ws` takes it, in
+order of preference:
+1. in the handshake's `Sec-WebSocket-Protocol: hey.v1, hey.token.<token>` — the server answers with `hey.v1` only and
+   never echoes the token (what both apps send now);
+2. with no token in the handshake, in the FIRST frame `{"type":"auth","token":"<token>"}` within 10 s — answered with
+   `{"type":"auth_ok"}`, or closed with 4401 (session ended) / 4403 (suspended);
+3. `?token=<token>` in the URL — still accepted for older clients.
+
+A socket opened with a token whose version has since been replaced (the identity re-registered, a fresh sign-in) is
+closed with 4401. Clients that opened it with a token they have since replaced just reconnect with the current one.
+
+**Linking a browser.** Besides `GET /api/devices/link/{link_id}`, the browser may poll with
+`POST /api/devices/link/status {"link_id": "<id>"}` (same answer), so the link id — a bearer secret until its token
+is collected — stays out of URLs.
 
 ### 5.4 Switch-over
 On first start of server v5 (`app.version = 5.0.0`) a one-time migration **deletes all messages, group messages

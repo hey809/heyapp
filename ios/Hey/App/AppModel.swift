@@ -239,6 +239,7 @@ final class AppModel: ObservableObject {
     private var burstTask: Task<Void, Never>?
     private var burstCount = 0
     private var burstName: String?
+    private var burstIsGroup = false
     private var lastTypingSent = Date.distantPast
     private var lastMarked: [String: Int] = [:]
     private var lastPlaceCheck = Date.distantPast
@@ -2361,7 +2362,7 @@ final class AppModel: ObservableObject {
             let gid = m.groupId
             Task { [self] in
                 // Never the text (5.1 §3); nothing at all for /silent.
-                if await openNow(m).plain?.silent != true { notifyIncoming(group(gid)?.name ?? "Group", threadId: gid) }
+                if await openNow(m).plain?.silent != true { notifyIncoming(group(gid)?.name ?? "Group", threadId: gid, isGroup: true) }
             }
         }
     }
@@ -2797,8 +2798,9 @@ final class AppModel: ObservableObject {
     }
 
     /// The in-app pop-up for a new message from `name`: "New message" / "3 new messages".
-    private func notifyIncoming(_ name: String, threadId: String? = nil) {
+    private func notifyIncoming(_ name: String, threadId: String? = nil, isGroup: Bool = false) {
         burstName = (burstCount == 0 || burstName == name) ? name : nil
+        burstIsGroup = isGroup
         burstCount += 1
         burstTask?.cancel()
         burstTask = Task { [weak self] in
@@ -2807,10 +2809,14 @@ final class AppModel: ObservableObject {
             self.burstCount = 0
             self.burstName = nil
         }
-        let what = burstCount == 1 ? "New message" : "\(burstCount) new messages"
         // In foreground: show a toast. In background (or chat not open): post a local notification with sound.
         if UIApplication.shared.applicationState == .active {
-            if notifyMode == .sender, let sender = burstName { showToast("\(sender) · \(what)") } else { showToast(what) }
+            // Night 2 (IncomingToast, as Android): who it's from only if the setting allows names; none over the list
+            // that holds the chat (its row has just changed in front of the person).
+            let listShowing = path.isEmpty && tab == (isGroup ? .groups : .chats)
+            guard IncomingToast.shown(listShowing: listShowing) else { return }
+            let shownName = burstName.map { isGroup ? $0 : firstName($0) }
+            showToast(IncomingToast.text(count: burstCount, name: shownName, isGroup: burstIsGroup, showNames: notifyMode == .sender))
         } else {
             PushCenter.shared.postLocalNotification(threadId: threadId)
         }

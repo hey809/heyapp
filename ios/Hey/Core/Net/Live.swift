@@ -145,6 +145,9 @@ final class Live: NSObject, URLSessionWebSocketDelegate, @unchecked Sendable {
     private let urlProvider: () -> URL?
 
     private var task: URLSessionWebSocketTask?
+    /// Night 2: the URL (with its token) the current socket was opened for — the token no longer travels in the URL
+    /// itself, so the replaced-token rule compares against this.
+    private var openedWith: URL?
     private var want = false
     private var attempts = 0
     private var retryItem: DispatchWorkItem?
@@ -224,7 +227,13 @@ final class Live: NSObject, URLSessionWebSocketDelegate, @unchecked Sendable {
 
     private func connect() {
         guard want, task == nil, let url = urlProvider() else { return }
-        let t = session.webSocketTask(with: url)
+        openedWith = url
+        let t: URLSessionWebSocketTask
+        if let h = Self.handshake(for: url) {
+            t = session.webSocketTask(with: h.url, protocols: h.protocols) // Night 2: the token off the URL
+        } else {
+            t = session.webSocketTask(with: url)
+        }
         t.maximumMessageSize = 8 * 1024 * 1024
         task = t
         t.resume()
@@ -287,6 +296,20 @@ final class Live: NSObject, URLSessionWebSocketDelegate, @unchecked Sendable {
      * that has since been replaced (the sign-in token, before the keys were registered) is just reopened with the
      * current one — never a reason to check the session, let alone sign out.
      */
+    /**
+     * Night 2 (first audit M3; server `ws.py`): the token goes in `Sec-WebSocket-Protocol: hey.v1, hey.token.<token>`
+     * (the server answers `hey.v1` and never echoes the token), not in `?token=`, where it ended up in proxy and
+     * server logs. `url` is what `Api.webSocketURL` gives (with `?token=`); nil when it has no token.
+     */
+    static func handshake(for url: URL) -> (url: URL, protocols: [String])? {
+        guard var comps = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              let token = comps.queryItems?.first(where: { $0.name == "token" })?.value, !token.isEmpty else { return nil }
+        comps.queryItems = comps.queryItems?.filter { $0.name != "token" }
+        if comps.queryItems?.isEmpty == true { comps.queryItems = nil }
+        guard let bare = comps.url else { return nil }
+        return (bare, ["hey.v1", "hey.token.\(token)"])
+    }
+
     static func refusalCounts(refused: Bool, openedWith: URL?, current: URL?) -> Bool {
         refused && openedWith == current
     }
@@ -302,7 +325,7 @@ final class Live: NSObject, URLSessionWebSocketDelegate, @unchecked Sendable {
         task = nil
         stopPing()
         _isOpen = false
-        let rejected = Self.refusalCounts(refused: refused, openedWith: t.originalRequest?.url, current: urlProvider())
+        let rejected = Self.refusalCounts(refused: refused, openedWith: openedWith, current: urlProvider())
         continuation.yield(.closed(rejected: rejected))
         if Self.reopenAtOnce(refused: refused, countsAsSessionEnd: rejected, alreadyReopened: reopenedAtOnce) {
             reopenedAtOnce = true // a replaced token: reopen now with the current one — once; after that, the backoff

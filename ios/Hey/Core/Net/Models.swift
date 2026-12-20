@@ -462,6 +462,8 @@ struct MessageIn: Codable {
     var envelopes: [Envelope]
     /// Scheduled send (5.1 §7); nil = now.
     var deliverAt: Date?
+    /// Night 2, wave 3: this message's own id, the same on every retry (`SendAttempt`); nil fields are left out.
+    var clientId: String? = nil
 }
 
 /// `POST /api/messages/read`.
@@ -654,6 +656,8 @@ struct GroupMessageIn: Codable {
     var attachmentId: String?
     var envelopes: [Envelope]
     var deliverAt: Date?
+    /// Night 2, wave 3: as `MessageIn.clientId`.
+    var clientId: String? = nil
 }
 
 /// `POST /api/groups/{id}/members`.

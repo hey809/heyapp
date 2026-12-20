@@ -304,6 +304,7 @@ actor E2ee {
                     deliverAt: Date? = nil) async throws -> (message: Message, recipientDevices: [DeviceKeys]) {
         guard let my = keys.owner else { throw ApiError("Sign in again to send messages.") }
         var retry = false
+        let attempt = SendAttempt() // Night 2, wave 3: one client_id for every try of this message
         while true {
             let targets: [VerifiedBundle]
             if userId == my {
@@ -317,15 +318,18 @@ actor E2ee {
             let envelopes = try seal(plain, to: targets)
             do {
                 let m = try await api.send(MessageIn(to: userId, kind: kind, attachmentId: attachmentId,
-                                                     envelopes: envelopes, deliverAt: deliverAt))
+                                                     envelopes: envelopes, deliverAt: deliverAt, clientId: attempt.clientId))
                 return (m, targets[0].devices)
             } catch let e as ApiError {
                 if e.code == 400 && e.message.contains("hasn't opened the new Hey") {
                     throw ApiError(e.message, code: Self.noDevicesCode)
                 }
-                if retry || !e.keysOutdated { throw e }
-                retry = true
-                bundles.invalidate()
+                switch attempt.afterFailure(code: e.code, keysOutdated: e.keysOutdated) {
+                case .giveUp: throw e
+                case .refreshKeys: retry = true; bundles.invalidate()
+                case .sameId: try await Task.sleep(nanoseconds: SendAttempt.networkRetryDelay)
+                case .newId: break
+                }
             }
         }
     }
@@ -333,17 +337,22 @@ actor E2ee {
     /// §3: one envelope per certified device of every current member (mine included), fetched fresh for each send.
     func sendGroup(groupId: String, kind: String, attachmentId: String?, plain: Plain, deliverAt: Date? = nil,
                    members: Set<String>? = nil) async throws -> GroupMessage {
-        var retry = false
+        let attempt = SendAttempt() // Night 2, wave 3: one client_id for every try of this message
         while true {
             let all = try await groupBundles(groupId)
             let targets = members.map { Self.onlyMembers(all, members: $0, me: keys.owner) } ?? all
             let envelopes = try seal(plain, to: targets)
             do {
                 return try await api.sendGroupMessage(id: groupId, GroupMessageIn(kind: kind, attachmentId: attachmentId,
-                                                                                    envelopes: envelopes, deliverAt: deliverAt))
+                                                                                    envelopes: envelopes, deliverAt: deliverAt,
+                                                                                    clientId: attempt.clientId))
             } catch let e as ApiError {
-                if retry || !e.keysOutdated { throw e }
-                retry = true
+                switch attempt.afterFailure(code: e.code, keysOutdated: e.keysOutdated) {
+                case .giveUp: throw e
+                case .refreshKeys: break // group bundles are fetched fresh on every try
+                case .sameId: try await Task.sleep(nanoseconds: SendAttempt.networkRetryDelay)
+                case .newId: break
+                }
             }
         }
     }

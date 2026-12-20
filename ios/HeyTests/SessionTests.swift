@@ -462,6 +462,73 @@ final class SessionTests: XCTestCase {
         XCTAssertFalse(Live.reopenAtOnce(refused: true, countsAsSessionEnd: true, alreadyReopened: false), "a real refusal: backoff")
         XCTAssertFalse(Live.reopenAtOnce(refused: false, countsAsSessionEnd: false, alreadyReopened: false), "an ordinary drop: backoff")
     }
+
+    // ---- idempotent sends (wave 3; Android net/SendAttempt.kt) ----
+
+    func testASendKeepsItsIdAcrossRetriesAndGetsANewOneOnlyFor409() {
+        var n = 0
+        let a = SendAttempt(makeId: { n += 1; return "id\(n)aaaa" })
+        XCTAssertEqual(a.clientId, "id1aaaa")
+        XCTAssertEqual(a.afterFailure(code: 400, keysOutdated: true), .refreshKeys)
+        XCTAssertEqual(a.clientId, "id1aaaa", "nothing was stored: same id")
+        XCTAssertEqual(a.afterFailure(code: 0, keysOutdated: false), .sameId)
+        XCTAssertEqual(a.clientId, "id1aaaa", "the first may have landed: the server answers a repeat with it")
+        XCTAssertEqual(a.afterFailure(code: 0, keysOutdated: false), .giveUp, "only once")
+        XCTAssertEqual(a.afterFailure(code: 409, keysOutdated: false), .newId)
+        XCTAssertEqual(a.clientId, "id2aaaa")
+        XCTAssertEqual(a.afterFailure(code: 409, keysOutdated: false), .giveUp)
+        XCTAssertEqual(SendAttempt().afterFailure(code: 500, keysOutdated: false), .giveUp)
+        let id = SendAttempt.uuid()
+        XCTAssertEqual(id.count, 32)
+        XCTAssertTrue(id.allSatisfy { $0.isHexDigit }, "within the server's 8-64 [A-Za-z0-9_-]")
+    }
+
+    func testTheClientIdTravelsWithTheSendAndIsLeftOutWhenNil() throws {
+        let withId = String(decoding: try Api.encoder.encode(MessageIn(to: "u", kind: "text", attachmentId: nil, envelopes: [],
+                                                                       deliverAt: nil, clientId: "abc12345")), as: UTF8.self)
+        XCTAssertTrue(withId.contains("\"client_id\":\"abc12345\""), withId)
+        let without = String(decoding: try Api.encoder.encode(GroupMessageIn(kind: "text", attachmentId: nil, envelopes: [], deliverAt: nil)), as: UTF8.self)
+        XCTAssertFalse(without.contains("client_id"), without)
+    }
+
+    // ---- the socket token goes in the subprotocol, not the URL (first audit M3) ----
+
+    func testTheSocketTokenTravelsAsASubprotocolAndNotInTheURL() throws {
+        let api = Api(base: "https://hey.test", token: "eyJh.bGc.iOi-J_IUz")
+        let url = try XCTUnwrap(api.webSocketURL())
+        let h = try XCTUnwrap(Live.handshake(for: url))
+        XCTAssertEqual(h.url.absoluteString, "wss://hey.test/api/ws")
+        XCTAssertFalse(h.url.absoluteString.contains("token"))
+        XCTAssertEqual(h.protocols, ["hey.v1", "hey.token.eyJh.bGc.iOi-J_IUz"])
+        XCTAssertNil(Live.handshake(for: URL(string: "wss://hey.test/api/ws")!), "no token: nothing to put anywhere")
+    }
+
+    // ---- the in-app pop-up (Android notify/IncomingToast.kt) ----
+
+    func testTheInAppPopUpNamesTheSenderOnlyWhenAllowed() {
+        XCTAssertEqual(IncomingToast.text(count: 1, name: "Meera", isGroup: false, showNames: true), "New message from Meera")
+        XCTAssertEqual(IncomingToast.text(count: 3, name: "Meera", isGroup: false, showNames: true), "3 new messages from Meera")
+        XCTAssertEqual(IncomingToast.text(count: 1, name: "Family", isGroup: true, showNames: true), "New message in Family")
+        XCTAssertEqual(IncomingToast.text(count: 1, name: "Meera", isGroup: false, showNames: false), "New message",
+                       "the default setting puts no names on the screen")
+        XCTAssertEqual(IncomingToast.text(count: 2, name: nil, isGroup: false, showNames: true), "2 new messages", "mixed senders")
+        XCTAssertFalse(IncomingToast.shown(listShowing: true))
+        XCTAssertTrue(IncomingToast.shown(listShowing: false))
+    }
+
+    // ---- my number on the profile (moved from ProfileScreens.swift to be tested) ----
+
+    func testMyNumberIsShownWithItsCountryCodeSetApart() {
+        let codes = ["+91", "+1", "+44", "+971"]
+        XCTAssertEqual(displayPhone("+919000000002", dialCodes: codes), "+91 90000 00002")
+        XCTAssertEqual(displayPhone("+447700900123", dialCodes: codes), "+44 7700900123")
+        XCTAssertEqual(displayPhone("+971501234567", dialCodes: codes), "+971 501234567", "the longest code that fits")
+        XCTAssertEqual(displayPhone("+15551234567", dialCodes: codes), "+1 5551234567")
+        XCTAssertEqual(displayPhone("+919000000002", dialCodes: []), "+919000000002", "no country list yet: as it is")
+        XCTAssertEqual(displayPhone("9000000002", dialCodes: codes), "9000000002", "not +digits: as it is")
+        XCTAssertEqual(displayPhone("+91", dialCodes: codes), "+91", "a code alone is not split off")
+        XCTAssertEqual(displayPhone("+91 9000", dialCodes: codes), "+91 9000", "not plain digits: as it is")
+    }
 }
 
 /// A server stand-in for `Api`'s URLSession: records the last request and answers with `answer`.

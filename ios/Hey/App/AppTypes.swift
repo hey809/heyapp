@@ -83,6 +83,24 @@ enum LiveRule {
     static func keepOpenInBackground(callActive: Bool, callPending: Bool) -> Bool { callActive || callPending }
 }
 
+/**
+ * Night 2 (Android `notify/IncomingToast.kt`): the in-app pop-up for new messages while Hey is open. It says who it is
+ * from — "New message from Meera", "New message in Family", "3 new messages from Meera" — only when the notification
+ * setting allows names (`NotifyMode.sender`); with the default it stays "New message", a promise not to put names on
+ * the screen. Not shown while the list holding that chat is on screen (the chat list for a person, the groups list
+ * for a group): its row has already changed in front of the person.
+ */
+enum IncomingToast {
+    /// `count` messages in this burst; `name`: the one person's first name or the one group's name, nil when mixed.
+    static func text(count: Int, name: String?, isGroup: Bool, showNames: Bool) -> String {
+        let what = count <= 1 ? "New message" : "\(count) new messages"
+        guard showNames, let name, !name.trimmingCharacters(in: .whitespaces).isEmpty else { return what }
+        return isGroup ? "\(what) in \(name)" : "\(what) from \(name)"
+    }
+
+    static func shown(listShowing: Bool) -> Bool { !listShowing }
+}
+
 enum SignUpStep {
     /// How many steps a new account takes.
     static let total = 3
@@ -292,3 +310,21 @@ let placeRadii: [Int] = [100, 500, 2000]
 
 /// 100 → "100 m", 2000 → "2 km".
 func radiusLabel(_ m: Int) -> String { (m >= 1000 && m % 1000 == 0) ? "\(m / 1000) km" : "\(m) m" }
+
+/**
+ * Wave 3 (CI walk-36: "+919000000002"): my number with its country code set apart — "+91 90000 00002". The code is
+ * the longest of the country list's dial codes (1–3 digits) that starts the number; ITU country codes never start
+ * one another, so at most one fits. An Indian 10-digit number is grouped 5 + 5 as on the code step; any other number
+ * keeps its digits together after the code. No list yet, no match, or not "+digits": shown as it is.
+ */
+func displayPhone(_ phone: String, dialCodes: [String]) -> String {
+    guard phone.hasPrefix("+") else { return phone }
+    let digits = String(phone.dropFirst())
+    guard !digits.isEmpty, digits.allSatisfy({ $0.isASCII && $0.isNumber }) else { return phone }
+    let codes = Set(dialCodes.map { String($0.filter { $0.isASCII && $0.isNumber }) }.filter { (1...3).contains($0.count) })
+    guard let code = (1...3).reversed().map({ String(digits.prefix($0)) }).first(where: { codes.contains($0) && $0.count < digits.count })
+    else { return phone }
+    let rest = digits.dropFirst(code.count)
+    if code == "91" && rest.count == 10 { return "+91 \(rest.prefix(5)) \(rest.dropFirst(5))" }
+    return "+\(code) \(rest)"
+}
