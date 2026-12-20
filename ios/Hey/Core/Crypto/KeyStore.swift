@@ -119,6 +119,8 @@ final class KeyStore: @unchecked Sendable {
     private static let tofuAccount = "tofu"
     /// 8.1: the view-once photos this phone has opened (see `viewOnceOpened`).
     private static let viewOnceAccount = "viewonce-opened"
+    /// Night 2: `contextSince` (device id → unix ms).
+    private static let contextAccount = "context-since"
     /// 8.1: how many opened view-once ids are kept (the newest; ids only grow). Thousands of view-once photos to one
     /// person on one phone is far past real use, and it keeps the Keychain item small.
     static let defaultViewOnceLimit = 5000
@@ -128,6 +130,8 @@ final class KeyStore: @unchecked Sendable {
     private var device: DeviceState?
     private var tofu: [String: Line] = [:]
     private var viewOnce: Set<Int> = []
+    /// Night 2: per sending device, the earliest sealed `sent_at` at which it sealed a chat context (`ChatContext.judge`).
+    private var contextSince: [String: Int64] = [:]
     /// See `defaultViewOnceLimit`; smaller in tests.
     let viewOnceLimit: Int
     private var loaded = false
@@ -150,11 +154,26 @@ final class KeyStore: @unchecked Sendable {
     private func loadLocked() {
         if loaded { return }
         let d = store.read(Self.deviceAccount), t = store.read(Self.tofuAccount), v = store.read(Self.viewOnceAccount)
-        if d == .unavailable || t == .unavailable || v == .unavailable { return }
+        let cx = store.read(Self.contextAccount)
+        if d == .unavailable || t == .unavailable || v == .unavailable || cx == .unavailable { return }
         loaded = true
         if let d = d.data { device = try? JSONDecoder().decode(DeviceState.self, from: d) }
         if let t = t.data { tofu = (try? JSONDecoder().decode([String: Line].self, from: t)) ?? [:] }
         if let v = v.data { viewOnce = Set((try? JSONDecoder().decode([Int].self, from: v)) ?? []) }
+        if let cx = cx.data { contextSince = (try? JSONDecoder().decode([String: Int64].self, from: cx)) ?? [:] }
+    }
+
+    /// Night 2: the earliest sealed time device `device` was seen sealing a chat context, or nil.
+    func contextSince(device: String) -> Int64? { locked { contextSince[device] } }
+
+    /// Night 2: remembers it (kept in the Keychain with the keys; at most 2,000 devices, the newest kept).
+    func setContextSince(device: String, sentAt: Int64) {
+        locked {
+            guard contextSince[device] != sentAt else { return }
+            contextSince[device] = sentAt
+            if contextSince.count > 2000, let oldest = contextSince.min(by: { $0.value < $1.value })?.key { contextSince[oldest] = nil }
+            if let d = try? JSONEncoder().encode(contextSince) { store.set(d, for: Self.contextAccount) }
+        }
     }
 
     /// Night 2: the Keychain can't be read yet (the phone hasn't been unlocked since it started).
@@ -224,6 +243,8 @@ final class KeyStore: @unchecked Sendable {
             device = DeviceState(owner: userId, signPk: HeyCrypto.b64(sign.pk), signSk: HeyCrypto.b64(sign.sk),
                                  spkId: 1, spkPk: HeyCrypto.b64(spk.pk), spkSk: HeyCrypto.b64(spk.sk), spkAt: now)
             tofu = [:]
+            contextSince = [:] // Night 2: goes with the TOFU table
+            store.remove(Self.contextAccount)
             idxCache = nil
             saveDeviceLocked()
             saveTofuLocked()
@@ -373,6 +394,7 @@ final class KeyStore: @unchecked Sendable {
             device = nil
             tofu = [:]
             viewOnce = []
+            contextSince = [:]
             idxCache = nil
             store.removeAll()
         }

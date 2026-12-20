@@ -388,6 +388,61 @@ final class SessionTests: XCTestCase {
         StubServer.answer = { _ in (401, Data(#"{"detail":"Not signed in"}"#.utf8)) }
         do { _ = try await a.me(); XCTFail("expected a 401") } catch let e as ApiError { XCTAssertTrue(e.isUnauthorized) }
     }
+
+    // ---- per-device context rule (V-pass item 3; Android does the same) ----
+
+    /// Once a sending device has been seen sealing `to` / `g`, a message from it WITHOUT them, sealed at or after that
+    /// time, can't be genuine: the server can't strip a sealed field, so it would be a message with no context passed
+    /// off as new. Devices never seen sending a context are still accepted (clients from before night 2).
+    func testAContextLessMessageFromADeviceThatSendsContextIsRefused() {
+        let withCtx = ChatContext.direct(recipientId: "bob").sealed(into: Plain(t: "text", text: "a", sentAt: 1_000))
+        let noCtx = { (t: Int64) in Plain(t: "text", text: "b", sentAt: t) }
+        // never seen with a context: accepted, nothing to remember
+        XCTAssertEqual(ChatContext.judge(noCtx(5_000), filed: .direct(recipientId: "bob"), deviceSince: nil),
+                       .init(shown: true, since: nil))
+        // first context seen: shown, and the time is remembered
+        XCTAssertEqual(ChatContext.judge(withCtx, filed: .direct(recipientId: "bob"), deviceSince: nil),
+                       .init(shown: true, since: 1_000))
+        // an earlier context lowers the remembered time
+        XCTAssertEqual(ChatContext.judge(withCtx, filed: .direct(recipientId: "bob"), deviceSince: 3_000),
+                       .init(shown: true, since: 1_000))
+        // a context-less message from before that time: an old client's message, shown
+        XCTAssertEqual(ChatContext.judge(noCtx(999), filed: .group("family"), deviceSince: 1_000), .init(shown: true, since: 1_000))
+        // at or after it: refused
+        XCTAssertEqual(ChatContext.judge(noCtx(1_000), filed: .group("family"), deviceSince: 1_000), .init(shown: false, since: 1_000))
+        XCTAssertEqual(ChatContext.judge(noCtx(9_000), filed: .direct(recipientId: "bob"), deviceSince: 1_000), .init(shown: false, since: 1_000))
+        // a context for another chat: refused, but the device still counts as one that sends contexts
+        XCTAssertEqual(ChatContext.judge(withCtx, filed: .direct(recipientId: "carol"), deviceSince: nil), .init(shown: false, since: 1_000))
+    }
+
+    func testTheDeviceContextTimesAreKeptWithTheKeysAndForgottenWithThem() throws {
+        let store = MemorySecretStore()
+        let ks = KeyStore(store: store)
+        _ = try ks.ensureKeys(userId: "me")
+        XCTAssertNil(ks.contextSince(device: "dev-a"))
+        ks.setContextSince(device: "dev-a", sentAt: 2_000)
+        XCTAssertEqual(KeyStore(store: store).contextSince(device: "dev-a"), 2_000, "kept across starts")
+        ks.wipe()
+        XCTAssertNil(KeyStore(store: store).contextSince(device: "dev-a"))
+    }
+
+    // ---- the PIN wait can't be skipped by moving the clock forward (V5) ----
+
+    func testMovingTheClockForwardDoesNotShortenThePinWait() {
+        let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+        // 5 misses → 30 s. The wall clock says an hour passed, the phone's uptime says 10 s: 20 s left.
+        XCTAssertEqual(AppLock.cooldown(failed: 5, lastFailedAt: t0, now: t0.addingTimeInterval(3600),
+                                        failedUptime: 100, uptimeNow: 110), 20)
+        // both agree: as before
+        XCTAssertEqual(AppLock.cooldown(failed: 5, lastFailedAt: t0, now: t0.addingTimeInterval(10),
+                                        failedUptime: 100, uptimeNow: 110), 20)
+        // uptime went backwards: the phone restarted — the full wait again
+        XCTAssertEqual(AppLock.cooldown(failed: 5, lastFailedAt: t0, now: t0.addingTimeInterval(3600),
+                                        failedUptime: 5_000, uptimeNow: 40), 30)
+        // no uptime stored (a failure from before this version): wall clock only, as before
+        XCTAssertEqual(AppLock.cooldown(failed: 5, lastFailedAt: t0, now: t0.addingTimeInterval(10),
+                                        failedUptime: nil, uptimeNow: 110), 20)
+    }
 }
 
 /// A server stand-in for `Api`'s URLSession: records the last request and answers with `answer`.

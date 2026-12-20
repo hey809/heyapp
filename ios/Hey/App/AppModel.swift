@@ -1769,18 +1769,32 @@ final class AppModel: ObservableObject {
      * before night 2 carry no context and are shown as before (`ChatContext`).
      */
     private func inContext(_ o: Opened, _ m: Message, notice: Bool) -> Opened {
-        guard let p = o.plain, !ChatContext.agrees(p, with: .direct(recipientId: m.recipientId)) else { return o }
-        if notice {
-            let other = m.senderId == me?.id ? m.recipientId : m.senderId
-            addNotice("u:\(other)", Self.movedNotice, danger: true)
+        guard inContext(o, filed: .direct(recipientId: m.recipientId), fromDevice: m.envelope?.fromDev) else {
+            if notice {
+                let other = m.senderId == me?.id ? m.recipientId : m.senderId
+                addNotice("u:\(other)", Self.movedNotice, danger: true)
+            }
+            return .failed
         }
-        return .failed
+        return o
     }
 
     private func inContext(_ o: Opened, _ m: GroupMessage, notice: Bool) -> Opened {
-        guard let p = o.plain, !ChatContext.agrees(p, with: .group(m.groupId)) else { return o }
-        if notice { addNotice("g:\(m.groupId)", Self.movedNotice, danger: true) }
-        return .failed
+        guard inContext(o, filed: .group(m.groupId), fromDevice: m.envelope?.fromDev) else {
+            if notice { addNotice("g:\(m.groupId)", Self.movedNotice, danger: true) }
+            return .failed
+        }
+        return o
+    }
+
+    /// Night 2: `ChatContext.judge` for the sending device, remembering when it was first seen sealing a context.
+    private func inContext(_ o: Opened, filed: ChatContext, fromDevice: String?) -> Bool {
+        guard let p = o.plain else { return true }
+        guard let dev = fromDevice, !dev.isEmpty else { return ChatContext.agrees(p, with: filed) }
+        let known = keyStore.contextSince(device: dev)
+        let v = ChatContext.judge(p, filed: filed, deviceSince: known)
+        if let since = v.since, since != known { keyStore.setContextSince(device: dev, sentAt: since) }
+        return v.shown
     }
 
     /// Night 2 (N2-M3): the red row for a message the server moved here from another chat.
@@ -3026,7 +3040,10 @@ final class AppModel: ObservableObject {
                 let key = (o.groupId != nil ? "g:" : "m:") + "\(o.id)"
                 var plain = opened[key]
                 if plain == nil {
-                    let p = await e2ee.open(o.envelope, senderId: my)
+                    // Night 2 (V4): the same chat-context check as every other open — this result is cached in `opened`.
+                    let filed: ChatContext = o.groupId.map { .group($0) } ?? .direct(recipientId: o.to ?? "")
+                    let raw = await e2ee.open(o.envelope, senderId: my)
+                    let p: Opened = inContext(raw, filed: filed, fromDevice: o.envelope?.fromDev) ? raw : .failed
                     guard epoch == accountEpoch else { return }
                     opened[key] = p
                     plain = p

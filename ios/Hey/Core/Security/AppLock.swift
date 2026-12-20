@@ -16,6 +16,8 @@ final class AppLock {
         var failed: Int = 0
         /// Night 2: when the last wrong PIN was typed (seconds since 1970); nil before 8.2 and after a right one.
         var failedAt: Double? = nil
+        /// Night 2 (V5): the phone's uptime then (`ProcessInfo.systemUptime`), which the clock setting can't move.
+        var failedUptime: Double? = nil
     }
 
     private let keychain: SecretStore
@@ -79,7 +81,8 @@ final class AppLock {
     /// Seconds before another PIN may be tried (0 = now). See `cooldown(failed:lastFailedAt:now:)`.
     func cooldownRemaining(now: Date = Date()) -> TimeInterval {
         guard let s = stored else { return 0 }
-        return Self.cooldown(failed: s.failed, lastFailedAt: s.failedAt.map { Date(timeIntervalSince1970: $0) }, now: now)
+        return Self.cooldown(failed: s.failed, lastFailedAt: s.failedAt.map { Date(timeIntervalSince1970: $0) }, now: now,
+                             failedUptime: s.failedUptime, uptimeNow: ProcessInfo.processInfo.systemUptime)
     }
 
     /**
@@ -89,11 +92,15 @@ final class AppLock {
      * the failure count in the Keychain and enforced by `checkPin`, so closing Hey doesn't clear it. A clock turned
      * back never makes it longer than the rule.
      */
-    static func cooldown(failed: Int, lastFailedAt: Date?, now: Date) -> TimeInterval {
+    static func cooldown(failed: Int, lastFailedAt: Date?, now: Date, failedUptime: Double? = nil, uptimeNow: Double? = nil) -> TimeInterval {
         guard failed >= 3, let at = lastFailedAt else { return 0 }
         let schedule: [TimeInterval] = [3, 6, 30, 60, 300, 900]
         let wait = failed - 3 < schedule.count ? schedule[failed - 3] : 3600
-        return max(0, min(wait, at.addingTimeInterval(wait).timeIntervalSince(now)))
+        // Night 2 (V5): the time passed is the SMALLER of the wall clock's and the uptime's, so setting the clock
+        // forward skips nothing. Uptime lower than stored = the phone restarted since: the full wait again.
+        var elapsed = now.timeIntervalSince(at)
+        if let then = failedUptime, let up = uptimeNow { elapsed = min(elapsed, up >= then ? up - then : 0) }
+        return max(0, min(wait, wait - elapsed))
     }
 
     /// True when `pin` is the PIN; counts failures. During the cool-down nothing is checked or counted (false).
@@ -104,6 +111,7 @@ final class AppLock {
         let ok = HeyCrypto.hex(Self.hash(pin: pin, salt: salt)) == s.hash
         s.failed = ok ? 0 : s.failed + 1
         s.failedAt = ok ? nil : now.timeIntervalSince1970
+        s.failedUptime = ok ? nil : ProcessInfo.processInfo.systemUptime
         stored = s
         return ok
     }

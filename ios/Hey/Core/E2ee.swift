@@ -38,6 +38,26 @@ enum ChatContext: Equatable {
         }
     }
 
+    /// What `judge` decided: whether to show the message, and the sending device's context time to remember.
+    struct Verdict: Equatable {
+        var shown: Bool
+        var since: Int64?
+    }
+
+    /**
+     * Night 2 (per sending DEVICE, as Android): `deviceSince` is the earliest sealed `sent_at` at which that device was
+     * seen sealing a context. A message with a context must agree with the chat; one without is accepted only from a
+     * device never seen sending one, or sealed before that time (its messages from before it was updated). Returns the
+     * time to remember (lowered by an earlier context message).
+     */
+    static func judge(_ p: Plain, filed: ChatContext, deviceSince: Int64?) -> Verdict {
+        if p.to != nil || p.g != nil {
+            return Verdict(shown: agrees(p, with: filed), since: min(deviceSince ?? p.sentAt, p.sentAt))
+        }
+        guard let since = deviceSince else { return Verdict(shown: true, since: nil) }
+        return Verdict(shown: p.sentAt < since, since: since)
+    }
+
     /// `plain` with this context sealed in (sending).
     func sealed(into plain: Plain) -> Plain {
         var p = plain
