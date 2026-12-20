@@ -144,12 +144,14 @@ fun SealMark(text: String, size: Dp = 44.dp, dim: Boolean = false, onDark: Boole
 @Composable
 fun TabTopBar(title: String, actions: @Composable RowScope.() -> Unit = {}) {
     Box(Modifier.fillMaxWidth().background(HeyColors.Ink)) {
-        CipherField(Modifier.matchParentSize(), preset = CipherPreset.Strip, density = 0.5f)  // 8.1: half density — texture, not noise behind the title
         Row(
             Modifier.fillMaxWidth().statusBarsPadding().heightIn(min = 64.dp).padding(start = HeySpace.Gutter, end = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            T(title, Modifier.weight(1f).semantics { heading() }, size = HeyType.Title, weight = FontWeight.Bold, family = Display, color = HeyColors.Surface, letterSpacing = (-0.2).sp)
+            Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                T(title, Modifier.semantics { heading() }, size = HeyType.Title, weight = FontWeight.Bold, family = Display, color = HeyColors.Surface, maxLines = 1, letterSpacing = (-0.2).sp)
+                BarCipher(Modifier.weight(1f))
+            }
             actions()
         }
     }
@@ -167,18 +169,35 @@ fun ScreenTopBar(
     actions: @Composable RowScope.() -> Unit = {},
 ) {
     Box(Modifier.fillMaxWidth().background(HeyColors.Ink)) {
-        CipherField(Modifier.matchParentSize(), preset = CipherPreset.Strip, density = 0.5f)  // 8.1: half density — texture, not noise behind the title
         Row(
             Modifier.fillMaxWidth().statusBarsPadding().heightIn(min = 64.dp).padding(horizontal = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             IconBtn(Icons.AutoMirrored.Outlined.ArrowBack, "Back", onBack, tint = HeyColors.Surface)
-            Column(Modifier.weight(1f).padding(start = 4.dp)) {
-                T(title, Modifier.semantics { heading() }, size = 19.sp, weight = FontWeight.SemiBold, color = HeyColors.Surface, maxLines = 1)
-                if (subtitle != null) T(subtitle, size = HeyType.Caption, color = HeyColors.OnDarkMuted, maxLines = 1)
+            Row(Modifier.weight(1f).padding(start = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column {
+                    T(title, Modifier.semantics { heading() }, size = 19.sp, weight = FontWeight.SemiBold, color = HeyColors.Surface, maxLines = 1)
+                    if (subtitle != null) T(subtitle, size = HeyType.Caption, color = HeyColors.OnDarkMuted, maxLines = 1)
+                }
+                BarCipher(Modifier.weight(1f))
             }
             actions()
         }
+    }
+}
+
+/**
+ * The cipher texture of a top bar, in the gap between the title and the actions only.
+ *
+ * Night 2 (group walk 41/42/45): the strip used to fill the whole bar, behind the text and icons, so its digits ran
+ * on from the title ("New group0 1") and sat beside the ⋮ ("0 1 ⋮"), reading as part of the title or a stray badge.
+ * Place this after the title (whose own width is measured first) with a weight, before the actions: it starts 24 dp
+ * clear of the title, stops 8 dp short of the first action, and draws nothing when a long title takes the room.
+ */
+@Composable
+fun BarCipher(modifier: Modifier = Modifier) {
+    Box(modifier.padding(start = 24.dp, end = 8.dp).height(48.dp)) {
+        CipherField(Modifier.matchParentSize(), preset = CipherPreset.Strip, density = 0.5f)
     }
 }
 

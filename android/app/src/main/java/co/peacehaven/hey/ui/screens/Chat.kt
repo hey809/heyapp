@@ -111,6 +111,7 @@ import co.peacehaven.hey.net.durationText
 import co.peacehaven.hey.net.lastSeenText
 import co.peacehaven.hey.net.sizeText
 import co.peacehaven.hey.ui.AvatarImage
+import co.peacehaven.hey.ui.BarCipher
 import co.peacehaven.hey.ui.CipherField
 import co.peacehaven.hey.ui.CipherPreset
 import co.peacehaven.hey.ui.ConfirmDialog
@@ -305,7 +306,7 @@ fun ChatScreen(vm: HeyViewModel, userId: String) {
         Column(Modifier.fillMaxSize().imePadding()) {
             // ---- top bar: Ink with the cipher strip behind, white name, muted status line ----
             Box(Modifier.fillMaxWidth().background(HeyColors.Ink)) {
-                CipherField(Modifier.matchParentSize(), preset = CipherPreset.Strip)
+                // Night 2: the cipher only in the gap after the name (BarCipher), not behind the name and the icons.
                 Row(
                     Modifier.fillMaxWidth().statusBarsPadding().heightIn(min = 64.dp).padding(horizontal = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -324,13 +325,14 @@ fun ChatScreen(vm: HeyViewModel, userId: String) {
                             userId, name, contact?.hasAvatar == true, { vm.avatar(it) }, HeySpace.BarAvatar,
                             online = online, ring = HeyColors.Ink, version = if (self) vm.avatarVersion else 0,
                         )
-                        Column(Modifier.weight(1f)) {
+                        Column {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 T(name, Modifier.weight(1f, fill = false), size = 16.sp, weight = FontWeight.SemiBold, color = HeyColors.Surface, maxLines = 1)
                                 if (sealed) SealBadge(15.dp, Modifier.padding(start = 5.dp))
                             }
                             T(status, size = HeyType.Caption, color = if (typing) HeyColors.Blue400 else HeyColors.OnDarkMuted, maxLines = 1)
                         }
+                        BarCipher(Modifier.weight(1f))
                     }
                     if (canVideoCall) IconBtn(Icons.Outlined.Videocam, "Video call", { vm.startCall(userId, video = true) }, tint = HeyColors.Surface)
                     if (canVoiceCall) IconBtn(Icons.Outlined.Call, "Voice call", { vm.startCall(userId, video = false) }, tint = HeyColors.Surface)

@@ -131,6 +131,7 @@ import co.peacehaven.hey.net.durationText
 import co.peacehaven.hey.net.shortTime
 import co.peacehaven.hey.net.sizeText
 import co.peacehaven.hey.ui.AvatarImage
+import co.peacehaven.hey.ui.BarCipher
 import co.peacehaven.hey.ui.Chip
 import co.peacehaven.hey.ui.CipherField
 import co.peacehaven.hey.ui.CipherPreset
@@ -939,7 +940,7 @@ fun GroupChatScreen(vm: HeyViewModel, groupId: String) {
         Column(Modifier.fillMaxSize().imePadding()) {
             // ---- top bar: Ink with the cipher strip behind, white name, muted member line ----
             Box(Modifier.fillMaxWidth().background(HeyColors.Ink)) {
-                CipherField(Modifier.matchParentSize(), preset = CipherPreset.Strip)
+                // Night 2: the cipher only in the gap after the name (BarCipher) — a "0 1" sat beside the ⋮ (walk 45).
                 Row(
                     Modifier.fillMaxWidth().statusBarsPadding().heightIn(min = 64.dp).padding(horizontal = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -956,10 +957,11 @@ fun GroupChatScreen(vm: HeyViewModel, groupId: String) {
                     ) {
                         if (g != null) GroupAvatar(vm, g, HeySpace.BarAvatar)
                         else Box(Modifier.size(HeySpace.BarAvatar).clip(RoundedCornerShape(11.dp)).background(HeyColors.InkSoft))
-                        Column(Modifier.weight(1f)) {
+                        Column {
                             T(g?.name ?: "Group", size = HeyType.Headline, weight = FontWeight.SemiBold, color = HeyColors.Surface, maxLines = 1)
                             if (subtitle.isNotEmpty()) T(subtitle, size = 13.sp, color = HeyColors.OnDarkMuted, maxLines = 1)
                         }
+                        BarCipher(Modifier.weight(1f))
                     }
                     Box {
                         IconBtn(Icons.Outlined.MoreVert, "More options", { menu = true }, tint = HeyColors.Surface)
