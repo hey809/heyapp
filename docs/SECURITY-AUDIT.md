@@ -427,3 +427,211 @@ privacy policy are all in good shape — better than I expected going in. **B1 i
 it turns a printed promise into something the server can quietly take back, and the fix is a client-side change
 that needs no protocol version bump: stop trusting the server's `kind` and read the one that is already sealed
 inside the message.
+
+---
+
+# Night 2 — 21 Dec
+
+Fresh adversarial pass on the tree as of `ad04a05` plus the uncommitted work of the night-2 team (nine agents were
+editing; where a file changed under me I re-read it — line numbers are as I last saw them, so search for the quoted
+code if one has moved). Threat model: a malicious server operator, a malicious other user, a network attacker, a thief
+with the phone. Focus: what changed since the first audit (`git log -40 --stat`: view-once local record, FCM push, M1
+ordering, sign-up changes, CI walks) and what the first audit did not cover (iOS URL scheme, client caches, socket
+lifetime, group fan-out, token lifetime, the web catch-all on Windows, dependencies, CI).
+
+Every server finding has a failing test in `server/tests/test_sec_n2_server.py`, marked `xfail(strict=True)` with the
+finding id. I ran that file with `--runxfail` and every test fails for the stated reason, not on set-up. **When an
+owner fixes one, its test will start passing and strict-xfail will turn the suite red — delete the marker then;
+the test stays as the regression guard.** Client findings are from reading the code (neither app runs here).
+
+## Status of the first audit's findings
+
+| | Then | Now |
+|---|---|---|
+| B1 view-once relabel | blocker | **Fixed** both apps (`SealedKind`, local view-once record). |
+| B2 `.env.example` ships the bypass | blocker | **Still open.** `server/.env.example:35-36` still read `HEY_ENV=development` / `DEMO_OTP=true`; startup refuses only the non-development combination. READY-CHECK remains the gate. |
+| H1 avatar privacy | high | **Fixed** (`auth.py` `get_avatar`). |
+| H2 stranded blobs | high | **Fixed** (`delete_blob` no longer raises; `purge_orphan_blobs`). |
+| M1 server-clock ordering | medium | **Fixed** both apps (`MessageOrder`). |
+| M2 admin cookie / logout | medium | **Fixed** (Secure by default, session epoch). |
+| M3 secrets in URLs (`link/{id}`, `ws?token=`) | medium | Still open. |
+| L1 CORS `*` / L2 no security headers on `/` / L4 OTP `!=` | low | Still open (READY-CHECK now reports CORS). |
+| L3 phone digits in SMS logs | low | Fixed. |
+
+## High
+
+### N2-H1. A sign-in token with no device is a 30-day master key that survives a new identity. *(verified — test)*
+
+`POST /api/auth/verify` returns `create_token(user)` with no `dev` claim (`server/app/routers/auth.py`, end of
+`verify`). `keys.py:_is_phone()` treats a token with no device as the phone, so it may call `POST /api/keys/device`
+and **replace the account identity**, and `POST /api/keys/certify`. When the phone re-registers with a new key,
+`keys.py:68-72` bumps only the *phone device's* `token_version`; the user's `token_version` is untouched, so every
+deviceless token ever issued for the number stays valid for `TOKEN_DAYS` (30).
+
+**Exploit.** A thief with the locked phone reads the sign-in SMS on the lock screen (or a SIM-swapper), completes
+`/auth/verify` once and keeps the token. The owner gets the number back and signs in on a new phone — the documented
+recovery, which the protocol says signs earlier installs out. The attacker's token still works: it reads the account's
+metadata and, at will, re-registers the identity with the attacker's key, which signs the owner's new phone out and
+starts receiving their messages. The owner's only escape is "sign out everywhere", which nothing tells them to use.
+
+**Test:** `test_old_signin_token_cannot_retake_identity_after_owner_re_registers` (today: 200, identity replaced).
+**Fix (server-qa):** in `register_device`, when `new_key`, also `me.token_version += 1` (the response already
+mints the replacement token after the bump). Better still, give deviceless tokens a short life (minutes) and allow
+them only `POST /api/keys/device`.
+
+### N2-H2. iPhone: any web page or message can link an attacker's browser to the account with one tap. *(verified by reading)*
+
+`ios/Hey/App/RootView.swift` `handle(_:)` accepts `hey://link/<secret>` from **any** app (the `hey` scheme is
+registered in `ios/project.yml`) and shows "Link this device?"; **Link** runs `approveLink`, which certifies the
+browser's key with the account identity (`AppModel.approveLink` → `E2ee.approveLink`). `POST
+/api/devices/link/start` needs no account. Night 2's change (hold the link until Hey is unlocked) does not touch this.
+
+**Exploit (malicious anyone, fully automatable).** The attacker's server calls `link/start`, gets a fresh secret and
+redirects the victim's iPhone browser (or an SMS "Confirm your Hey account" link) to `hey://link/<secret>`. Hey opens
+on "Link this device?". The dialog does not name the device or say "only if you are looking at Hey for web on your
+own computer right now". One tap: the attacker's browser is a certified device, receives an envelope for **every
+future message**, and polls `link/{id}` for its token. Contacts get no alert — the cert is genuine. This is the
+WhatsApp-Web QR-jacking pattern without even needing the QR.
+
+Same entry point, `hey://invite/<alias>/…`: sends a connection request with no confirmation (`model.joinWithAlias`),
+and if the attacker had already sent the victim a request, the server treats asking back as **accepting**
+(`people.py` `send_request`, "They already asked me") — one tap and the attacker is a connection (messages, calls,
+presence, "contacts-only" profile photo). Android is not affected: it registers no deep links.
+
+**Fix (ios-core, `RootView.swift`):** drop `hey://link/` from `onOpenURL` entirely — linking only from the in-app
+camera scan (Linked devices → Link a device), as Android does. For `hey://invite/`, show a confirmation sheet naming
+the person before sending anything.
+
+### N2-H3. The "sealed line" (verification) can be granted from a link or pasted text, not only an in-person scan. *(verified by reading)*
+
+Verification exists for one reason: to catch a server that handed you the wrong identity key. So a seal must come
+only from a channel the server cannot touch — the camera reading the other person's screen.
+
+- **iOS** (`Core/Crypto/KeyStore.swift:319-331`, `markVerified`): a `.openedLink` proof "may only CONFIRM a key this
+  phone already holds". But the held key is exactly what is in doubt. `verifyScanned` (`AppModel.swift:1928-1943`,
+  reached from `RootView` for any opened `hey://verify/…`) calls `markVerified` with the default `.scannedInPerson`
+  once the link's key equals the held one; `joinWithAlias` from an opened or typed `hey://invite/<alias>/<pk>`
+  (`RootView`, `PeopleTab.swift:159`, `LineAndCode.swift:182`) seals the same way.
+- **Android** (`crypto/KeyStore.kt:177-182`, `HeyViewModel.kt` `joinWithAlias`): the iOS 8.0 restriction was never
+  ported. A pasted `hey://invite/<alias>/<pk>` in the "type a code" box (`ui/screens/MyCode.kt:118`) seals the line,
+  **even for a key this phone has never seen**.
+
+**Exploit (malicious server).** The server substitutes Alice's key in Bob's bundle (Bob's phone now holds the
+server's key K). The server, sitting in the middle, rewrites the verify link Alice pastes into the chat — or sends
+Bob one by SMS/email — as `hey://verify/<alice>/<K>`. Bob taps it: "Line sealed. You and Alice compared codes." The
+one feature that would have exposed the interception now vouches for it.
+
+**Fix:** a seal only from the camera. iOS: `markVerified` returns false for `.openedLink` always, and
+`verifyScanned` takes a proof and passes it through (RootView: `.openedLink`; `LineAndCode` camera: `.scannedInPerson`;
+typed codes: `.openedLink`). Android: add the same proof parameter to `KeyStore.markVerified` and pass
+"not in person" from `MyCode.kt:118` (typed) — keep sealing only for the scanner path (`MyCode.kt:282`).
+
+## Medium
+
+### N2-M1. Revoking a device or "signing out everywhere" leaves its live socket streaming. *(verified — tests)*
+
+The WebSocket authenticates once, at connect (`server/app/routers/ws.py`). `revoke_device` / `logout_device`
+(`devices.py:138,161`), `/auth/logout` (`auth.py:225`) and re-registration (`keys.py:70`) bump token versions but never
+close sockets (`hub.close_user` is used only by deletion, wipe and ban). **Exploit:** the owner removes a lost laptop
+from Linked devices; HTTP calls from it now fail with 401, but its open tab keeps receiving every event for the
+account — who sends requests (with names), presence and typing of contacts, read receipts, call offers, message
+metadata (sender, time, kind, size) — until it disconnects on its own. Same for a stolen phone after the owner signs out
+everywhere. **Tests:** `test_revoked_device_socket_is_closed`, `test_sign_out_everywhere_closes_sockets`.
+**Fix (server-qa):** a `hub.close_device(user_id, device_id)` (close the sockets whose device matches) after revoke
+and device logout, and `hub.close_user(user_id)` after `/auth/logout` and after `register_device` with a new key
+(then the new phone reconnects with its new token).
+
+### N2-M2. Both apps: decrypted-attachment caches are keyed by the server's `attachment_id`, bypassing the sealed hash. *(verified by reading)*
+
+§2.2's protection against a swapped file is the `hash` inside the sealed message. Both apps check it on download —
+but look in their caches **first**, by the server-supplied id:
+Android `HeyViewModel.kt` `image()` / `groupImage()` (`images.get(id)` before anything), `attachmentBytes()` and
+`decryptedFile()` (`mediaFile(attachmentId, plain.name)` read with no hash check); iOS `AppModel.swift`
+`image(for:)` (`imageCache.object(forKey: id)`), `decryptedFile` / `attachmentBytes` (`MediaStore.read`).
+File names are often constant (`photo.jpg`, `voice-note.m4a`), so the disk cache key collides too.
+
+**Exploit (malicious server).** Set a new message's `attachment_id` to the id of any photo, video or voice note this
+phone has already shown or sent. Bob's genuine photo message now displays Alice's photo (or the victim's own) as
+Bob's; Bob's voice note plays someone else's. No hash is ever checked. Same class as B1/M1: authenticated content,
+server-chosen pointer.
+
+**Fix (android-core, ios-core):** key every cache — in memory and on disk — by the sealed `hash` (plus the file
+`key`), not by `attachment_id`; or store the hash beside the cached bytes and compare before returning a hit.
+
+### N2-M3. Both apps: nothing sealed says which conversation a message belongs to. *(verified by reading)*
+
+The envelope AD binds sender device, recipient device, `eph`, `spk` (§2); the §2.1 plaintext carries no recipient
+user or group id (Android `crypto/HeyCrypto.kt` `Plain`, iOS `Plain`). `E2ee.open(env, senderId)` on both platforms
+accepts any envelope addressed to this device from that sender, whatever chat the server files it under, and the
+replay filter (`visible` / `visibleGroup`) only de-duplicates within one conversation.
+
+**Exploit (malicious server).** Move Alice's message from the family group into her 1:1 chat with Bob ("I love you"
+— now said privately), or a private 1:1 message into a group thread, or between two groups both are in. It opens
+cleanly; nothing is flagged.
+
+**Fix (both core owners + PROTOCOL.md):** seal the context — `"to": "<recipient user id>"` for 1:1, `"g": "<group
+id>"` for groups — and, when present, refuse (show as tampered, as B1 does) a message whose sealed context differs
+from where the server put it. Backward-compatible: old clients ignore unknown fields; enforce absence once both apps
+have shipped it. (A protocol-v2 alternative: put it in the AD.)
+
+### N2-M4. The web catch-all resolves any absolute path in the URL — on Windows, a UNC path leaks the server's NTLM hash. *(verified — test; Windows impact by reasoning)*
+
+`server/app/main.py:172` — `candidate = (WEB_DIR / path).resolve()` runs **before** the containment check. `path`
+is percent-decoded, so `/%2Fetc%2Fhostname` makes `WEB_DIR / path` == `/etc/hostname` (joining an absolute path
+discards the base). Serving is still refused, but the filesystem was touched. On Windows — the owner's documented
+deployment (`DEPLOY.md` §A, the `.bat` scripts) — `/%5C%5Cattacker.example%5Cshare%5Cx` becomes
+`\\attacker.example\share\x`, and `resolve()`/`is_file()` open an SMB (or WebDAV) connection to the attacker,
+handing over the service account's NTLMv2 challenge-response for offline cracking or relay. This is exactly
+CVE-2026-48818, fixed in Starlette's `StaticFiles` in 1.1.0 — our own catch-all re-implements the bug. Outbound 445 is
+often blocked on residential lines, which lowers but does not remove the risk. **Test:**
+`test_web_catch_all_never_touches_paths_outside_web_dir`. **Fix (server-qa):** before joining, reject (serve
+`index.html` for) any `path` containing `\`, `:` or a leading `/`, or any segment `..`; or serve the build with
+`StaticFiles(directory=WEB_DIR, html=True)` and a 404 handler that falls back to `index.html`.
+
+### N2-M5. Both apps encrypt group messages to whatever bundles the server lists — an invisible extra recipient is possible. *(verified by reading)*
+
+`E2ee.groupBundles(groupId)` (Android `crypto/E2ee.kt`, iOS `Core/E2ee.swift:178`) seals to every bundle
+`GET /api/groups/{id}/keys` returns; neither app checks those users against the member list it displays. **Exploit
+(malicious server):** add the server's own account to the keys response for a group but not to `/members`; every
+member's phone then encrypts every group message to it, and nobody sees a new member. **Fix (core owners):** seal
+only to users present in the member list the UI shows (and announce membership changes from the client's own diff).
+Full fix needs signed group membership — a protocol item; state the limit in `docs/trust/` until then.
+
+## Low
+
+| | |
+|---|---|
+| **N2-L1** | `GET /api/groups/{id}/avatar` (`groups.py:439`) has no membership check: any signed-in user with a group id gets its photo. **Test:** `test_group_photo_is_for_members_only`. Fix (server-qa): `_require_member` (or the parent-community rule `get_group` uses). |
+| **N2-L2** | Profile and group photos keep the uploader's `Content-Type` (`auth.py:313`, `groups.py:426`) and are served with it, without `nosniff`: a "photo" uploaded as `text/html` comes back as `text/html; charset=utf-8`. Bearer auth keeps browsers from navigating to it, but the web app (unaudited, holds keys in IndexedDB) must never render it. **Test:** `test_avatar_is_never_served_as_active_content`. Fix (server-qa): accept only `image/jpeg|png|webp` (check magic bytes), serve as stored type with `X-Content-Type-Options: nosniff`. |
+| **N2-L3** | Android: the Recents thumbnail is taken with no `FLAG_SECURE` on the chat list, so a thief at the PIN screen opens Recents and reads message previews; iOS covers the app switcher (`RootView`). Night 2 already added group chats to the screenshot block. Fix (android-ui/core): `activity.setRecentsScreenshotEnabled(false)` (API 33+) in `MainActivity`, plus a cover for older versions. Also `ui/screens/Lock.kt:110` accepts `BIOMETRIC_WEAK` (spoofable class-2 face unlock) — use `BIOMETRIC_STRONG`. |
+| **N2-L4** | App-lock PIN: 4–6 digits, cool-down capped at 30 s after the 3rd miss, no escalation (`ui/screens/Lock.kt:183-186`, `ios/Hey/UI/Lock/LockViews.swift:110-114`). A thief with the unlocked phone gets ~2,900 guesses a day — a 4-digit PIN falls in under four days. Android also keeps the salted SHA-256×5000 hash and the miss counter in plain `SharedPreferences` (`security/AppLock.kt`); iOS keeps them in the Keychain. Fix: escalating delays (e.g. doubling past 5 misses, persisted), optional wipe after N, Android hash in the Keystore-backed store. |
+| **N2-L5** | Android `HeyViewModel.kt:1709` builds the cache path from the server's raw `attachmentId` (`File(dir, "$attachmentId-$safe")`); a malicious server's `../../…` id writes decrypted files elsewhere in the app sandbox. iOS sanitises (`MediaStore.filePrefix`). Fix (android-core): keep only `[A-Za-z0-9]` of the id, as the server's `blob_path` does. Moot if N2-M2 is fixed by hash-keyed caches. |
+| **N2-L6** | Dependencies (advisories checked 20 Dec): `PyNaCl==1.5.0` bundles libsodium affected by CVE-2025-69277 (`crypto_core_ed25519_is_valid_point`, fixed in PyNaCl 1.6.2) — Hey only verifies signatures, so impact is minimal; upgrade anyway. `lazysodium-android 5.2.0` / swift-sodium ship libsodium 1.0.20, same advisory, same reasoning. `stream-webrtc-android 1.3.10` is the newest release but based on WebRTC m125 (2024); calls parse media from the other party, so track a newer build. Starlette 1.10.0, python-multipart 0.0.32, PyJWT 2.15.0 and Pillow 13.0.0 are past every advisory I found (Starlette CVE-2026-48818/54282/54283, python-multipart CVE-2026-53537/53540, PyJWT CVE-2026-48526, Pillow's 13.0.0 batch). Starlette is not pinned in `requirements.txt` — pin it. |
+| **N2-L7** | CI: no `permissions:` block in `.github/workflows/*.yml` (the token gets the repository default) and actions are pinned by tag, not commit SHA. Add `permissions: contents: read` at the top of each workflow. Triggers are `pull_request`, not `pull_request_target`, and secrets are used only on `workflow_dispatch` — good. |
+
+## Secrets
+
+`git log --all -p` (44 commits, 7.6 MB) searched for AWS/Google/GitHub/Slack/Stripe keys, PEM private keys, JWTs,
+Twilio SIDs/tokens, URLs with credentials and assignment-shaped `PASSWORD|TOKEN|SECRET|API_KEY=` values, plus every
+file ever tracked for `.env`, keystores, `.p8/.p12/.pem`, databases, zips: **nothing real.** Only CI throwaway keys,
+test fixtures and documented placeholders, and fictional phone numbers. History before the squash `4b365ee` is not
+in the repository; per `docs/STATUS.md` the old `.env` (Twilio token, PostgreSQL and admin passwords) travelled in
+zips — rotating those is still item 1 for the owner.
+
+## Checked tonight and sound
+
+- **Sender binding:** both apps resolve `from_dev` only inside the claimed sender's verified bundle
+  (`senderIdxCandidates`), and my own devices are checked against my local identity, never the server's.
+- **Attachments:** every decrypt path requires the sealed `hash` (Android `attachmentBytes`, iOS
+  `E2ee.decryptAttachment`) — except via the caches (N2-M2). Fresh random key and nonce per file and per envelope;
+  fresh ephemeral per envelope.
+- **Android surface:** only the launcher activity is exported; no deep links; FCM service and FileProvider not
+  exported; cloud backup and device-to-device transfer fully excluded; release config refuses cleartext and user CAs;
+  push notifications are content-free; no secrets in `Log` calls.
+- **iOS storage:** keys and session token in the Keychain, `AfterFirstUnlockThisDeviceOnly`; app switcher covered;
+  media cache `completeUntilFirstUserAuthentication`.
+- **Server authorisation** on every id-taking endpoint in messages, attachments, groups (except N2-L1), calls, devices,
+  keys, people, reports, push, SOS and verify; recovery and admin as the first audit found them.
+- **OTP:** 5 tries per code, 10 tries per number per 15 min, 5 codes per number per hour, plus per-IP; review codes
+  compared in constant time. Rate limits see the real client IP behind Caddy/cloudflared (uvicorn trusts
+  `X-Forwarded-For` only from 127.0.0.1).
