@@ -132,18 +132,21 @@ final class SessionTests: XCTestCase {
 
     /// The lock screen waited 3 s × (failures − 2), up to 30 s, after the third wrong PIN — but only in the screen's own
     /// state, so closing and reopening Hey cleared it and a guesser could try a PIN per relaunch. The rule now lives
-    /// with the failure count in the Keychain, and `checkPin` refuses (without counting) while it runs.
-    func testThePinCooldownFollowsTheLockScreensScheduleAndIsMeasuredFromTheLastFailure() {
+    /// with the failure count in the Keychain, `checkPin` refuses (without counting) while it runs, and it escalates
+    /// (SECURITY-AUDIT N2-L4): 3 s, 6 s, 30 s, 1 min, 5 min, 15 min, then an hour per miss.
+    func testThePinCooldownEscalatesAndIsMeasuredFromTheLastFailure() {
         let t0 = Date(timeIntervalSince1970: 1_800_000_000)
-        XCTAssertEqual(AppLock.cooldown(failed: 0, lastFailedAt: t0, now: t0), 0)
-        XCTAssertEqual(AppLock.cooldown(failed: 2, lastFailedAt: t0, now: t0), 0, "two wrong PINs cost nothing")
-        XCTAssertEqual(AppLock.cooldown(failed: 3, lastFailedAt: t0, now: t0), 3)
-        XCTAssertEqual(AppLock.cooldown(failed: 5, lastFailedAt: t0, now: t0), 9)
-        XCTAssertEqual(AppLock.cooldown(failed: 50, lastFailedAt: t0, now: t0), 30, "capped at 30 s")
-        XCTAssertEqual(AppLock.cooldown(failed: 5, lastFailedAt: t0, now: t0.addingTimeInterval(4)), 5)
-        XCTAssertEqual(AppLock.cooldown(failed: 5, lastFailedAt: t0, now: t0.addingTimeInterval(9)), 0)
+        func wait(_ failed: Int) -> TimeInterval { AppLock.cooldown(failed: failed, lastFailedAt: t0, now: t0) }
+        XCTAssertEqual(wait(0), 0)
+        XCTAssertEqual(wait(1), 0)
+        XCTAssertEqual(wait(2), 0, "two wrong PINs cost nothing")
+        XCTAssertEqual([3, 4, 5, 6, 7, 8].map(wait), [3, 6, 30, 60, 300, 900])
+        XCTAssertEqual(wait(9), 3600)
+        XCTAssertEqual(wait(50), 3600, "an hour for every miss from the ninth")
+        XCTAssertEqual(AppLock.cooldown(failed: 5, lastFailedAt: t0, now: t0.addingTimeInterval(10)), 20)
+        XCTAssertEqual(AppLock.cooldown(failed: 5, lastFailedAt: t0, now: t0.addingTimeInterval(30)), 0)
         XCTAssertEqual(AppLock.cooldown(failed: 5, lastFailedAt: nil, now: t0), 0, "a count stored before 8.2 has no time")
-        XCTAssertEqual(AppLock.cooldown(failed: 5, lastFailedAt: t0, now: t0.addingTimeInterval(-3600)), 9,
+        XCTAssertEqual(AppLock.cooldown(failed: 9, lastFailedAt: t0, now: t0.addingTimeInterval(-86_400)), 3600,
                        "a clock turned back never makes the wait longer than the rule")
     }
 
@@ -219,6 +222,85 @@ final class SessionTests: XCTestCase {
         store.locked = false
         XCTAssertFalse(lock.unavailable)
         XCTAssertTrue(lock.hasPin, "read again once readable, not cached as no PIN")
+    }
+
+    // ---- links opened from other apps (SECURITY-AUDIT N2-H2) ----
+
+    func testAnOpenedLinkCanNeverLinkADeviceAndAnInviteOnlyAsks() throws {
+        XCTAssertEqual(DeepLink.action(for: "hey://link/abcdef0123456789"), .ignored, "devices are linked only from Hey's camera")
+        XCTAssertEqual(DeepLink.action(for: "hey://invite/HEY-ABCD-EFGH-JKLM"), .invite(alias: "HEY-ABCD-EFGH-JKLM"))
+        let pk = HeyCrypto.b64(try HeyCrypto.signKeypair().pk)
+        XCTAssertEqual(DeepLink.action(for: "hey://invite/HEY-ABCD-EFGH-JKLM/\(pk)"), .invite(alias: "HEY-ABCD-EFGH-JKLM"))
+        XCTAssertEqual(DeepLink.action(for: "hey://verify/u-123/\(pk)"), .verify(userId: "u-123"))
+        XCTAssertEqual(DeepLink.action(for: "https://example.com"), .ignored)
+        XCTAssertEqual(DeepLink.action(for: "hey://verify/u-123/short"), .ignored, "a bad key is not a verify code")
+    }
+
+    // ---- decrypted-file caches follow the sealed file, not the server's id (SECURITY-AUDIT N2-M2) ----
+
+    /// The caches were keyed by the server's `attachment_id`, looked up BEFORE the sealed hash was checked: a server
+    /// that pointed a new message at an old attachment id made it show someone else's photo or play their voice note.
+    /// The key is now derived from the sealed `hash` and `key`, so a hit can only be the very file that was sealed.
+    func testTheCacheKeyComesFromTheSealedFileAndNotTheServer() throws {
+        let a = try HeyCrypto.encryptFile(Bytes("photo A".utf8))
+        let b = try HeyCrypto.encryptFile(Bytes("photo B".utf8))
+        func plain(_ c: FileCipher) -> Plain {
+            E2ee.filePlain(kind: "image", cipher: c, name: "photo.jpg", mime: "image/jpeg", size: 7, durationMs: 0,
+                           caption: nil, voice: nil)
+        }
+        let idA = try XCTUnwrap(E2ee.fileCacheId(plain(a)))
+        XCTAssertEqual(idA, E2ee.fileCacheId(cipher: a), "the sender's own copy and the receiver's agree")
+        XCTAssertNotEqual(idA, E2ee.fileCacheId(plain(b)))
+        var noHash = plain(a); noHash.hash = nil
+        XCTAssertNil(E2ee.fileCacheId(noHash), "nothing to tie a cached copy to: no cache")
+        var otherKey = plain(a); otherKey.key = plain(b).key
+        XCTAssertNotEqual(E2ee.fileCacheId(otherKey), idA, "the key is part of it too")
+        XCTAssertTrue(idA.allSatisfy { $0.isLetter || $0.isNumber }, "safe as a file name")
+    }
+
+    // ---- group messages are sealed only to the members Hey shows (SECURITY-AUDIT N2-M5) ----
+
+    func testAGroupMessageIsNeverSealedToSomeoneMissingFromTheMemberList() {
+        func vb(_ id: String) -> VerifiedBundle { VerifiedBundle(userId: id, identityPk: nil, devices: []) }
+        let fromServer = [vb("me"), vb("alice"), vb("bob"), vb("server-spy")]
+        let shown: Set<String> = ["me", "alice", "bob"]
+        XCTAssertEqual(E2ee.onlyMembers(fromServer, members: shown, me: "me").map(\.userId), ["me", "alice", "bob"])
+        XCTAssertEqual(E2ee.onlyMembers([vb("alice"), vb("me")], members: ["alice"], me: "me").map(\.userId), ["alice", "me"],
+                       "my own devices always get a copy")
+    }
+
+    // ---- the sealed chat context (SECURITY-AUDIT N2-M3, PROTOCOL §2.1 "to" / "g") ----
+
+    func testAMessageSealedForOneChatIsRefusedInAnother() {
+        let base = Plain(t: "text", text: "I love you", sentAt: 1)
+        let toBob = ChatContext.direct(recipientId: "bob").sealed(into: base)
+        let inFamily = ChatContext.group("family").sealed(into: base)
+        XCTAssertEqual(toBob.to, "bob"); XCTAssertNil(toBob.g)
+        XCTAssertEqual(inFamily.g, "family"); XCTAssertNil(inFamily.to)
+
+        XCTAssertTrue(ChatContext.agrees(toBob, with: .direct(recipientId: "bob")))
+        XCTAssertFalse(ChatContext.agrees(toBob, with: .direct(recipientId: "carol")), "moved to another 1:1 chat")
+        XCTAssertFalse(ChatContext.agrees(toBob, with: .group("family")), "a 1:1 message moved into a group")
+        XCTAssertTrue(ChatContext.agrees(inFamily, with: .group("family")))
+        XCTAssertFalse(ChatContext.agrees(inFamily, with: .group("work")), "moved between groups")
+        XCTAssertFalse(ChatContext.agrees(inFamily, with: .direct(recipientId: "bob")), "a group message moved into a 1:1 chat")
+
+        // a client from before night 2 seals neither: accepted anywhere, as before
+        XCTAssertTrue(ChatContext.agrees(base, with: .direct(recipientId: "bob")))
+        XCTAssertTrue(ChatContext.agrees(base, with: .group("family")))
+    }
+
+    func testTheContextFieldsAreOptionalOnTheWire() throws {
+        let old = Plain(t: "text", text: "hi", sentAt: 5)
+        let oldJson = String(decoding: try Plain.encoder.encode(old), as: UTF8.self)
+        XCTAssertFalse(oldJson.contains("\"to\""), oldJson)
+        XCTAssertFalse(oldJson.contains("\"g\""), oldJson)
+        let sealed = ChatContext.group("g-1").sealed(into: old)
+        let json = String(decoding: try Plain.encoder.encode(sealed), as: UTF8.self)
+        XCTAssertTrue(json.contains("\"g\":\"g-1\""), json)
+        let back = try XCTUnwrap(Plain.decode(Bytes(Data(#"{"v":1,"t":"text","text":"x","sent_at":1,"to":"u9"}"#.utf8))))
+        XCTAssertEqual(back.to, "u9")
+        XCTAssertNil(back.g)
     }
 }
 

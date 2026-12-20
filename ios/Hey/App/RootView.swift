@@ -9,7 +9,8 @@ struct RootView: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.scenePhase) private var scenePhase
     @State private var captured = UIScreen.main.isCaptured
-    @State private var pendingLink: String?
+    /// Night 2 (N2-H2): an opened `hey://invite/…` waiting for "Send request" — never sent without it.
+    @State private var pendingInvite: (text: String, alias: String)?
     /// 8.1: PushCenter says the notification explanation is due (`.heyPushPrimerDue`).
     @State private var primerDue = false
     /// Night 2: a `hey://` link that arrived while Hey was locked, acted on once it is unlocked.
@@ -102,12 +103,12 @@ struct RootView: View {
             .presentationDetents([.medium, .large])
             .presentationDragIndicator(.visible)
         }
-        .confirmDialog(isPresented: Binding(get: { pendingLink != nil && !model.locked }, set: { if !$0 { pendingLink = nil } }),
-                       title: "Link this device?",
-                       message: "It will be able to read and send your messages from now on. You can remove it in Linked devices.",
-                       confirmLabel: "Link", danger: false) {
-            if let code = pendingLink { model.approveLink(code: code) }
-            pendingLink = nil
+        .confirmDialog(isPresented: Binding(get: { pendingInvite != nil && !model.locked }, set: { if !$0 { pendingInvite = nil } }),
+                       title: "Send a connection request?",
+                       message: "This link asks Hey to send a connection request to the person whose code is \(pendingInvite?.alias ?? ""). Hey can't show their name until the request is sent, and if they have already asked to connect with you, this accepts. Only continue if you know who sent you this link.",
+                       confirmLabel: "Send request", danger: false) {
+            if let invite = pendingInvite { model.joinWithAlias(invite.text, proof: .openedLink) }
+            pendingInvite = nil
         }
     }
 
@@ -121,7 +122,8 @@ struct RootView: View {
         }
     }
 
-    /// `hey://invite/…` → connection request; `hey://link/…` → confirm, then link; `hey://verify/<id>/<pk>` → seal the line.
+    /// `hey://invite/…` → asks, then sends a connection request; `hey://verify/<id>/<pk>` → compares the key (never
+    /// seals: N2-H3); `hey://link/…` → nothing (N2-H2, `DeepLink`).
     private func handle(_ url: URL) {
         guard model.stage == .app, !model.needsPinSetup else { return }
         // Night 2 bug fix: links were acted on behind the lock screen — `hey://link/…` put "Link this device?" (an
@@ -129,12 +131,10 @@ struct RootView: View {
         // account; invites were sent and lines sealed without the PIN. Held until Hey is unlocked.
         if model.locked { linkWhileLocked = url; return }
         let text = url.absoluteString
-        if text.hasPrefix("hey://invite/") {
-            model.joinWithAlias(text)
-        } else if text.hasPrefix("hey://link/") {
-            pendingLink = text
-        } else if let v = HeyCrypto.parseHeyUrl(text), v.type == "verify", let userId = v.userId {
-            model.verifyScanned(userId: userId, text: text)
+        switch DeepLink.action(for: text) {
+        case .invite(let alias): pendingInvite = (text, alias)
+        case .verify(let userId): model.verifyScanned(userId: userId, text: text, proof: .openedLink)
+        case .ignored: break
         }
     }
 }

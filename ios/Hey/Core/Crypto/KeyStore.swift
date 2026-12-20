@@ -83,8 +83,8 @@ final class KeyStore: @unchecked Sendable {
         /// A QR read by this phone's camera, with the other person present: that IS the verification, so it may seal
         /// a line this phone has never seen before.
         case scannedInPerson
-        /// A `hey://` link opened from somewhere else (a message, a browser, another app). Anyone can send one, so it
-        /// may only CONFIRM a key this phone already holds — never introduce one.
+        /// A `hey://` link opened from somewhere else (a message, a browser, another app), or a typed code. Anyone can
+        /// write one, so it never seals a line (night 2, N2-H3) — not even one whose key matches the held key.
         case openedLink
     }
 
@@ -332,15 +332,18 @@ final class KeyStore: @unchecked Sendable {
 
     /**
      * The key in a scanned verify QR (or invite QR) is `pk`: if it is the key this phone holds, the line is sealed.
-     * `proof` says where the key came from — a camera scan may seal a line this phone has never seen, an opened link
-     * may only confirm one it already holds (`KeyProof`). False = nothing changed, and the caller says so.
+     * `proof` says where the key came from: only a camera scan in person seals (night 2, N2-H3); an opened link or a
+     * typed code never does (`KeyProof`). False = nothing changed, and the caller says so.
      */
     @discardableResult
-    func markVerified(userId: String, pk: String, proof: KeyProof = .scannedInPerson, now: Int64 = nowMillis()) -> Bool {
+    func markVerified(userId: String, pk: String, proof: KeyProof, now: Int64 = nowMillis()) -> Bool {
         locked { () -> Bool in
+            // Night 2 (SECURITY-AUDIT N2-H3): only the camera seals. An opened link or a typed code used to be allowed
+            // to "confirm" the key this phone holds — but that key is exactly what a seal checks, and a server in the
+            // middle can write the link with its own key, so the seal would vouch for the interception.
+            if proof == .openedLink { return false }
             let known = tofu[userId]
             if let known, known.pk != pk { return false }
-            if known == nil, proof == .openedLink { return false }
             var line = known ?? Line(pk: pk, firstSeen: now)
             line.verified = true
             line.verifiedAt = now

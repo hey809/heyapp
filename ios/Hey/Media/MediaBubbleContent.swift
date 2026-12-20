@@ -265,16 +265,19 @@ struct PlayableFile: Identifiable {
 
     /// AVPlayer needs a known extension: copies to tmp with one when the sealed name has none.
     static func prepare(_ url: URL, attachmentId: String?, mime: String?) -> PlayableFile {
+        // Night 2 (N2-M2): the decrypted copy is kept under the sealed file's id, not `attachmentId`, so it is
+        // deleted by its own URL.
+        let cached: [URL] = url.deletingLastPathComponent().standardizedFileURL.path == MediaStore.directory.standardizedFileURL.path ? [url] : []
         let known: Set<String> = ["mp4", "mov", "m4v", "3gp"]
         if known.contains(url.pathExtension.lowercased()) {
-            return PlayableFile(url: url, cleanup: [], attachmentId: attachmentId)
+            return PlayableFile(url: url, cleanup: cached, attachmentId: attachmentId)
         }
         let ext = (mime ?? "").contains("quicktime") ? "mov" : "mp4"
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("hey-play-\(UUID().uuidString).\(ext)")
         if (try? FileManager.default.copyItem(at: url, to: tmp)) != nil {
-            return PlayableFile(url: tmp, cleanup: [tmp], attachmentId: attachmentId)
+            return PlayableFile(url: tmp, cleanup: [tmp] + cached, attachmentId: attachmentId)
         }
-        return PlayableFile(url: url, cleanup: [], attachmentId: attachmentId)
+        return PlayableFile(url: url, cleanup: cached, attachmentId: attachmentId)
     }
 
     /// Deletes the temp copy and the decrypted cache copy (it is downloaded and decrypted again next time).

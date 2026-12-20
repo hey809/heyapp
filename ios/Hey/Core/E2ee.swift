@@ -13,6 +13,42 @@ enum Opened: Equatable {
     var plain: Plain? { if case .ok(let p) = self { return p }; return nil }
 }
 
+/**
+ * Night 2 (§2.1, SECURITY-AUDIT N2-M3): the chat a message was SEALED for, against the chat the server filed it under.
+ * The envelope binds sender and recipient devices but not the conversation, so a server could move Alice's group
+ * message into her 1:1 chat with Bob (or between chats) and it opened cleanly. Senders now seal `to` (1:1: the
+ * recipient's user id) or `g` (the group id). When present it must match; when absent (a client from before night 2)
+ * the message is accepted, as before.
+ */
+enum ChatContext: Equatable {
+    /// A 1:1 message the server says went to `recipientId`.
+    case direct(recipientId: String)
+    /// A message the server filed in group `groupId`.
+    case group(String)
+
+    /// False when the sealed context says another chat.
+    static func agrees(_ p: Plain, with filed: ChatContext) -> Bool {
+        switch filed {
+        case .direct(let recipient):
+            if p.g != nil { return false }            // a group message moved into a 1:1 chat
+            return p.to.map { $0 == recipient } ?? true
+        case .group(let gid):
+            if p.to != nil { return false }           // a 1:1 message moved into a group
+            return p.g.map { $0 == gid } ?? true
+        }
+    }
+
+    /// `plain` with this context sealed in (sending).
+    func sealed(into plain: Plain) -> Plain {
+        var p = plain
+        switch self {
+        case .direct(let recipient): p.to = recipient; p.g = nil
+        case .group(let gid): p.g = gid; p.to = nil
+        }
+        return p
+    }
+}
+
 /// A bundle whose devices all passed `HeyCrypto.checkBundleDevice`. `identityPk` is nil until their phone registers.
 struct VerifiedBundle: Equatable {
     let userId: String
@@ -180,6 +216,16 @@ actor E2ee {
     }
 
     /**
+     * Night 2 (SECURITY-AUDIT N2-M5): only the people in the member list Hey shows (and my own devices). The keys
+     * answer and the member list are separate server answers; a server that adds its own account to the first but not
+     * the second would have received every group message with nobody seeing a new member. A server that wants an
+     * extra recipient now has to show them as a member. (A full fix needs signed membership — a protocol change.)
+     */
+    static func onlyMembers(_ bundles: [VerifiedBundle], members: Set<String>, me: String?) -> [VerifiedBundle] {
+        bundles.filter { members.contains($0.userId) || $0.userId == me }
+    }
+
+    /**
      * Checks a bundle from the server. A contact's devices are checked against the identity key the server gives (after
      * recording it in the TOFU table, which raises the "re-issued" alert if it changed). My own devices are checked
      * against MY key, never the server's word for it.
@@ -261,10 +307,12 @@ actor E2ee {
     }
 
     /// §3: one envelope per certified device of every current member (mine included), fetched fresh for each send.
-    func sendGroup(groupId: String, kind: String, attachmentId: String?, plain: Plain, deliverAt: Date? = nil) async throws -> GroupMessage {
+    func sendGroup(groupId: String, kind: String, attachmentId: String?, plain: Plain, deliverAt: Date? = nil,
+                   members: Set<String>? = nil) async throws -> GroupMessage {
         var retry = false
         while true {
-            let targets = try await groupBundles(groupId)
+            let all = try await groupBundles(groupId)
+            let targets = members.map { Self.onlyMembers(all, members: $0, me: keys.owner) } ?? all
             let envelopes = try seal(plain, to: targets)
             do {
                 return try await api.sendGroupMessage(id: groupId, GroupMessageIn(kind: kind, attachmentId: attachmentId,
@@ -345,6 +393,24 @@ actor E2ee {
               nonce: HeyCrypto.b64(cipher.nonce), hash: HeyCrypto.b64(cipher.hash), name: name, mime: mime,
               size: Int64(size), durationMs: durationMs > 0 ? Int64(durationMs) : nil, sentAt: nowMillis(),
               voice: (voice == nil || voice == "off") ? nil : voice, silent: silent ? true : nil)
+    }
+
+    /**
+     * Night 2 (SECURITY-AUDIT N2-M2): the name a decrypted file is cached under, in memory and on disk — derived from
+     * the SEALED `hash` and `key` (H(hash ‖ key), hex), never from the server's `attachment_id`. The caches used to be
+     * looked up by the server's id before any hash check, so a server could point a new message at an old attachment
+     * and show someone else's photo. Nil when the sealed message has no file key/hash (then nothing is cached).
+     */
+    static func fileCacheId(_ plain: Plain) -> String? {
+        guard let key = HeyCrypto.unb64(plain.key), let hash = HeyCrypto.unb64(plain.hash), !key.isEmpty, !hash.isEmpty else { return nil }
+        return cacheId(hash: hash, key: key)
+    }
+
+    /// The same for a file this phone just encrypted (`uploadFile`), so its own copy is found by the sealed message.
+    static func fileCacheId(cipher: FileCipher) -> String { cacheId(hash: cipher.hash, key: cipher.key) }
+
+    private static func cacheId(hash: Bytes, key: Bytes) -> String {
+        "f" + HeyCrypto.hex(Array(HeyCrypto.hash(hash + key).prefix(16)))
     }
 
     /**

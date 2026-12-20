@@ -901,10 +901,13 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(keys.line("u3")?.verified, true)
         XCTAssertEqual(keys.line("u3")?.pk, theirs)
 
-        // once the real key is known, a link that agrees with it may confirm the line
+        // Night 2 (SECURITY-AUDIT N2-H3): a link that agrees with the held key does NOT seal either — the held key is
+        // exactly what a seal is meant to check, and a server in the middle can write the link. Only the camera seals.
         XCTAssertEqual(keys.observe(userId: "u4", pk: theirs), .first)
         XCTAssertEqual(keys.line("u4")?.verified, false)
-        XCTAssertTrue(keys.markVerified(userId: "u4", pk: theirs, proof: .openedLink))
+        XCTAssertFalse(keys.markVerified(userId: "u4", pk: theirs, proof: .openedLink))
+        XCTAssertEqual(keys.line("u4")?.verified, false, "an opened link never seals")
+        XCTAssertTrue(keys.markVerified(userId: "u4", pk: theirs, proof: .scannedInPerson))
         XCTAssertEqual(keys.line("u4")?.verified, true)
 
         // and one that disagrees is still refused, whichever way it arrived
@@ -1029,7 +1032,7 @@ final class CoreTests: XCTestCase {
         let first = KeyStore(store: MemorySecretStore())
         try first.ensureKeys(userId: "bob")
         _ = await e2ee.accept(try bundle(for: first, userId: "bob"))
-        XCTAssertTrue(mine.markVerified(userId: "bob", pk: HeyCrypto.b64(try XCTUnwrap(first.identity()).pk)))
+        XCTAssertTrue(mine.markVerified(userId: "bob", pk: HeyCrypto.b64(try XCTUnwrap(first.identity()).pk), proof: .scannedInPerson))
         XCTAssertEqual(mine.line("bob")?.verified, true)
 
         // Bob re-installs: new keys
@@ -1042,7 +1045,7 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(line.previous, [HeyCrypto.b64(try XCTUnwrap(first.identity()).pk)])
         XCTAssertEqual(seen.all.map { $0.1 }, [.first, .changed])
         // a verify QR with the OLD key no longer seals
-        XCTAssertFalse(mine.markVerified(userId: "bob", pk: HeyCrypto.b64(try XCTUnwrap(first.identity()).pk)))
+        XCTAssertFalse(mine.markVerified(userId: "bob", pk: HeyCrypto.b64(try XCTUnwrap(first.identity()).pk), proof: .scannedInPerson))
     }
 
     func testPrekeyRotationKeepsThePreviousOneFourteenDays() throws {

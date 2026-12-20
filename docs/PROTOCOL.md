@@ -103,6 +103,15 @@ included) and the server cannot place it outside the window the sender sealed. `
 clients ignore it. A message without it is placed at its `sent_at` however late the server says it arrived.
 Rule and tests: Android `net/MessageOrder.kt`, iOS `Core/MessageOrder.swift`.
 
+**Chat context (night 2, SECURITY-AUDIT.md N2-M3).** The envelope binds sender and recipient devices but not the
+conversation, so senders also seal which chat the message is for: `"to": "<recipient user id>"` in a 1:1 message
+(your own user id for "Message yourself"), `"g": "<group id>"` in a group message — never both. A client that opens a
+message whose sealed `to` differs from the 1:1 message's `recipient_id`, whose sealed `g` differs from the group it
+was filed under, or which carries `g` in a 1:1 chat / `to` in a group, does not show it (it is treated as tampered and
+the chat says so). Both fields are optional: a message with neither (a client from before night 2) is accepted as
+before, and older clients ignore them. The test vectors are unchanged (they carry neither). Once every client writes
+them, a later version may require them. Rule and tests: iOS `Core/E2ee.swift` `ChatContext`; Android core likewise.
+
 ### 2.2 Attachments
 The file is encrypted **once**: `key = randombytes(32)`, `nonce = randombytes(24)`,
 `blob = aead_encrypt(file_bytes, ad = utf8("HeyFile/v1"), nonce, key)`; upload `blob` with

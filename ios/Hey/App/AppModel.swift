@@ -1541,7 +1541,8 @@ final class AppModel: ObservableObject {
      */
     @discardableResult
     private func sendSealed(_ userId: String, kind: String, attachmentId: String?, plain unsealed: Plain, deliverAt: Date? = nil) async throws -> Message {
-        let plain = withDeliverAt(unsealed, deliverAt)
+        // Night 2 (N2-M3): the chat is sealed in, so the server can't file it under another one.
+        let plain = ChatContext.direct(recipientId: userId).sealed(into: withDeliverAt(unsealed, deliverAt))
         try await ensureDevice()
         guard me != nil else { throw ApiError("Sign in again to send messages.") }
         do {
@@ -1606,28 +1607,29 @@ final class AppModel: ObservableObject {
         try await ensureDevice()
         if let gid = ref.groupId {
             let up = try await e2ee.uploadGroupFile(groupId: gid, bytes: bytes, kind: kind)
-            rememberSent(up.attachmentId, kind: kind, bytes: bytes, name: name)
+            rememberSent(E2ee.fileCacheId(cipher: up.cipher), kind: kind, bytes: bytes, name: name)
             let plain = E2ee.filePlain(kind: kind, cipher: up.cipher, name: name, mime: mime, size: bytes.count,
                                        durationMs: durationMs, caption: caption, voice: voice?.rawValue)
             try await sendGroupSealed(gid, kind: kind, attachmentId: up.attachmentId, plain: plain)
         } else if let uid = ref.userId {
             let up = try await e2ee.uploadFile(to: uid, bytes: bytes, kind: kind)
-            rememberSent(up.attachmentId, kind: kind, bytes: bytes, name: name)
+            rememberSent(E2ee.fileCacheId(cipher: up.cipher), kind: kind, bytes: bytes, name: name)
             let plain = E2ee.filePlain(kind: kind, cipher: up.cipher, name: name, mime: mime, size: bytes.count,
                                        durationMs: durationMs, caption: caption, voice: voice?.rawValue)
             try await sendSealed(uid, kind: kind, attachmentId: up.attachmentId, plain: plain)
         }
     }
 
-    /// What I just sent opens from the phone's own cache, without a download (never for view-once).
-    private func rememberSent(_ attachmentId: String, kind: String, bytes: Data, name: String) {
+    /// What I just sent opens from the phone's own cache, without a download (never for view-once). Night 2 (N2-M2):
+    /// kept under the sealed file's id (`E2ee.fileCacheId`), which the sent message's own plaintext gives back.
+    private func rememberSent(_ cacheId: String, kind: String, bytes: Data, name: String) {
         switch kind {
         case "viewonce": break
         case "image":
-            if let img = ImageTools.downsample(bytes, maxPixel: 1400) { imageCache.setObject(img, forKey: attachmentId as NSString, cost: bytes.count) }
-            MediaStore.write(bytes, attachmentId: attachmentId, name: name)
+            if let img = ImageTools.downsample(bytes, maxPixel: 1400) { imageCache.setObject(img, forKey: cacheId as NSString, cost: bytes.count) }
+            MediaStore.write(bytes, attachmentId: cacheId, name: name)
         default:
-            MediaStore.write(bytes, attachmentId: attachmentId, name: name)
+            MediaStore.write(bytes, attachmentId: cacheId, name: name)
         }
     }
 
@@ -1680,7 +1682,7 @@ final class AppModel: ObservableObject {
         let epoch = accountEpoch
         Task { [self] in
             for m in todo {
-                let o = await e2ee.open(m.envelope, senderId: m.senderId)
+                let o = inContext(await e2ee.open(m.envelope, senderId: m.senderId), m, notice: true)
                 guard epoch == accountEpoch else { return }
                 opened["m:\(m.id)"] = o
                 opening.remove("m:\(m.id)")
@@ -1696,7 +1698,7 @@ final class AppModel: ObservableObject {
         Task { [self] in
             for m in todo {
                 guard let sender = m.senderId else { continue }
-                let o = await e2ee.open(m.envelope, senderId: sender)
+                let o = inContext(await e2ee.open(m.envelope, senderId: sender), m, notice: true)
                 guard epoch == accountEpoch else { return }
                 opened["g:\(m.id)"] = o
                 opening.remove("g:\(m.id)")
@@ -1708,7 +1710,7 @@ final class AppModel: ObservableObject {
     func openNow(_ m: Message) async -> Opened {
         if let o = opened["m:\(m.id)"] { return o }
         let epoch = accountEpoch
-        let o = await e2ee.open(m.envelope, senderId: m.senderId)
+        let o = inContext(await e2ee.open(m.envelope, senderId: m.senderId), m, notice: false)
         if epoch == accountEpoch { opened["m:\(m.id)"] = o }
         return o
     }
@@ -1718,10 +1720,33 @@ final class AppModel: ObservableObject {
         if let o = opened["g:\(m.id)"] { return o }
         guard let sender = m.senderId else { return .failed }
         let epoch = accountEpoch
-        let o = await e2ee.open(m.envelope, senderId: sender)
+        let o = inContext(await e2ee.open(m.envelope, senderId: sender), m, notice: false)
         if epoch == accountEpoch { opened["g:\(m.id)"] = o }
         return o
     }
+
+    /**
+     * Night 2 (SECURITY-AUDIT N2-M3): a message sealed for another chat than the one the server filed it under is not
+     * shown — it opens as "Couldn't open this message" and the chat gets a red row saying why. Messages from clients
+     * before night 2 carry no context and are shown as before (`ChatContext`).
+     */
+    private func inContext(_ o: Opened, _ m: Message, notice: Bool) -> Opened {
+        guard let p = o.plain, !ChatContext.agrees(p, with: .direct(recipientId: m.recipientId)) else { return o }
+        if notice {
+            let other = m.senderId == me?.id ? m.recipientId : m.senderId
+            addNotice("u:\(other)", Self.movedNotice, danger: true)
+        }
+        return .failed
+    }
+
+    private func inContext(_ o: Opened, _ m: GroupMessage, notice: Bool) -> Opened {
+        guard let p = o.plain, !ChatContext.agrees(p, with: .group(m.groupId)) else { return o }
+        if notice { addNotice("g:\(m.groupId)", Self.movedNotice, danger: true) }
+        return .failed
+    }
+
+    /// Night 2 (N2-M3): the red row for a message the server moved here from another chat.
+    static let movedNotice = "A message here was sealed for a different chat, so Hey didn't show it. The server may have moved it."
 
     /// What this phone made of a message so far (nil = still opening).
     func openedOf(_ m: Message) -> Opened? { opened["m:\(m.id)"] }
@@ -1818,12 +1843,14 @@ final class AppModel: ObservableObject {
         guard let plain = await openNow(m).plain else { return nil }
         // 8.1 (B1): only a picture SEALED as a picture is fetched and kept — a relabelled view-once never is. Checked
         // before the cache too, so nothing kept by an older version is handed out either (`refuseKeep` clears it).
-        guard SealedKind.mayShowAsImage(plain, serverKind: m.serverKind) else { refuseKeep(id); return nil }
-        if let img = imageCache.object(forKey: id as NSString) { return img }
+        guard SealedKind.mayShowAsImage(plain, serverKind: m.serverKind) else { refuseKeep(id, plain); return nil }
+        // Night 2 (N2-M2): cached under the SEALED file's id — the server's id would let it swap in another photo.
+        guard let cid = E2ee.fileCacheId(plain) else { return nil }
+        if let img = imageCache.object(forKey: cid as NSString) { return img }
         let a = api
-        guard let bytes = try? await attachmentBytes(id, plain: plain, persist: true, fetch: { try await a.attachment(id: id) }),
+        guard let bytes = try? await attachmentBytes(plain: plain, persist: true, fetch: { try await a.attachment(id: id) }),
               let img = ImageTools.downsample(bytes, maxPixel: 1400) else { return nil }
-        imageCache.setObject(img, forKey: id as NSString, cost: bytes.count)
+        imageCache.setObject(img, forKey: cid as NSString, cost: bytes.count)
         return img
     }
 
@@ -1831,12 +1858,13 @@ final class AppModel: ObservableObject {
     func image(for m: GroupMessage) async -> UIImage? {
         guard let id = m.attachmentId else { return nil }
         guard let plain = await openNow(m).plain else { return nil }
-        guard SealedKind.mayShowAsImage(plain, serverKind: m.serverKind) else { refuseKeep(id); return nil } // 8.1, B1
-        if let img = imageCache.object(forKey: id as NSString) { return img }
+        guard SealedKind.mayShowAsImage(plain, serverKind: m.serverKind) else { refuseKeep(id, plain); return nil } // 8.1, B1
+        guard let cid = E2ee.fileCacheId(plain) else { return nil } // Night 2, N2-M2
+        if let img = imageCache.object(forKey: cid as NSString) { return img }
         let a = api, gid = m.groupId
-        guard let bytes = try? await attachmentBytes(id, plain: plain, persist: true, fetch: { try await a.groupAttachment(id: gid, attachmentId: id) }),
+        guard let bytes = try? await attachmentBytes(plain: plain, persist: true, fetch: { try await a.groupAttachment(id: gid, attachmentId: id) }),
               let img = ImageTools.downsample(bytes, maxPixel: 1400) else { return nil }
-        imageCache.setObject(img, forKey: id as NSString, cost: bytes.count)
+        imageCache.setObject(img, forKey: cid as NSString, cost: bytes.count)
         return img
     }
 
@@ -1847,7 +1875,7 @@ final class AppModel: ObservableObject {
         guard let id = m.attachmentId else { throw ApiError("This photo is no longer available.") }
         guard let plain = await openNow(m).plain else { throw ApiError("Couldn't open this photo.") }
         let a = api
-        let bytes = try await attachmentBytes(id, plain: plain, persist: false, fetch: { try await a.attachment(id: id) })
+        let bytes = try await attachmentBytes(plain: plain, persist: false, fetch: { try await a.attachment(id: id) })
         guard let img = ImageTools.downsample(bytes, maxPixel: 1400) else { throw ApiError("This photo couldn't be shown.") }
         return img
     }
@@ -1857,18 +1885,18 @@ final class AppModel: ObservableObject {
         guard let id = m.attachmentId else { throw ApiError("This file is no longer available.") }
         guard let plain = await openNow(m).plain else { throw ApiError("Couldn't open this file.") }
         // 8.1 (B1): a view-once photo relabelled as a file or video must not reach the disk this way either.
-        guard SealedKind.mayKeepFile(plain, serverKind: m.serverKind) else { refuseKeep(id); throw ApiError(Self.notAFile) }
+        guard SealedKind.mayKeepFile(plain, serverKind: m.serverKind) else { refuseKeep(id, plain); throw ApiError(Self.notAFile) }
         let a = api
-        return try await decryptedFile(id, plain: plain) { try await a.attachment(id: id) }
+        return try await decryptedFile(plain: plain) { try await a.attachment(id: id) }
     }
 
     /// Same for a group message.
     func download(_ m: GroupMessage) async throws -> URL {
         guard let id = m.attachmentId else { throw ApiError("This file is no longer available.") }
         guard let plain = await openNow(m).plain else { throw ApiError("Couldn't open this file.") }
-        guard SealedKind.mayKeepFile(plain, serverKind: m.serverKind) else { refuseKeep(id); throw ApiError(Self.notAFile) } // 8.1, B1
+        guard SealedKind.mayKeepFile(plain, serverKind: m.serverKind) else { refuseKeep(id, plain); throw ApiError(Self.notAFile) } // 8.1, B1
         let a = api, gid = m.groupId
-        return try await decryptedFile(id, plain: plain) { try await a.groupAttachment(id: gid, attachmentId: id) }
+        return try await decryptedFile(plain: plain) { try await a.groupAttachment(id: gid, attachmentId: id) }
     }
 
     /// 8.1 (B1): what a refused download says. Plain words: the person sees it in place of the file.
@@ -1876,27 +1904,38 @@ final class AppModel: ObservableObject {
 
     /// 8.1 (B1): an attachment that must not be kept here — a view-once photo the server relabelled. Anything an older
     /// version already kept of it, in memory or on disk, goes now.
-    private func refuseKeep(_ attachmentId: String) {
-        imageCache.removeObject(forKey: attachmentId as NSString)
-        MediaStore.remove(attachmentId: attachmentId)
+    private func refuseKeep(_ attachmentId: String, _ plain: Plain?) {
+        forgetCached(attachmentId: attachmentId, plain: plain)
     }
 
-    private func decryptedFile(_ attachmentId: String, plain: Plain, fetch: @escaping () async throws -> Data) async throws -> URL {
+    /// Night 2 (N2-M2): drops every decrypted copy of a file — under its sealed id, and under the server's id, where
+    /// versions before night 2 kept it.
+    private func forgetCached(attachmentId: String?, plain: Plain?) {
+        let ids = [plain.flatMap(E2ee.fileCacheId), attachmentId].compactMap { $0 }
+        for id in ids { imageCache.removeObject(forKey: id as NSString) }
+        guard !ids.isEmpty else { return }
+        Task.detached(priority: .utility) { for id in ids { MediaStore.remove(attachmentId: id) } }
+    }
+
+    private func decryptedFile(plain: Plain, fetch: @escaping () async throws -> Data) async throws -> URL {
         let name = plain.name ?? "file"
-        let u = MediaStore.url(attachmentId: attachmentId, name: name)
-        if MediaStore.read(attachmentId: attachmentId, name: name) != nil { return u }
-        let bytes = try await attachmentBytes(attachmentId, plain: plain, persist: false, fetch: fetch)
-        guard let written = MediaStore.write(bytes, attachmentId: attachmentId, name: name) else { throw ApiError("Couldn't save this file on the phone.") }
+        guard let cid = E2ee.fileCacheId(plain) else { throw ApiError("Couldn't open this file.") }
+        let u = MediaStore.url(attachmentId: cid, name: name)
+        if MediaStore.read(attachmentId: cid, name: name) != nil { return u }
+        let bytes = try await attachmentBytes(plain: plain, persist: false, fetch: fetch)
+        guard let written = MediaStore.write(bytes, attachmentId: cid, name: name) else { throw ApiError("Couldn't save this file on the phone.") }
         return written
     }
 
     /// §2.2: the blob must hash to the value inside the sealed message, then it is decrypted with the key from it.
-    private func attachmentBytes(_ attachmentId: String, plain: Plain, persist: Bool, fetch: @escaping () async throws -> Data) async throws -> Data {
+    /// Night 2 (N2-M2): the disk copy is found by the sealed file's id, so a hit is the very file that was sealed.
+    private func attachmentBytes(plain: Plain, persist: Bool, fetch: @escaping () async throws -> Data) async throws -> Data {
         let name = plain.name ?? "file"
-        if persist, let cached = MediaStore.read(attachmentId: attachmentId, name: name) { return cached }
+        let cid = E2ee.fileCacheId(plain)
+        if persist, let cid, let cached = MediaStore.read(attachmentId: cid, name: name) { return cached }
         let blob = try await fetch()
         let bytes = try await Task.detached(priority: .userInitiated) { try E2ee.decryptAttachment(plain: plain, blob: blob) }.value
-        if persist { MediaStore.write(bytes, attachmentId: attachmentId, name: name) }
+        if persist, let cid { MediaStore.write(bytes, attachmentId: cid, name: name) }
         return bytes
     }
 
@@ -2013,10 +2052,11 @@ final class AppModel: ObservableObject {
     func fingerprintShort(_ pkB64: String?) -> String? { E2ee.fingerprintShort(pkB64) }
 
     /**
-     * A scanned code on the line page. The key in their verify QR must be the key this phone holds for them: then the
-     * line is sealed on this phone. Anything else is said plainly and nothing changes.
+     * A verify code for `userId`. The key in it must be the key this phone holds for them; then, if this phone's camera
+     * read it in person (`.scannedInPerson`), the line is sealed. Night 2 (N2-H3): an opened link or typed code
+     * (`.openedLink`, the default) only says whether the keys agree — it never seals. Anything else is said plainly.
      */
-    func verifyScanned(userId: String, text: String) {
+    func verifyScanned(userId: String, text: String, proof: KeyStore.KeyProof = .openedLink) {
         run { [self] in
             let name = contact(userId)?.first ?? "them"
             guard let url = HeyCrypto.parseHeyUrl(text), let pk = url.pk else { showToast("That isn't a Hey verify code."); return }
@@ -2026,7 +2066,9 @@ final class AppModel: ObservableObject {
             guard let held = lines[userId]?.pk else { showToast("\(name) hasn't opened the new Hey yet. Try again later."); return }
             if held != HeyCrypto.b64(pk) {
                 showToast("The code doesn't match the key this phone holds for \(name). Don't trust this line until it does.")
-            } else if keyStore.markVerified(userId: userId, pk: held) {
+            } else if proof == .openedLink {
+                showToast("That code matches the key this phone holds for \(name). To seal the line, scan \(name)'s code in person.")
+            } else if keyStore.markVerified(userId: userId, pk: held, proof: proof) {
                 refreshLine(userId)
                 showToast("Line sealed. You and \(name) compared codes.")
             }
@@ -2274,9 +2316,12 @@ final class AppModel: ObservableObject {
     /// §3: one envelope per certified device of every current member (mine included), fetched fresh for each send.
     @discardableResult
     private func sendGroupSealed(_ groupId: String, kind: String, attachmentId: String?, plain unsealed: Plain, deliverAt: Date? = nil) async throws -> GroupMessage {
-        let plain = withDeliverAt(unsealed, deliverAt)
+        let plain = ChatContext.group(groupId).sealed(into: withDeliverAt(unsealed, deliverAt)) // Night 2, N2-M3
         try await ensureDevice()
-        let m = try await e2ee.sendGroup(groupId: groupId, kind: kind, attachmentId: attachmentId, plain: plain, deliverAt: deliverAt)
+        // Night 2 (N2-M5): sealed only to the members Hey shows — the same list group info shows, fetched now.
+        let members = try await api.groupMembers(id: groupId)
+        let m = try await e2ee.sendGroup(groupId: groupId, kind: kind, attachmentId: attachmentId, plain: plain, deliverAt: deliverAt,
+                                         members: Set(members.map(\.id)))
         opened["g:\(m.id)"] = .ok(plain)
         addGroupMessage(m)
         return m
@@ -2628,10 +2673,10 @@ final class AppModel: ObservableObject {
     }
 
     private func purgeLocal(_ key: String, attachmentId: String?) {
+        let plain = opened[key]?.plain // its sealed file id finds the cached copy (N2-M2)
         opened[key] = nil
-        guard let attachmentId else { return }
-        imageCache.removeObject(forKey: attachmentId as NSString)
-        Task.detached(priority: .utility) { MediaStore.remove(attachmentId: attachmentId) }
+        guard attachmentId != nil || plain?.hash != nil else { return }
+        forgetCached(attachmentId: attachmentId, plain: plain)
     }
 
     /// Hides (and forgets) everything past its `expires_at`, to the second.

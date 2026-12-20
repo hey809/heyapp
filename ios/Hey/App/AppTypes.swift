@@ -33,6 +33,30 @@ enum Stage: Equatable {
  * (HeyTests/UITests.swift); it lives here rather than in the view for that reason.
  */
 /**
+ * Night 2 (SECURITY-AUDIT N2-H2): what a `hey://` link opened from another app (a web page, a message, the Camera app)
+ * may do. Anyone can make such a link, so:
+ * - `hey://link/…` does nothing: a device is linked only from Hey's own camera (Linked devices → Link a device). An
+ *   opened one used to put "Link this device?" up, and one tap gave an attacker's browser every future message;
+ * - `hey://invite/…` only ASKS first (`.invite`), naming the code — nothing is sent until the person confirms. Hey
+ *   can't name the person before the request is sent (the server has no look-up by code, on purpose);
+ * - `hey://verify/…` can only compare (`.verify`): an opened link never seals a line (N2-H3).
+ */
+enum DeepLink: Equatable {
+    case invite(alias: String)
+    case verify(userId: String)
+    case ignored
+
+    static func action(for text: String) -> DeepLink {
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let u = HeyCrypto.parseHeyUrl(t) {
+            if u.type == "invite", let a = u.alias, !a.isEmpty { return .invite(alias: a) }
+            if u.type == "verify", let id = u.userId, !id.isEmpty { return .verify(userId: id) }
+        }
+        return .ignored
+    }
+}
+
+/**
  * Night 2: what a failed profile / group photo download means. Only the server's "No photo." (404 — also its answer
  * for a photo that is hidden from me) is final and remembered; anything else (offline, a 502 from the tunnel, a
  * cancelled request) is asked again the next time the avatar is drawn. Every failure used to be remembered as "no

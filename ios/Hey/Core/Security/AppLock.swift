@@ -83,14 +83,16 @@ final class AppLock {
     }
 
     /**
-     * Night 2: the wait after wrong PINs — the lock screen's own schedule (3 s × (failures − 2) from the third, at most
-     * 30 s), measured from the last failure. It used to live only in the lock screen's state, so closing and reopening
-     * Hey cleared it; it is now kept with the failure count in the Keychain and enforced by `checkPin`. A clock turned
+     * Night 2: the wait after wrong PINs, measured from the last failure — escalating (SECURITY-AUDIT N2-L4): misses
+     * 1–2 cost nothing, then 3 s, 6 s, 30 s, 1 min, 5 min, 15 min, and an hour for every miss from the 9th. (It was
+     * 3 s × (misses − 2), at most 30 s: about 2,900 guesses a day, so a 4-digit PIN fell in under four days.) Kept with
+     * the failure count in the Keychain and enforced by `checkPin`, so closing Hey doesn't clear it. A clock turned
      * back never makes it longer than the rule.
      */
     static func cooldown(failed: Int, lastFailedAt: Date?, now: Date) -> TimeInterval {
         guard failed >= 3, let at = lastFailedAt else { return 0 }
-        let wait = 3.0 * Double(min(failed - 2, 10))
+        let schedule: [TimeInterval] = [3, 6, 30, 60, 300, 900]
+        let wait = failed - 3 < schedule.count ? schedule[failed - 3] : 3600
         return max(0, min(wait, at.addingTimeInterval(wait).timeIntervalSince(now)))
     }
 
