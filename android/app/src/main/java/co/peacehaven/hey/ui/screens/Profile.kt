@@ -132,6 +132,7 @@ import co.peacehaven.hey.ui.SettingsRow
 import co.peacehaven.hey.ui.StatusBarIcons
 import co.peacehaven.hey.ui.SwitchRow
 import co.peacehaven.hey.ui.T
+import co.peacehaven.hey.ui.displayPhone
 import co.peacehaven.hey.ui.Toast
 import co.peacehaven.hey.ui.Variant
 import co.peacehaven.hey.ui.theme.Display
@@ -504,6 +505,8 @@ fun ProfileScreen(vm: HeyViewModel, userId: String) {
 @Composable
 fun MeScreen(vm: HeyViewModel) {
     val me = vm.me
+    // The country list sets the code apart in my number (displayPhone); after a restart it may not be loaded yet.
+    LaunchedEffect(Unit) { vm.loadCountries() }
     val context = LocalContext.current
     // Crop flow: pick → try system crop → setAvatar. If the system crop intent is unavailable,
     // the view model's compressSquare does a centre-crop to square automatically.
@@ -608,7 +611,8 @@ fun MeScreen(vm: HeyViewModel) {
             ) {
                 Icon(Icons.Outlined.Phone, contentDescription = null, tint = HeyColors.Slate, modifier = Modifier.size(HeySpace.Icon))
                 Column(Modifier.weight(1f)) {
-                    T(me.phone, size = 15.sp, family = Mono, color = HeyColors.Ink, maxLines = 1)
+                    // Wave 3: "+91 90000 00001", not "+919000000001" — the country code set apart, as on iPhone (ui/DisplayPhone.kt).
+                    T(displayPhone(me.phone, vm.countries.map { it.dialCode }), size = 15.sp, family = Mono, color = HeyColors.Ink, maxLines = 1)
                     T("Mobile · only your connections can call you", size = HeyType.Secondary, color = HeyColors.Slate, lineHeight = 19.sp) // wraps: at 320 dp it was cut to "…can…" (walk 40)
                 }
             }
