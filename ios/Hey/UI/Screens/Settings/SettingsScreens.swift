@@ -228,6 +228,7 @@ struct DeleteAccountSheet: View {
         .scrollDismissesKeyboard(.interactively)
         .background(HeyColors.surface)
         .interactiveDismissDisabled(busy)
+        .onAppear { _ = coolDown(wrong: false) }
     }
 
     private func bullet(_ text: String) -> some View {
@@ -265,15 +266,16 @@ struct DeleteAccountSheet: View {
 
     /// Night 2: during the stored PIN cool-down (`AppLock.cooldownRemaining`) nothing is checked — `checkPin` refuses
     /// without looking, which used to read as "That isn't your PIN". The button waits and the line says how long.
+    /// Pass 3: counts down while it lasts (it can be minutes or an hour now), and is picked up when the screen opens.
     private func coolDown(wrong: Bool) -> Bool {
-        let left = model.appLock.cooldownRemaining()
-        guard left > 0 else { return false }
-        Haptics.error()
-        error = PinCooldown.message(left, wrong: wrong)
+        guard model.appLock.cooldownRemaining() > 0 else { return false }
+        if wrong { Haptics.error() }
         pin = ""
+        guard !cooling else { return true }
         cooling = true
+        let m = model
         Task { @MainActor in
-            try? await Task.sleep(nanoseconds: UInt64(left * 1_000_000_000))
+            await PinCooldown.run({ m.appLock.cooldownRemaining() }) { error = PinCooldown.message($0, wrong: wrong) }
             cooling = false
             error = nil
         }
@@ -472,19 +474,21 @@ private struct WipeNowSheet: View {
             .padding(.vertical, 16)
         }
         .scrollDismissesKeyboard(.interactively)
+        .onAppear { _ = coolDown(wrong: false) }
     }
 
     /// Night 2: during the stored PIN cool-down (`AppLock.cooldownRemaining`) nothing is checked — `checkPin` refuses
     /// without looking, which used to read as "That isn't your PIN". The button waits and the line says how long.
+    /// Pass 3: counts down while it lasts (it can be minutes or an hour now), and is picked up when the screen opens.
     private func coolDown(wrong: Bool) -> Bool {
-        let left = model.appLock.cooldownRemaining()
-        guard left > 0 else { return false }
-        Haptics.error()
-        error = PinCooldown.message(left, wrong: wrong)
+        guard model.appLock.cooldownRemaining() > 0 else { return false }
+        if wrong { Haptics.error() }
         pin = ""
+        guard !cooling else { return true }
         cooling = true
+        let m = model
         Task { @MainActor in
-            try? await Task.sleep(nanoseconds: UInt64(left * 1_000_000_000))
+            await PinCooldown.run({ m.appLock.cooldownRemaining() }) { error = PinCooldown.message($0, wrong: wrong) }
             cooling = false
             error = nil
         }
@@ -789,6 +793,8 @@ private struct ChangePinView: View {
         .overlay(alignment: .topLeading) {
             IconBtn("xmark", label: "Cancel", tint: .white) { dismiss() }.padding(8)
         }
+        // Pass 3: a cool-down already running shows as soon as the screen opens, not after Continue.
+        .onAppear { _ = coolDown(wrong: false) }
     }
 
     private func next() {
@@ -814,15 +820,16 @@ private struct ChangePinView: View {
 
     /// Night 2: during the stored PIN cool-down (`AppLock.cooldownRemaining`) nothing is checked — `checkPin` refuses
     /// without looking, which used to read as "That isn't your PIN". The button waits and the line says how long.
+    /// Pass 3: counts down while it lasts (it can be minutes or an hour now), and is picked up when the screen opens.
     private func coolDown(wrong: Bool) -> Bool {
-        let left = model.appLock.cooldownRemaining()
-        guard left > 0 else { return false }
-        Haptics.error()
-        error = PinCooldown.message(left, wrong: wrong)
+        guard model.appLock.cooldownRemaining() > 0 else { return false }
+        if wrong { Haptics.error() }
         pin = ""
+        guard !cooling else { return true }
         cooling = true
+        let m = model
         Task { @MainActor in
-            try? await Task.sleep(nanoseconds: UInt64(left * 1_000_000_000))
+            await PinCooldown.run({ m.appLock.cooldownRemaining() }) { error = PinCooldown.message($0, wrong: wrong) }
             cooling = false
             error = nil
         }

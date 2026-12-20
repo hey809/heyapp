@@ -118,29 +118,50 @@ struct LockView: View {
         if model.appLock.cooldownRemaining() > 0 { startCooldown(wrong: true) } else { error = "Wrong PIN." }
     }
 
-    /// Runs the stored cool-down (if any): the keypad waits, and the line under the dots counts down "Wait N s".
+    /// Runs the stored cool-down (if any): the keypad waits, and the line under the dots counts it down.
     private func startCooldown(wrong: Bool) {
         guard !cooling, model.appLock.cooldownRemaining() > 0 else { return }
         cooling = true
+        let m = model
         Task { @MainActor in
-            while true {
-                let left = model.appLock.cooldownRemaining()
-                if left <= 0 { break }
-                error = PinCooldown.message(left, wrong: wrong)
-                try? await Task.sleep(nanoseconds: UInt64(min(left, 1) * 1_000_000_000))
-            }
+            await PinCooldown.run({ m.appLock.cooldownRemaining() }) { error = PinCooldown.message($0, wrong: wrong) }
             cooling = false
             error = nil
         }
     }
 }
 
-/// Night 2: the words for the PIN cool-down (`AppLock.cooldownRemaining()`), shared by the lock screen and the sheets
-/// that ask for the PIN (Delete account, Wipe now, Change PIN).
+/**
+ * Night 2: the PIN cool-down as the screens show it, shared by the lock screen and the sheets that ask for the PIN
+ * (Delete account, Wipe now, Change PIN). The schedule itself is `AppLock.cooldown` (ios-core); the screens only show
+ * what it returns, so a longer schedule needs no change here — the wording already handles minutes and hours.
+ */
 enum PinCooldown {
     static func message(_ seconds: TimeInterval, wrong: Bool) -> String {
+        (wrong ? "Wrong PIN. " : "Too many wrong PINs. ") + "Wait \(duration(seconds)) and try again."
+    }
+
+    /// "45 s", "4 min 10 s", "1 h 5 min" (rounded up to the second; never "0 s").
+    static func duration(_ seconds: TimeInterval) -> String {
         let n = max(1, Int(seconds.rounded(.up)))
-        return (wrong ? "Wrong PIN. " : "Too many wrong PINs. ") + "Wait \(n) s and try again."
+        if n < 60 { return "\(n) s" }
+        if n < 3600 {
+            let s = n % 60
+            return s == 0 ? "\(n / 60) min" : "\(n / 60) min \(s) s"
+        }
+        let m = (n % 3600) / 60
+        return m == 0 ? "\(n / 3600) h" : "\(n / 3600) h \(m) min"
+    }
+
+    /// Calls `tick` with the time left about once a second while `remaining()` is above zero; returns when it ends.
+    @MainActor static func run(_ remaining: @escaping () -> TimeInterval, tick: (TimeInterval) -> Void) async {
+        while !Task.isCancelled {
+            let left = remaining()
+            if left <= 0 { return }
+            tick(left)
+            let step = left - left.rounded(.down) // wake as the shown second changes
+            try? await Task.sleep(nanoseconds: UInt64((step > 0.01 ? step : 1) * 1_000_000_000))
+        }
     }
 }
 

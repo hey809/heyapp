@@ -181,7 +181,8 @@ struct SettingsRow<Trailing: View>: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).font(HeyFont.body(HeyType.body)).foregroundColor(danger ? HeyColors.danger : HeyColors.ink)
                 if let subtitle {
-                    Text(subtitle).font(HeyFont.body(HeyType.secondary, relativeTo: .subheadline)).foregroundColor(HeyColors.slate).lineLimit(2)
+                    Text(subtitle).font(HeyFont.body(HeyType.secondary, relativeTo: .subheadline)).foregroundColor(HeyColors.slate)
+                        .lineLimit(4) // pass 3: 2 lines cut the explanation off at the larger text sizes
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
