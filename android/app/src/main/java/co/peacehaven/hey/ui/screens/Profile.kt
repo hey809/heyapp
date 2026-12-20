@@ -919,6 +919,15 @@ fun LinkedDevicesScreen(vm: HeyViewModel) {
                 }
 
                 SectionHeader("Signed in")
+                // Night 2 (security): a browser waiting to be confirmed would be able to read new messages. Said only
+                // while one is waiting, next to the Confirm buttons.
+                if (devices.any { it.kind != "phone" && !it.active && it.signPk != null }) {
+                    T(
+                        "Confirm only browsers you recognise",
+                        Modifier.padding(horizontal = HeySpace.Gutter, vertical = 4.dp),
+                        size = HeyType.Secondary, weight = FontWeight.Medium, color = HeyColors.Danger,
+                    )
+                }
                 if (devices.none { it.kind != "phone" }) {
                     T(
                         "No other devices are signed in.", Modifier.padding(horizontal = HeySpace.Gutter, vertical = 8.dp),

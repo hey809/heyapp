@@ -278,7 +278,8 @@ fun ScanScreen(vm: HeyViewModel, mode: String = "alias", target: String? = null)
         val code = found ?: return@LaunchedEffect
         when {
             linking -> vm.approveLink(code)
-            verifying && target != null -> vm.verifyScanned(target, code)
+            // N2-V3: read by the camera, face to face, so the line is sealed — the whole point of a verify scan.
+            verifying && target != null -> vm.verifyScanned(target, code, scannedInPerson = true)
             // Read by the camera, so the two phones were face to face: the line is sealed, as on iPhone.
             // A typed or pasted code (above) stays unsealed.
             else -> vm.joinWithAlias(code, scannedInPerson = true) { }
