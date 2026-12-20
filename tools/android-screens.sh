@@ -214,6 +214,32 @@ to_tabs() {
   adb shell am start -n "$PKG/.MainActivity" >/dev/null 2>&1; sleep 4
 }
 
+# A group with both peers (PROTOCOL.md §3): Chats ▸ New chat ▸ New group, name it, tick Meera and Kiran, create, write.
+# Meera opens it (checking the sealed "g" is this group) and answers in the group: "Meera here in CI group - got: …".
+group_walk() {
+  log "group: CI group with both peers"
+  step chats-tab-for-group '^chats$' && sleep 2
+  if ! step new-chat-for-group '^new chat$'; then return; fi
+  sleep 2
+  step new-group '^new group$' || { back; return; }
+  shot group-create 3
+  if step group-name '^group name$'; then sleep 1; adb shell input text 'CI%sgroup'; sleep 1; fi
+  hide_keyboard
+  step group-pick-meera "^$PEER_A_NAME\$" && sleep 1
+  step group-pick-kiran '^Kiran Peer$' && sleep 1
+  shot group-members-picked 1
+  if step create-group '^create group$'; then
+    shot group-chat 4
+    if step group-message-field '^message$'; then
+      adb shell input text 'Hello%sCI%sgroup,%sthis%sis%sthe%semulator'
+      step group-send '^send' && shot group-sent 3
+      hide_keyboard
+      for i in 1 2 3 4 5 6 7 8; do on_screen 'Meera here in CI group' && break; sleep 3; done
+      if on_screen 'Meera here in CI group'; then shot group-reply 1; else missing group-reply-not-shown; fi
+    fi
+  fi
+}
+
 peer_walk() {
   log "peers: connections and a real conversation"
   hide_keyboard
@@ -248,6 +274,8 @@ peer_walk() {
   else
     missing peer-chat
   fi
+  to_tabs
+  group_walk
   to_tabs
   # 5. My profile.
   if step menu-for-profile '^more options$'; then sleep 1; step my-profile '^my profile$' && shot my-profile 3; fi

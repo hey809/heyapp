@@ -118,6 +118,16 @@ def chat_context_problem(plain: dict, recipient_id: str) -> str | None:
     return None
 
 
+def group_context_problem(plain: dict, group_id: str) -> str | None:
+    """PROTOCOL.md §2.1 "Chat context" for a group message: a sealed `g` must equal the group it was filed under, and
+    a group message must not carry `to`. Neither present = an older client, accepted. None = fine."""
+    if "to" in plain:
+        return f"a group message carries a 1:1 recipient to={plain['to']!r}"
+    if "g" in plain and plain["g"] != group_id:
+        return f"sealed g={plain['g']!r} but the server filed it under group {group_id!r}"
+    return None
+
+
 def check_vectors(path: Path, quiet: bool = False) -> bool:
     """Seal and open the PROTOCOL-vectors.json message with this file's code: the same bytes as the three apps."""
     v = json.loads(path.read_text())
@@ -197,6 +207,11 @@ class Peer:
         self.log_all = log_all
         self.greeted: set[str] = set()
         self.probed: set[str] = set()
+        self.groups: dict[str, str] = {}          # group id -> name, groups this peer is a member of
+        self.group_seen: set[int] = set()
+        self.group_received: list[dict] = []
+        self.ignore_senders: set[str] = set()     # the other scripted peers: never answer them (no ping-pong)
+        self.group_replies = False                # peer A answers in groups; peer B only reads
         self.seen: set[int] = set()
         self.received: list[dict] = []
         self.sent: list[dict] = []
@@ -311,6 +326,78 @@ class Peer:
         self.sent.append({"to": to, "text": text, "id": msg["id"], "envelopes": len(envelopes)})  # type: ignore[index]
         self.log(f"sent sealed message {msg['id']} to {to} ({len(envelopes)} envelopes): {text!r}")  # type: ignore[index]
 
+    def send_group_text(self, group_id: str, text: str, sealed_g: str | None = None) -> None:
+        """PROTOCOL.md §3: one envelope per certified device of every current member (mine included), each sealing
+        `"g": <group id>` (§2.1 chat context). `sealed_g` overrides it (only --selftest, playing a tampering server)."""
+        plaintext = json.dumps({"v": 1, "t": "text", "text": text, "sent_at": now_ms(), "g": sealed_g or group_id},
+                               separators=(",", ":"), ensure_ascii=False).encode()
+        envelopes, seen = [], set()
+        for bundle in self.api("GET", f"/api/groups/{group_id}/keys") or []:  # type: ignore[union-attr]
+            for d in self.certified_devices(bundle):
+                if d["device_id"] in seen:
+                    continue
+                seen.add(d["device_id"])
+                idx = sodium.crypto_sign_ed25519_pk_to_curve25519(unb64u(d["sign_pk"]))
+                envelopes.append(seal(plaintext, self.keys, self.device_id, d["device_id"], idx, unb64u(d["spk_pk"]), int(d["spk_id"])))
+        msg = self.api("POST", f"/api/groups/{group_id}/messages", {"kind": "text", "envelopes": envelopes})
+        self.group_seen.add(msg["id"])  # type: ignore[index]
+        self.sent.append({"group": group_id, "text": text, "id": msg["id"], "envelopes": len(envelopes)})  # type: ignore[index]
+        self.log(f"sent sealed group message {msg['id']} to {self.groups.get(group_id, group_id)!r} ({len(envelopes)} envelopes): {text!r}")  # type: ignore[index]
+
+    def read_group_new(self, group_id: str) -> list[tuple[str, str]]:
+        """Opens every member message in the group not seen yet; returns (sender id, text) for each that opened and
+        whose chat context is right. System lines (server-written, plaintext) are skipped."""
+        out, newest = [], 0
+        for m in self.api("GET", f"/api/groups/{group_id}/messages") or []:  # type: ignore[union-attr]
+            newest = max(newest, m["id"])
+            if m["id"] in self.group_seen or m.get("kind") == "system" or not m.get("sender_id") or m["sender_id"] == self.user_id:
+                continue
+            self.group_seen.add(m["id"])
+            sender, env = m["sender_id"], m.get("envelope")
+            if not env:
+                self.log(f"group message {m['id']} from {m.get('sender_name')} has no envelope for this device")
+                self.errors.append(f"no envelope for group message {m['id']}")
+                continue
+            try:
+                try:
+                    body = json.loads(open_envelope(env, self.keys, self.sender_idx(sender, env["from_dev"])))
+                except Exception:  # noqa: BLE001 — their keys may have changed: refetch once
+                    self.idx_cache = {k: v for k, v in self.idx_cache.items() if k[0] != sender}
+                    body = json.loads(open_envelope(env, self.keys, self.sender_idx(sender, env["from_dev"])))
+            except Exception as e:  # noqa: BLE001
+                self.log(f"could NOT open group message {m['id']} from {m.get('sender_name')}: {type(e).__name__}: {e}")
+                self.errors.append(f"could not open group message {m['id']}: {e}")
+                continue
+            problem = group_context_problem(body, group_id)
+            if problem:
+                self.log(f"REFUSED group message {m['id']} from {m.get('sender_name')}: {problem} (treated as tampered, PROTOCOL.md §2.1)")
+                self.errors.append(f"group message {m['id']}: {problem}")
+                continue
+            text = body.get("text") or f"({body.get('t')})"
+            ctx = "g=ok" if "g" in body else "no chat context (pre-night-2 client)"
+            self.group_received.append({"group": group_id, "from": sender, "id": m["id"], "text": text, "context": ctx})
+            self.log(f"opened group message {m['id']} in {self.groups.get(group_id, group_id)!r} from {m.get('sender_name')} [{ctx}]: {text!r}")
+            out.append((sender, text))
+        if out and newest:
+            try:
+                self.api("POST", f"/api/groups/{group_id}/read?up_to={newest}")
+            except ApiError:
+                pass
+        return out
+
+    def group_tick(self) -> None:
+        for g in self.api("GET", "/api/groups") or []:  # type: ignore[union-attr]
+            if not g.get("my_role") or g.get("kind") != "group":
+                continue
+            gid = g["id"]
+            if gid not in self.groups:
+                self.groups[gid] = g["name"]
+                self.log(f"is a member of group {g['name']!r} ({g['member_count']} members)")
+            for sender, text in self.read_group_new(gid):
+                if self.group_replies and sender not in self.ignore_senders:
+                    short = text if len(text) <= 50 else text[:47] + "..."
+                    self.send_group_text(gid, f"{self.name.split(' ')[0]} here in {g['name']} - got: {short}")
+
     def sender_idx(self, sender_id: str, from_dev: str) -> bytes:
         key = (sender_id, from_dev)
         if key not in self.idx_cache:
@@ -386,11 +473,13 @@ class Peer:
                     self.probed.add(uid)
                     time.sleep(1)
                     self.send_text(uid, 'Quote check: she said "hi" and \'bye\'')
+        self.group_tick()
 
     def status(self) -> dict:
         return {"name": self.name, "username": self.username, "user_id": self.user_id, "device_id": self.device_id,
                 "requests_sent": self.requests_sent, "requests_accepted": self.requests_accepted,
-                "connected": sorted(self.connected), "received": self.received, "sent": self.sent, "errors": self.errors}
+                "connected": sorted(self.connected), "received": self.received, "sent": self.sent, "errors": self.errors,
+                "groups": self.groups, "group_received": self.group_received}
 
 
 # ---- main -------------------------------------------------------------------------------------------------------
@@ -417,6 +506,13 @@ def write_status(path: str | None, peers: list[Peer], extra: dict) -> None:
     os.replace(tmp, path)
 
 
+def pair_up(a: "Peer", b: "Peer") -> None:
+    """Peer A answers in groups; neither answers the other (two scripts replying to each other would never stop)."""
+    a.group_replies = True
+    a.ignore_senders.add(b.user_id)
+    b.ignore_senders.add(a.user_id)
+
+
 def selftest(server: str, phone_base: int) -> bool:
     """No app: a scripted 'app user' plays the walk's part against both peers. Exercises sign-up, requests both ways,
     sealing to and opening from real server-issued device ids, and the server's envelope checks."""
@@ -426,6 +522,7 @@ def selftest(server: str, phone_base: int) -> bool:
     b = Peer(server, "B", f"+91{phone_base + 2}", "Kiran Peer", "peer_asks", log)
     for p in (user, a, b):
         p.sign_up()
+    pair_up(a, b)
     user.ask(a.username)                     # the app user asks A …
     for _ in range(3):
         a.tick(None, asks=False, accepts=True)
@@ -449,7 +546,30 @@ def selftest(server: str, phone_base: int) -> bool:
     a.errors = [e for e in a.errors if e not in refused]
     late = user.read_new(a.user_id)
     print(f"selftest: chat-context tamper refused={bool(refused)}, answered={bool(late)}")
-    ok = bool(refused) and not late and bool(got_a) and bool(got_b) and any(t.startswith("Got it - reply from") for t in reply) and any("Quote check" in t for t in reply) and not (a.errors or b.errors or user.errors)
+    # Groups (PROTOCOL.md §3): the app user makes "CI group" with both peers, writes, Meera answers in the group.
+    g = user.api("POST", "/api/groups", {"name": "CI group", "members": [a.user_id, b.user_id]})
+    gid = g["id"]  # type: ignore[index]
+    user.groups[gid] = "CI group"
+    user.log(f"created group 'CI group' ({g['member_count']} members)")  # type: ignore[index]
+    user.send_group_text(gid, "Hello group, this is the selftest user")
+    for _ in range(2):
+        a.tick(None, asks=False, accepts=True)
+        b.tick(user.username, asks=True, accepts=False)
+    group_reply = [t for s_, t in user.read_group_new(gid) if s_ == a.user_id]
+    b_got = [r for r in b.group_received if r["group"] == gid]
+    # A group message sealed for ANOTHER group (a second one) but filed under "CI group": both peers refuse it.
+    other = user.api("POST", "/api/groups", {"name": "Other group", "members": [a.user_id]})
+    user.send_group_text(gid, "This was sealed for Other group", sealed_g=other["id"])  # type: ignore[index]
+    a.tick(None, asks=False, accepts=True)
+    b.tick(user.username, asks=True, accepts=False)
+    g_refused = [e for e in a.errors + b.errors if "sealed g=" in e]
+    a.errors = [e for e in a.errors if "sealed g=" not in e]
+    b.errors = [e for e in b.errors if "sealed g=" not in e]
+    g_late = [t for s_, t in user.read_group_new(gid) if s_ == a.user_id]
+    print(f"selftest: group reply={group_reply}; Kiran read={[r['text'] for r in b_got]}; "
+          f"group tamper refused by {len(g_refused)} peer(s), answered={bool(g_late)}")
+    ok = bool(group_reply) and bool(b_got) and len(g_refused) == 2 and not g_late
+    ok = ok and bool(refused) and not late and bool(got_a) and bool(got_b) and any(t.startswith("Got it - reply from") for t in reply) and any("Quote check" in t for t in reply) and not (a.errors or b.errors or user.errors)
     print(f"selftest: greetings A={got_a} B={got_b}; reply={reply}; errors={a.errors + b.errors + user.errors}")
     print("selftest:", "PASS" if ok else "FAIL")
     return ok
@@ -500,6 +620,7 @@ def main() -> int:
                 time.sleep(3)
         else:
             p.log("could not sign up; this peer stays idle")
+    pair_up(a, b)
     write_status(args.status, peers, {"target": args.target, "state": "running"})
     print(time.strftime("%H:%M:%SZ", time.gmtime()) + f" [peers] ready. The app user can find @{a.username} (accepts requests) and is asked by @{b.username}"
           f"{' once @' + args.target + ' exists' if args.target else ''}.", flush=True)

@@ -146,6 +146,10 @@ final class SignUpWalkTests: XCTestCase {
             soft("peer-chat")
         }
 
+        // 4b. A group with both peers (PROTOCOL.md §3): Meera answers in the group after checking its sealed "g".
+        walkGroup()
+        backToTabs()
+
         // 5. My profile.
         if openMenuItem("My profile", step: "my-profile") { sleep(2); shot("my-profile"); backToTabs() }
 
@@ -196,6 +200,37 @@ final class SignUpWalkTests: XCTestCase {
         print("WALK SUMMARY: " + (missing.isEmpty ? "every peer step found its control" : "missing: " + missing.joined(separator: ", ")))
         // The one hard failure: Hey is no longer running, i.e. it crashed somewhere in the walk.
         XCTAssertEqual(app.state, .runningForeground, "Hey is not running at the end of the walk (crash?)")
+    }
+
+    /// Chats ▸ New chat ▸ New group, name it "CI group", tick both peers, create, write; wait for Meera's group reply.
+    private func walkGroup() {
+        openTab("Chats")
+        guard let newChat = find(["New chat"], wait: 5) else { soft("new-chat-for-group"); return }
+        newChat.tap()
+        sleep(2)
+        guard let newGroup = find(["New group"], wait: 5) else { soft("new-group"); return }
+        newGroup.tap()
+        sleep(2)
+        shot("group-create")
+        var name = app.textFields["Group name"].firstMatch
+        if !name.waitForExistence(timeout: 4) {
+            name = app.textFields.matching(NSPredicate(format: "placeholderValue == %@", "Group name")).firstMatch
+            if !name.exists { name = app.textFields.firstMatch }  // the first field on this screen is the name
+        }
+        if name.waitForExistence(timeout: 2) { name.tap(); name.typeText("CI group") } else { soft("group-name") }
+        hideKeyboard()
+        for who in [peerA.name, peerB.name] {
+            if let row = element(containing: who, wait: 4) { row.tap(); usleep(700_000) } else { soft("group-pick-\(who.split(separator: " ")[0].lowercased())") }
+        }
+        shot("group-members-picked")
+        guard let create = find(["Create group"], wait: 4) else { soft("create-group"); return }
+        var tries = 0
+        while !create.isEnabled && tries < 10 { usleep(300_000); tries += 1 }
+        create.tap()
+        sleep(4)
+        shot("group-chat")
+        if softType(into: "Message", "Hello CI group, this is the CI iPhone") { softTap(["Send"], "group-sent") }
+        if element(containing: "Meera here in CI group", wait: 30) != nil { shot("group-reply") } else { soft("group-reply-not-shown") }
     }
 
     /// Switches tab through the tab bar itself (not any element labelled like the tab), keyboard out of the way first.
