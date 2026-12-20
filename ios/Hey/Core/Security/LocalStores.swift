@@ -21,6 +21,9 @@ final class SessionStore {
 
     /// Forgets token and account.
     func clear() { keychain.removeAll() }
+
+    /// Night 2: the session can't be read yet (the phone hasn't been unlocked since it started) — not "signed out".
+    var unavailable: Bool { keychain.read("token") == .unavailable }
 }
 
 /// Non-secret local settings (UserDefaults), one place for every key — the Android `prefs` keys.

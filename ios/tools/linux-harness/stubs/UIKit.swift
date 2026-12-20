@@ -244,3 +244,8 @@ extension UIApplication {
     public func beginBackgroundTask(withName taskName: String?, expirationHandler handler: (() -> Void)? = nil) -> UIBackgroundTaskIdentifier { .invalid }
     public func endBackgroundTask(_ identifier: UIBackgroundTaskIdentifier) {}
 }
+
+// Night 2 (iOS core): the shield takes the keyboard away from the app's windows.
+extension UIView {
+    @discardableResult public func endEditing(_ force: Bool) -> Bool { true }
+}

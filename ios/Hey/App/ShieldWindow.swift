@@ -9,7 +9,8 @@ import UIKit
  * - leaving Hey with one open and coming back after the lock time showed the sheet over "Enter your PIN" — usable
  *   without the PIN (the same after flip-to-hide / `/hide`);
  * - the app-switcher snapshot showed the open sheet or photo instead of the cover.
- * A UIWindow at a level above alerts covers all of them. RootView keeps an opaque cover in its own ZStack as well, for
+ * A UIWindow at a level above alerts covers all of them; the keyboard (a system window above every app level) is
+ * taken away from the app's windows while it is up. RootView keeps an opaque cover in its own ZStack as well, for
  * the first frame before this window exists.
  *
  * Usage: `.background(ShieldWindow(shown: …, shield: someView.environmentObject(model)))` — `shield` gets no
@@ -35,9 +36,21 @@ final class ShieldAnchor: UIView {
     private var shown = false
     private var content: AnyView?
 
+    private var keyboardObserver: NSObjectProtocol?
+
     override init(frame: CGRect) {
         super.init(frame: frame)
         isUserInteractionEnabled = false
+        // Night 2: SwiftUI gives a focused field its keyboard back when Hey returns to the foreground — under the lock
+        // screen too. While the shield is up, any keyboard that starts to show is sent away again.
+        keyboardObserver = NotificationCenter.default.addObserver(forName: UIResponder.keyboardWillShowNotification,
+                                                                  object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.takeKeyboardAway() }
+        }
+    }
+
+    deinit {
+        if let keyboardObserver { NotificationCenter.default.removeObserver(keyboardObserver) }
     }
 
     @available(*, unavailable)
@@ -71,8 +84,20 @@ final class ShieldAnchor: UIView {
             shieldWindow = w
         }
         guard let w = shieldWindow else { return }
+        if shown { takeKeyboardAway() }
         if w.isHidden == shown { w.isHidden = !shown }
         // Hidden again: the app's own window takes the keyboard back if the shield had it.
         if !shown, w.isKeyWindow { window?.makeKey() }
+    }
+
+    /**
+     * Night 2 bug fix (seen in the CI walk): typing in People search, leaving Hey with App lock "Immediately" and coming
+     * back put "Enter your PIN" up with the search keyboard still over it — the bottom of the keypad (0, delete) hidden,
+     * and keys typed into the search field behind the lock. The keyboard lives in a system window above any level an
+     * app may use, so the app's own windows give up their first responder whenever the shield is up.
+     */
+    private func takeKeyboardAway() {
+        guard shown, let scene = window?.windowScene else { return }
+        for w in scene.windows where w !== shieldWindow { w.endEditing(true) }
     }
 }

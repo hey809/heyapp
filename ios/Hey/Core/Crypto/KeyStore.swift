@@ -10,6 +10,13 @@ protocol SecretStore: AnyObject {
     func remove(_ account: String)
     /// Deletes every item.
     func removeAll()
+    /// Night 2: like `data`, but says when the store can't be read yet (`SecretRead.unavailable`).
+    func read(_ account: String) -> SecretRead
+}
+
+extension SecretStore {
+    /// Stores that are always readable (memory).
+    func read(_ account: String) -> SecretRead { data(account).map { .value($0) } ?? .missing }
 }
 
 /// The Keychain as a `SecretStore`.
@@ -18,6 +25,7 @@ final class KeychainSecretStore: SecretStore {
     /// A store over the Keychain items of `service`.
     init(service: String) { keychain = Keychain(service: service) }
     func data(_ account: String) -> Data? { keychain.data(account) }
+    func read(_ account: String) -> SecretRead { keychain.read(account) }
     @discardableResult func set(_ data: Data, for account: String) -> Bool { keychain.set(data, for: account) }
     func remove(_ account: String) { keychain.remove(account) }
     func removeAll() { keychain.removeAll() }
@@ -134,13 +142,23 @@ final class KeyStore: @unchecked Sendable {
 
     // ---- persistence ----
 
+    /**
+     * Reads the three items once. Night 2: not while the Keychain can't be read yet (before the first unlock after a
+     * restart) — that used to be cached as "no keys", for the life of the process, and `ensureKeys` then made NEW
+     * identity keys over the real ones. Until a read succeeds nothing is cached, and `ensureKeys` refuses.
+     */
     private func loadLocked() {
         if loaded { return }
+        let d = store.read(Self.deviceAccount), t = store.read(Self.tofuAccount), v = store.read(Self.viewOnceAccount)
+        if d == .unavailable || t == .unavailable || v == .unavailable { return }
         loaded = true
-        if let d = store.data(Self.deviceAccount) { device = try? JSONDecoder().decode(DeviceState.self, from: d) }
-        if let t = store.data(Self.tofuAccount) { tofu = (try? JSONDecoder().decode([String: Line].self, from: t)) ?? [:] }
-        if let v = store.data(Self.viewOnceAccount) { viewOnce = Set((try? JSONDecoder().decode([Int].self, from: v)) ?? []) }
+        if let d = d.data { device = try? JSONDecoder().decode(DeviceState.self, from: d) }
+        if let t = t.data { tofu = (try? JSONDecoder().decode([String: Line].self, from: t)) ?? [:] }
+        if let v = v.data { viewOnce = Set((try? JSONDecoder().decode([Int].self, from: v)) ?? []) }
     }
+
+    /// Night 2: the Keychain can't be read yet (the phone hasn't been unlocked since it started).
+    var unavailable: Bool { locked { !loaded } }
 
     private func saveViewOnceLocked() {
         if let v = try? JSONEncoder().encode(viewOnce.sorted()) { store.set(v, for: Self.viewOnceAccount) }
@@ -191,6 +209,8 @@ final class KeyStore: @unchecked Sendable {
     @discardableResult
     func ensureKeys(userId: String, now: Int64 = nowMillis()) throws -> Bool {
         try locked { () throws -> Bool in
+            // Night 2: never make keys over ones that are only unreadable for now.
+            guard loaded else { throw ApiError("Unlock your phone, then open Hey again.") }
             if let d = device, d.owner == userId, d.spkId > 0,
                let pk = HeyCrypto.unb64(d.signPk), pk.count == 32 { return false }
             let sign = try HeyCrypto.signKeypair()

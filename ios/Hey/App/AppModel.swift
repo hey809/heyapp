@@ -320,12 +320,67 @@ final class AppModel: ObservableObject {
         if stage == .app { signedInBefore = true }
         lines = keyStore.lines()
         listenLive()
+        // Night 2: started before the phone was unlocked (e.g. by a VoIP push after a restart): nothing above could be
+        // read, so none of it is believed — it is all read again once the phone is unlocked.
+        awaitingFirstUnlock = sess.unavailable || lock.unavailable || ks.unavailable
+        if awaitingFirstUnlock {
+            firstUnlockObserver = NotificationCenter.default.addObserver(
+                forName: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.reloadAfterFirstUnlock() }
+            }
+        }
+    }
+
+    /// Night 2: see `reloadAfterFirstUnlock`.
+    private(set) var awaitingFirstUnlock = false
+    private var firstUnlockObserver: NSObjectProtocol?
+
+    /**
+     * Night 2 bug fix: a start before the first unlock after a restart read an unreadable Keychain and preferences as
+     * "nothing stored" — no session, no PIN, no keys — and kept that for the life of the process, so the person later
+     * found Hey signed out, and signing in again made new identity keys over the real ones (old messages unreadable,
+     * every contact told the line was re-issued). Now the stores cache nothing until they can be read
+     * (`SecretRead.unavailable`), `KeyStore.ensureKeys` refuses meanwhile, and once the phone is unlocked everything
+     * `init` decided is decided again from what is really stored.
+     */
+    func reloadAfterFirstUnlock() {
+        guard awaitingFirstUnlock, !session.unavailable, !appLock.unavailable, !keyStore.unavailable else { return }
+        awaitingFirstUnlock = false
+        if let o = firstUnlockObserver { NotificationCenter.default.removeObserver(o); firstUnlockObserver = nil }
+        let d = defaults
+        let builtIn = (Bundle.main.object(forInfoDictionaryKey: "HeyServerURL") as? String)?
+            .trimmingCharacters(in: .whitespaces) ?? ""
+        let savedServer = d.string(forKey: PrefKey.server) ?? (builtIn.hasPrefix("https://") ? builtIn : "")
+        let token = session.token
+        if api.token == nil { api.base = savedServer; api.token = token }
+        server = savedServer
+        countryCode = d.string(forKey: PrefKey.countryCode) ?? "+91"
+        let savedMe = session.me
+        if let m = savedMe, token != nil { me = savedMe; stage = AppModel.nextStage(m) }
+        else { stage = savedServer.isEmpty ? .server : .welcome }
+        locked = appLock.hasPin
+        needsPinSetup = !appLock.hasPin
+        pinnedChats = d.stringArray(forKey: PrefKey.pinnedChats) ?? []
+        mutedChats = d.stringArray(forKey: PrefKey.mutedChats) ?? []
+        seenCalls = Set(d.stringArray(forKey: PrefKey.seenCalls) ?? [])
+        blockScreenshots = d.object(forKey: PrefKey.blockScreenshots) as? Bool ?? true
+        voiceStyle = VoiceStyle(rawValue: d.string(forKey: PrefKey.voiceMask) ?? "off") ?? .off
+        notifyMode = NotifyMode(rawValue: d.string(forKey: PrefKey.notifyMode) ?? "hidden") ?? .hidden
+        flipEnabled = d.bool(forKey: PrefKey.flipHide)
+        placeLocks = placeStore.all()
+        var cleared: [String: Date] = [:]
+        for (k, v) in (d.dictionary(forKey: PrefKey.cleared) as? [String: Double]) ?? [:] { cleared[k] = Date(timeIntervalSince1970: v) }
+        clearedUpTo = cleared
+        decoyURL = d.string(forKey: PrefKey.decoyUrl)
+        if stage == .app { signedInBefore = true }
+        lines = keyStore.lines()
     }
 
     // MARK: - lifecycle
 
     /// Hey came to the foreground (scene active): lock if it was away long enough, then (re)start everything.
     func onForeground() {
+        if awaitingFirstUnlock { reloadAfterFirstUnlock() } // Night 2: in case the notification came before we listened
         if let at = backgroundedAt, appLock.hasPin, Date().timeIntervalSince(at) >= Double(appLock.lockAfterSeconds) {
             locked = true
         }

@@ -17,7 +17,7 @@ enum VerifyCopy {
         ("lock.shield", "An encrypted face template is kept",
          "A set of numbers describing your face — not a photo — is stored encrypted, so Hey can re-check it's you later (for example on a new phone)."),
         ("person.crop.circle.badge.xmark", "Deleted with your account",
-         "The template, the name on your ID and the result are deleted when you delete your account. Hey never stores your ID number."),
+         "The template, the name on your ID and the result are deleted when you delete your account. Hey never stores your full ID number."),
     ]
 
     /// Settings → Verification: what is stored.
@@ -26,7 +26,10 @@ enum VerifyCopy {
         // profile IS stored, on the account (server `users.dob`, returned only to its owner). What is never kept is
         // the date READ FROM THE ID: only whether it matched (`dob_result`: match / mismatch / unknown).
         ("Kept", "Your face template (numbers, encrypted), the name and type of ID that was read, its country and expiry, whether the date of birth on it matched your profile, and the results and when they happened. Your date of birth itself is kept with your profile, where only you can see it."),
-        ("Not kept", "Your face photos and ID photos — they're deleted right after the check. Your ID number and Aadhaar number are never stored, and nor is the date of birth read from your ID."),
+        // Night 2 (claims audit, checked against server app/models.py VerifyState + routers/verify.py purge): the server
+        // keeps at most the last 4 characters of the document number (masked) and a keyed fingerprint of it that can't
+        // be turned back into the number — so "full" ID number; review images are swept once `review_until` (7 days) passes.
+        ("Not kept", "Your face photos and ID photos — they're deleted after the check, or kept encrypted for at most 7 days if a person needs to look at your ID. Your full ID number and Aadhaar number are never stored, and nor is the date of birth read from your ID."),
         ("Under review", "If a person has to look at your ID, the photos are kept encrypted for at most 7 days, then deleted automatically."),
         ("Deleting", "Everything here is deleted when you delete your account (Settings → Delete account)."),
         ("Who sees it", "Other people only see the verified badge — never your photos, template or ID details."),

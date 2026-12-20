@@ -1,4 +1,5 @@
 import XCTest
+import Security
 #if canImport(FoundationNetworking)
 import FoundationNetworking // Linux harness: URLProtocol lives here
 #endif
@@ -173,6 +174,52 @@ final class SessionTests: XCTestCase {
         XCTAssertFalse(AvatarMiss.isFinal(ApiError("Your session ended.", code: 401)))
         XCTAssertFalse(AvatarMiss.isFinal(CancellationError()))
     }
+
+    // ---- a start before the first unlock after a restart ----
+
+    func testAKeychainThatCantBeReadYetIsNotNothingStored() {
+        XCTAssertEqual(SecretRead.from(status: errSecInteractionNotAllowed, data: nil), .unavailable)
+        XCTAssertEqual(SecretRead.from(status: errSecItemNotFound, data: nil), .missing)
+        XCTAssertEqual(SecretRead.from(status: errSecSuccess, data: Data([1])), .value(Data([1])))
+        XCTAssertEqual(SecretRead.from(status: -34018, data: nil), .missing, "other refusals behave as before")
+    }
+
+    /// The keys were read as "none" while the phone was still locked, that was cached for the life of the process, and
+    /// signing in again then made new identity keys over the real ones. Now nothing is cached until a read works, and
+    /// no keys are made meanwhile.
+    func testKeysUnreadableAtStartAreReadOnceThePhoneIsUnlockedAndNeverReplaced() throws {
+        let store = LockableStore()
+        let first = KeyStore(store: store)
+        XCTAssertTrue(try first.ensureKeys(userId: "u1"))
+        let realPk = try XCTUnwrap(first.identity()?.pk)
+
+        store.locked = true // a new process, started before the first unlock
+        let ks = KeyStore(store: store)
+        XCTAssertTrue(ks.unavailable)
+        XCTAssertNil(ks.owner)
+        XCTAssertThrowsError(try ks.ensureKeys(userId: "u1"), "no new keys over ones that are only unreadable")
+
+        store.locked = false // the phone is unlocked
+        XCTAssertFalse(ks.unavailable)
+        XCTAssertEqual(ks.owner, "u1")
+        XCTAssertEqual(ks.identity()?.pk, realPk)
+        XCTAssertFalse(try ks.ensureKeys(userId: "u1"), "the real keys are kept")
+    }
+
+    func testAPinUnreadableAtStartIsNotRememberedAsNoPin() throws {
+        let store = LockableStore()
+        let d = scratchDefaults()
+        AppLock(defaults: d, store: store).setPin("1357")
+
+        store.locked = true
+        let lock = AppLock(defaults: d, store: store)
+        XCTAssertTrue(lock.unavailable)
+        XCTAssertFalse(lock.hasPin)
+
+        store.locked = false
+        XCTAssertFalse(lock.unavailable)
+        XCTAssertTrue(lock.hasPin, "read again once readable, not cached as no PIN")
+    }
 }
 
 /// A server stand-in for `Api`'s URLSession: records the last request and answers with `answer`.
@@ -205,4 +252,15 @@ final class StubServer: URLProtocol {
     }
 
     override func stopLoading() {}
+}
+
+/// A secret store that refuses every read while `locked` (the Keychain before the first unlock).
+final class LockableStore: SecretStore {
+    private let inner = MemorySecretStore()
+    var locked = false
+    func data(_ account: String) -> Data? { locked ? nil : inner.data(account) }
+    func read(_ account: String) -> SecretRead { locked ? .unavailable : inner.read(account) }
+    @discardableResult func set(_ data: Data, for account: String) -> Bool { locked ? false : inner.set(data, for: account) }
+    func remove(_ account: String) { if !locked { inner.remove(account) } }
+    func removeAll() { if !locked { inner.removeAll() } }
 }

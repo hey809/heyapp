@@ -11,3 +11,5 @@ public let kSecReturnAttributes: CFString = "r_Attributes"
 @discardableResult public func SecItemAdd(_ attributes: CFDictionary, _ result: UnsafeMutablePointer<CFTypeRef?>?) -> OSStatus { 0 }
 @discardableResult public func SecItemUpdate(_ query: CFDictionary, _ attributesToUpdate: CFDictionary) -> OSStatus { 0 }
 @discardableResult public func SecItemDelete(_ query: CFDictionary) -> OSStatus { 0 }
+// Night 2 (iOS core): the Keychain refuses while the phone hasn't been unlocked since it started.
+public let errSecInteractionNotAllowed: OSStatus = -25308

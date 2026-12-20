@@ -18,22 +18,30 @@ final class AppLock {
         var failedAt: Double? = nil
     }
 
-    private let keychain: Keychain
+    private let keychain: SecretStore
     private let defaults: UserDefaults
     private var cache: Stored?
     private var loaded = false
 
-    /// The lock over the Keychain items of `service`; settings (Face ID on/off, timing) in `defaults`.
-    init(service: String = "co.peacehaven.hey.lock", defaults: UserDefaults = .standard) {
-        keychain = Keychain(service: service)
+    /// The lock over the Keychain items of `service`; settings (Face ID on/off, timing) in `defaults`. `store`: tests.
+    init(service: String = "co.peacehaven.hey.lock", defaults: UserDefaults = .standard, store: SecretStore? = nil) {
+        keychain = store ?? KeychainSecretStore(service: service)
         self.defaults = defaults
     }
+
+    /// Night 2: the PIN item can't be read yet (the phone hasn't been unlocked since it started). Nothing is cached
+    /// then: it used to be remembered as "no PIN" for the life of the process.
+    var unavailable: Bool { _ = stored; return !loaded }
 
     private var stored: Stored? {
         get {
             if !loaded {
+                switch keychain.read("pin") {
+                case .unavailable: return nil // ask again next time
+                case .missing: cache = nil
+                case .value(let d): cache = try? JSONDecoder().decode(Stored.self, from: d)
+                }
                 loaded = true
-                cache = keychain.data("pin").flatMap { try? JSONDecoder().decode(Stored.self, from: $0) }
             }
             return cache
         }
