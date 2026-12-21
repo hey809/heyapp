@@ -197,6 +197,27 @@ jobs:
         continue-on-error: true
         run: |
           set -o pipefail
+          # Stall evidence (final run: every UI query timed out for ~12 min after a message arrived in the open chat).
+          # The walk prints "one UI query took N s" when Hey stops answering; at the first such line this watcher
+          # samples Hey's process ON THIS MAC (a simulator app is an ordinary macOS process) for 3 s, so the main
+          # thread's stack shows what it is spinning on. After the test XCTest has already killed Hey, so it must be now.
+          : > walk.log
+          (
+            for i in $(seq 1 480); do
+              if grep -q "one UI query took" walk.log 2>/dev/null; then
+                PID=$(pgrep -x Hey | head -1)
+                if [ -n "$PID" ]; then
+                  echo "sampling Hey (pid $PID) during the stall" > /tmp/hey-sample.txt
+                  sample "$PID" 3 -file /tmp/hey-sample-raw.txt >/dev/null 2>&1 && cat /tmp/hey-sample-raw.txt >> /tmp/hey-sample.txt
+                else
+                  echo "Hey was not running when the stall was noticed" > /tmp/hey-sample.txt
+                fi
+                break
+              fi
+              sleep 3
+            done
+          ) &
+          WATCHER=$!
           xcodebuild \
             -project Hey.xcodeproj -scheme HeyUIWalk -configuration Debug \
             -sdk iphonesimulator \
@@ -204,7 +225,8 @@ jobs:
             -clonedSourcePackagesDirPath "$SPM_DIR" \
             -resultBundlePath walk.xcresult \
             CODE_SIGNING_ALLOWED=NO \
-            test 2>&1 | tee walk.log | grep -E "error:|XCTAssert|failed|WALK (MISSING|SUMMARY|NOTE)|Test Case .* (passed|failed)|TEST (SUCCEEDED|FAILED)" || true
+            test 2>&1 | tee walk.log | grep -E "error:|XCTAssert|failed|WALK (MISSING|SUMMARY|NOTE|STALLED)|Test Case .* (passed|failed)|TEST (SUCCEEDED|FAILED)" || true
+          kill "$WATCHER" 2>/dev/null || true
           mkdir -p walkshots/raw
           xcrun xcresulttool export attachments --path walk.xcresult --output-path walkshots/raw || echo "attachment export failed"
           python3 - <<'PY'
@@ -231,7 +253,18 @@ jobs:
           echo "::group::CI server log: errors and non-2xx answers"; grep -vE '" 20[0-9] ' /tmp/heyci/server.log | tail -150 || true; echo "::endgroup::"
           echo "server log tail:"; tail -40 /tmp/heyci/server.log || true
           echo "::group::Scripted peers (server/tools/e2e_peer.py)"; cat /tmp/heyci/peer.log 2>/dev/null || true; echo; cat /tmp/heyci/peer-status.json 2>/dev/null || true; echo "::endgroup::"
-          grep -E "WALK (MISSING|SUMMARY|NOTE)" walk.log || true
+          grep -E "WALK (MISSING|SUMMARY|NOTE|STALLED)" walk.log || true
+          # What Hey itself logged (main-thread warnings, hangs, our own os_log lines), and the stall sample if taken.
+          echo "::group::Hey's log, last 15 minutes (simulator)"
+          { xcrun simctl spawn booted log show --last 15m --style compact --predicate 'process == "Hey"' 2>&1 | tail -300; } || true
+          echo "::endgroup::"
+          if [ -s /tmp/hey-sample.txt ]; then
+            echo "::group::Sample of Hey during the stall (main thread first)"
+            head -400 /tmp/hey-sample.txt || true
+            echo "::endgroup::"
+          else
+            echo "(no stall sample: the walk reported no slow UI query)"
+          fi
           grep -q "TEST SUCCEEDED" walk.log
 
       - name: Show the errors plainly

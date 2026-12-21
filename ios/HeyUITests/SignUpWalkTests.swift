@@ -104,6 +104,7 @@ final class SignUpWalkTests: XCTestCase {
             rowAction(peerB.name, button: "Accept", step: "accept-request")
         }
 
+        if halted() { return }
         // 2. Find Meera, connect, look at her profile.
         if search(peerA.username) {
             shot("people-search-accepts")
@@ -117,6 +118,7 @@ final class SignUpWalkTests: XCTestCase {
         }
         hideKeyboard()
 
+        if halted() { return }
         // 3. Meera accepts within seconds and sends a sealed greeting; both new chats show in the list.
         sleep(8)
         // 87a0c18: the keyboard (and iOS's one-time "slide to type" card over it) was still up from the search and
@@ -124,6 +126,7 @@ final class SignUpWalkTests: XCTestCase {
         openTab("Chats")
         shot("chats-with-peers")
 
+        if halted() { return }
         // 4. Open Meera's chat, write, send, and wait for her sealed reply to open on this phone.
         if let row = element(containing: peerA.name, wait: 10) {
             row.tap()
@@ -137,6 +140,7 @@ final class SignUpWalkTests: XCTestCase {
             shot("peer-chat")
             if softType(into: "Message", "Hello Meera, this is the CI iPhone") { softTap(["Send"], "peer-chat-sent") }
             if element(containing: "reply from Meera", wait: 25) != nil { shot("peer-chat-reply") } else { soft("peer-reply-not-shown") }
+            if halted() { return }
             // Meera follows her reply with a text containing double quotes (Android's accessibility tree lost one).
             let quoted = element(containing: "Quote check", wait: 12) != nil
             shot("quote-check")
@@ -146,13 +150,16 @@ final class SignUpWalkTests: XCTestCase {
             soft("peer-chat")
         }
 
+        if halted() { return }
         // 4b. A group with both peers (PROTOCOL.md §3): Meera answers in the group after checking its sealed "g".
         walkGroup()
         backToTabs()
 
+        if halted() { return }
         // 5. My profile.
         if openMenuItem("My profile", step: "my-profile") { sleep(2); shot("my-profile"); backToTabs() }
 
+        if halted() { return }
         // 6. Lock and unlock: App lock ▸ Immediately, leave Hey, come back, type the PIN.
         if openMenuItem("Settings", step: "settings") {
             sleep(2)
@@ -181,6 +188,7 @@ final class SignUpWalkTests: XCTestCase {
             soft("lock-screen")
         }
 
+        if halted() { return }
         // 7. Sign out (last: it ends the session). Settings ▸ Sign out ▸ confirm in the alert.
         backToTabs()
         if openMenuItem("Settings", step: "settings-for-sign-out") {
@@ -197,6 +205,7 @@ final class SignUpWalkTests: XCTestCase {
             } else { soft("sign-out") }
         }
 
+        if halted() { return }
         print("WALK SUMMARY: " + (missing.isEmpty ? "every peer step found its control" : "missing: " + missing.joined(separator: ", ")))
         // The one hard failure: Hey is no longer running, i.e. it crashed somewhere in the walk.
         XCTAssertEqual(app.state, .runningForeground, "Hey is not running at the end of the walk (crash?)")
@@ -204,6 +213,7 @@ final class SignUpWalkTests: XCTestCase {
 
     /// Chats ▸ New chat ▸ New group, name it "CI group", tick both peers, create, write; wait for Meera's group reply.
     private func walkGroup() {
+        if halted() { return }
         openTab("Chats")
         guard let newChat = find(["New chat"], wait: 5) else { soft("new-chat-for-group"); return }
         newChat.tap()
@@ -235,6 +245,7 @@ final class SignUpWalkTests: XCTestCase {
 
     /// Switches tab through the tab bar itself (not any element labelled like the tab), keyboard out of the way first.
     private func openTab(_ name: String) {
+        if stalledAt != nil { return }
         hideKeyboard()
         let b = app.tabBars.buttons[name].firstMatch
         guard b.waitForExistence(timeout: 5), b.isHittable else { soft("tab-\(name.lowercased())"); return }
@@ -245,6 +256,7 @@ final class SignUpWalkTests: XCTestCase {
 
     /// Closes the keyboard: iOS's one-time "slide to type" card first, then Return, then a swipe down.
     private func hideKeyboard() {
+        if stalledAt != nil { return }
         guard app.keyboards.count > 0 else { return }
         let tip = app.keyboards.buttons["Continue"].firstMatch
         if tip.exists && tip.isHittable { tip.tap(); usleep(500_000) }
@@ -280,12 +292,18 @@ final class SignUpWalkTests: XCTestCase {
     }
 
     private func softType(into label: String, _ text: String) -> Bool {
+        if stalledAt != nil { return false }
         let candidates = [app.textFields[label].firstMatch, app.textViews[label].firstMatch]
         for _ in 0..<15 {
-            if let f = candidates.first(where: { $0.exists && $0.isHittable }) {
-                f.tap()
-                f.typeText(text)
-                return true
+            for f in candidates {
+                switch probe(f, "field '\(label)'") {
+                case .found(let e):
+                    e.tap()
+                    e.typeText(text)
+                    return true
+                case .slow: return false
+                case .absent: break
+                }
             }
             usleep(400_000)
         }
@@ -304,8 +322,11 @@ final class SignUpWalkTests: XCTestCase {
             let deadline = Date().addingTimeInterval(wait)
             repeat {
                 for q in [app.staticTexts, app.buttons, app.cells, app.otherElements] {
-                    let e = q.matching(pred).firstMatch
-                    if e.exists && e.isHittable { return e }
+                    switch probe(q.matching(pred).firstMatch, "find '\(text)'") {
+                    case .found(let e): return e
+                    case .slow: return nil
+                    case .absent: break
+                    }
                 }
                 usleep(400_000)
             } while Date() < deadline
@@ -316,18 +337,72 @@ final class SignUpWalkTests: XCTestCase {
     /// Runs a UI query so that XCTest's own failures inside it (a snapshot timeout while Hey is busy) are expected and
     /// non-strict: logged, but they do not fail the walk. A query that ran far past its wait is reported as a NOTE.
     private func softly<T>(_ what: String, wait: TimeInterval, _ body: () -> T?) -> T? {
+        if stalledAt != nil { return nil }  // Hey stopped answering: no more queries, the walk is ending
+        slowNoted = false
         let options = XCTExpectedFailure.Options()
         options.isStrict = false
         let start = Date()
         let result: T? = XCTExpectFailure("A UI query can time out while Hey is busy (69be4c7); a soft miss in this walk",
                                           options: options) { body() }
         let took = Date().timeIntervalSince(start)
-        if result == nil && took > wait + 15 {
-            print("WALK NOTE: \(what) took \(Int(took)) s for a \(Int(wait)) s wait — the UI query probably timed out (Hey busy?)")
-            shot("slow-query")
+        if result == nil && took > wait + 15 && !slowNoted {
+            slow(what, took)
         }
+        slowNoted = false
         return result
     }
+
+    // MARK: - stall evidence (final run: every query timed out for ~12 min after a message arrived in the open chat)
+
+    private enum Probe { case found(XCUIElement), absent, slow }
+    /// The step whose query stalled Hey for the second time in a row; from then on no query runs.
+    private var stalledAt: String? = nil
+    private var slowStreak = 0
+    private var slowNoted = false
+
+    /// One check of one element. A single check that takes more than 10 s means Hey is not answering accessibility
+    /// queries (XCTest waits for the app to be idle first): that is recorded and the lookup gives up at once, instead of
+    /// running its remaining checks into the same wall (4 types × 2 properties × ~60 s each was the 12 minutes).
+    private func probe(_ e: XCUIElement, _ what: String) -> Probe {
+        let t0 = Date()
+        let hit = e.exists && e.isHittable
+        let dt = Date().timeIntervalSince(t0)
+        if dt > 10 {
+            slow(what, dt)
+            return hit ? .found(e) : .slow
+        }
+        slowStreak = 0  // Hey answered in time (found or not): the streak is broken
+        return hit ? .found(e) : .absent
+    }
+
+    /// Evidence for a slow lookup: a screenshot of the SCREEN (XCUIScreen does not wait for Hey to be idle) and a NOTE
+    /// with the time. The second slow lookup in a row marks the walk as stalled.
+    private func slow(_ what: String, _ seconds: TimeInterval) {
+        slowNoted = true
+        slowStreak += 1
+        print("WALK NOTE: \(what) — one UI query took \(Int(seconds)) s (Hey not answering? slow lookup #\(slowStreak) in a row)")
+        step += 1
+        let a = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        let tag = what.lowercased().map { $0.isLetter || $0.isNumber ? $0 : "-" }
+        a.name = String(format: "%02d-slow-query-%@", step, String(String(tag).prefix(40)))
+        a.lifetime = .keepAlways
+        add(a)
+        if slowStreak >= 2 && stalledAt == nil {
+            stalledAt = what
+            print("WALK STALLED at \(what): two UI lookups in a row timed out. Stopping the walk here; see the Hey log and the sample printed after it.")
+        }
+    }
+
+    /// True once the walk stalled: prints the summary (once) so the walk can return early.
+    private func halted() -> Bool {
+        guard let at = stalledAt else { return false }
+        if !summaryPrinted {
+            summaryPrinted = true
+            print("WALK SUMMARY: STALLED at \(at)" + (missing.isEmpty ? "" : "; missing before that: " + missing.joined(separator: ", ")))
+        }
+        return true
+    }
+    private var summaryPrinted = false
 
     /// A settings row (label "App lock, After 1 minute"), scrolling down until it is on screen.
     private func scrollTo(prefix: String) -> XCUIElement? {
@@ -335,8 +410,11 @@ final class SignUpWalkTests: XCTestCase {
         return softly("scroll to '\(prefix)'", wait: 20) {
             for _ in 0..<8 {
                 for q in [app.buttons, app.staticTexts, app.cells, app.otherElements] {
-                    let e = q.matching(pred).firstMatch
-                    if e.exists && e.isHittable { return e }
+                    switch probe(q.matching(pred).firstMatch, "scroll to '\(prefix)'") {
+                    case .found(let e): return e
+                    case .slow: return nil
+                    case .absent: break
+                    }
                 }
                 app.swipeUp()
                 usleep(500_000)
@@ -347,6 +425,7 @@ final class SignUpWalkTests: XCTestCase {
 
     /// Clears the People search field and types `text`. False (with a soft miss) if there is no field.
     private func search(_ text: String) -> Bool {
+        if stalledAt != nil { return false }
         // By its accessibility label first (SearchField sets it to the placeholder), then the placeholder, then any.
         var field = app.textFields["Search name, @username, company"].firstMatch
         if !field.waitForExistence(timeout: 3) {
@@ -379,6 +458,7 @@ final class SignUpWalkTests: XCTestCase {
     /// Taps a row's trailing button ("Connect", "Accept"): by its own label if it is exposed separately, else at the
     /// row's trailing edge, where it is drawn (the row combines its children into one accessibility element).
     private func rowAction(_ name: String, button: String, step: String) {
+        if stalledAt != nil { return }
         let own = app.buttons[button].firstMatch
         if own.waitForExistence(timeout: 3) && own.isHittable {
             print("WALK NOTE: \(step): '\(button)' is its own accessibility element")
@@ -407,6 +487,7 @@ final class SignUpWalkTests: XCTestCase {
 
     /// Back to the tab bar: Back buttons until the Chats tab is on screen (at most four).
     private func backToTabs() {
+        if stalledAt != nil { return }
         dismissKeyboard()
         for _ in 0..<4 {
             if app.tabBars.buttons["Chats"].firstMatch.exists && app.tabBars.buttons["Chats"].firstMatch.isHittable { return }
@@ -433,8 +514,11 @@ final class SignUpWalkTests: XCTestCase {
             repeat {
                 for l in labels {
                     for q in [app.buttons, app.staticTexts, app.otherElements] {
-                        let e = q[l].firstMatch
-                        if e.exists && e.isHittable { return e }
+                        switch probe(q[l].firstMatch, "find \(labels)") {
+                        case .found(let e): return e
+                        case .slow: return nil
+                        case .absent: break
+                        }
                     }
                 }
                 usleep(300_000)
