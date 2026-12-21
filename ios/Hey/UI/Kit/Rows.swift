@@ -13,6 +13,10 @@ struct ListRow<Leading: View, Content: View, Trailing: View>: View {
     var selected: Bool = false
     private var tap: (() -> Void)?
     private var longPress: (() -> Void)?
+    /// Night 3: the finger is down on the row (after a short delay, so a scroll doesn't flash every row it starts on).
+    @State private var highlighted = false
+    @State private var pressing = false
+    @Environment(\.dynamicTypeSize) private var typeSize
     let leading: Leading
     let content: Content
     let trailing: Trailing
@@ -51,21 +55,53 @@ struct ListRow<Leading: View, Content: View, Trailing: View>: View {
     }
 
     private var row: some View {
-        HStack(spacing: 14) {
-            leading
-            VStack(alignment: .leading, spacing: 2) { content }
-                .frame(maxWidth: .infinity, alignment: .leading)
-            VStack(alignment: .trailing, spacing: 6) { trailing }
-        }
+        layout
         .padding(.horizontal, HeySpace.gutter)
         .padding(.vertical, 10)
         .frame(minHeight: HeySpace.rowHeight)
-        .background(selected ? HeyColors.cobaltSoft : Color.clear)
+        .background(rowBackground)
         .contentShape(Rectangle())
         .onTapGesture { tap?() }
-        .onLongPressGesture(minimumDuration: 0.45) { longPress?() }
+        // Night 3: the same long-press as before, now also reporting the press so the row can highlight
+        // (`HeyColors.pressed`) like a native list row. A row with no tap and no long-press never highlights.
+        .onLongPressGesture(minimumDuration: 0.45, perform: { longPress?() }, onPressingChanged: { down in
+            guard tap != nil || longPress != nil else { return }
+            pressing = down
+            if down {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) { if pressing { highlighted = true } }
+            } else {
+                highlighted = false
+            }
+        })
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(tap != nil ? .isButton : [])
+    }
+
+    /// Night 3: at the accessibility text sizes the trailing column (time, badge, a small button) moves UNDER the
+    /// text — side by side, a 40 pt timestamp left the name a few letters wide.
+    @ViewBuilder private var layout: some View {
+        if typeSize.isAccessibilitySize {
+            HStack(alignment: .top, spacing: 14) {
+                leading
+                VStack(alignment: .leading, spacing: HeySpace.xs) {
+                    VStack(alignment: .leading, spacing: 2) { content }
+                    HStack(spacing: HeySpace.sm) { trailing }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        } else {
+            HStack(spacing: 14) {
+                leading
+                VStack(alignment: .leading, spacing: 2) { content }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                VStack(alignment: .trailing, spacing: 6) { trailing }
+            }
+        }
+    }
+
+    private var rowBackground: Color {
+        if highlighted { return HeyColors.pressed }
+        return selected ? HeyColors.cobaltSoft : Color.clear
     }
 }
 
@@ -85,6 +121,7 @@ struct RowTitle: View {
     /// on this phone), everywhere else that the person is verified — the same mark, two different claims, and saying
     /// "Verified" for a sealed line told a VoiceOver user something the screen was not saying.
     var sealText: String = "Verified"
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     /// A row title.
     init(_ text: String, verified: Bool = false, color: Color = HeyColors.ink, sealText: String = "Verified") {
@@ -93,7 +130,9 @@ struct RowTitle: View {
 
     var body: some View {
         HStack(spacing: 5) {
-            Text(text).font(HeyFont.body(HeyType.body, .semibold)).foregroundColor(color).lineLimit(1)
+            // Night 3: two lines at the accessibility sizes, where one line left a name as "Mee…".
+            Text(text).font(HeyFont.body(HeyType.body, .semibold)).foregroundColor(color)
+                .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
             if verified { SealBadge(size: 15, accessibilityText: sealText) }
         }
     }
@@ -104,6 +143,7 @@ struct RowSubtitle: View {
     let text: String
     var color: Color = HeyColors.slate
     var weight: HeyWeight = .regular
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     /// A row subtitle ("typing…" passes `color: HeyColors.cobalt`).
     init(_ text: String, color: Color = HeyColors.slate, weight: HeyWeight = .regular) {
@@ -111,22 +151,28 @@ struct RowSubtitle: View {
     }
 
     var body: some View {
-        Text(text).font(HeyFont.body(HeyType.secondary, weight, relativeTo: .subheadline)).foregroundColor(color).lineLimit(1)
+        Text(text).font(HeyFont.body(HeyType.secondary, weight, relativeTo: .subheadline)).foregroundColor(color)
+            .lineLimit(typeSize.isAccessibilitySize ? 3 : 1)
     }
 }
 
 /// Small round unread counter (Cobalt). Nothing for 0.
 struct UnreadBadge: View {
     let count: Int
+    /// Night 3: a muted chat's count is Slate, not Cobalt — it's there, but it isn't asking for attention.
+    var muted: Bool = false
+
+    init(count: Int, muted: Bool = false) { self.count = count; self.muted = muted }
 
     var body: some View {
         if count > 0 {
             Text(count > 99 ? "99+" : "\(count)")
                 .font(HeyFont.body(11, .semibold, relativeTo: .caption2))
+                .monospacedDigit()
                 .foregroundColor(.white)
                 .padding(.horizontal, 6)
                 .frame(minWidth: 20, minHeight: 20)
-                .background(Capsule().fill(HeyColors.cobalt))
+                .background(Capsule().fill(muted ? HeyColors.slate : HeyColors.cobalt))
                 .accessibilityLabel("\(count) unread")
         }
     }
@@ -157,13 +203,17 @@ struct SettingsRow<Trailing: View>: View {
     let title: String
     var subtitle: String?
     var danger: Bool = false
+    /// Night 3: a trailing chevron — set it on rows that OPEN another screen (not on rows that act or toggle), so
+    /// people can tell "goes somewhere" from "does something" before they tap.
+    var chevron: Bool = false
     let action: (() -> Void)?
     let trailing: Trailing
+    @State private var pressing = false
 
     /// A settings row; `icon` is an SF Symbol.
-    init(icon: String?, title: String, subtitle: String? = nil, danger: Bool = false, action: (() -> Void)?,
-         @ViewBuilder trailing: () -> Trailing) {
-        self.icon = icon; self.title = title; self.subtitle = subtitle; self.danger = danger
+    init(icon: String?, title: String, subtitle: String? = nil, danger: Bool = false, chevron: Bool = false,
+         action: (() -> Void)?, @ViewBuilder trailing: () -> Trailing) {
+        self.icon = icon; self.title = title; self.subtitle = subtitle; self.danger = danger; self.chevron = chevron
         self.action = action; self.trailing = trailing()
     }
 
@@ -187,12 +237,24 @@ struct SettingsRow<Trailing: View>: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             trailing
+            if chevron {
+                Image(systemName: "chevron.forward")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(HeyColors.slateLight)
+                    .accessibilityHidden(true)
+            }
         }
         .padding(.horizontal, HeySpace.gutter)
         .padding(.vertical, 10)
         .frame(minHeight: subtitle == nil ? 56 : 68)
+        // Night 3: press state (the row greys while the finger is down), as ListRow.
+        .background(pressing && action != nil ? HeyColors.pressed : Color.clear)
         .contentShape(Rectangle())
         .onTapGesture { action?() }
+        .onLongPressGesture(minimumDuration: 10, perform: {}, onPressingChanged: { down in
+            guard action != nil else { return }
+            pressing = down
+        })
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(action != nil ? .isButton : [])
     }
@@ -200,8 +262,9 @@ struct SettingsRow<Trailing: View>: View {
 
 extension SettingsRow where Trailing == EmptyView {
     /// A settings row without a trailing view.
-    init(icon: String?, title: String, subtitle: String? = nil, danger: Bool = false, action: (() -> Void)?) {
-        self.init(icon: icon, title: title, subtitle: subtitle, danger: danger, action: action) { EmptyView() }
+    init(icon: String?, title: String, subtitle: String? = nil, danger: Bool = false, chevron: Bool = false,
+         action: (() -> Void)?) {
+        self.init(icon: icon, title: title, subtitle: subtitle, danger: danger, chevron: chevron, action: action) { EmptyView() }
     }
 }
 

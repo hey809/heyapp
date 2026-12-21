@@ -7,7 +7,18 @@ import UIKit
 
 // MARK: - haptics
 
-/// Haptic feedback (light taps; never on every keystroke).
+/**
+ * Haptic feedback (light taps; never on every keystroke). UIKit generators, so it works on the iOS 16 target
+ * (`.sensoryFeedback` is iOS 17+). The system already silences them when the user turns System Haptics off.
+ *
+ * Night 3 — when to use which (keep it to KEY moments; a haptic on everything means nothing):
+ *  - `tap`       a message went out, a request was sent, a quick action ran
+ *  - `press`     a long-press opened actions
+ *  - `selection` a choice changed in place (filter pill, radio row, segmented choice)
+ *  - `success`   something important worked (connected, sealed, PIN saved, unlocked)
+ *  - `warning`   about to do something that can't be undone (the confirm appears)
+ *  - `error`     something was refused (wrong PIN, send failed)
+ */
 enum Haptics {
     /// A message went out / a quick action ran.
     static func tap() { UIImpactFeedbackGenerator(style: .light).impactOccurred() }
@@ -17,7 +28,26 @@ enum Haptics {
     static func success() { UINotificationFeedbackGenerator().notificationOccurred(.success) }
     /// Something was refused (wrong PIN).
     static func error() { UINotificationFeedbackGenerator().notificationOccurred(.error) }
+    /// Night 3: a choice changed in place.
+    static func selection() { UISelectionFeedbackGenerator().selectionChanged() }
+    /// Night 3: a destructive confirm is about to appear.
+    static func warning() { UINotificationFeedbackGenerator().notificationOccurred(.warning) }
+
+    /// Night 3: plays `kind` (for components that take a `HapticKind`, e.g. `HeyButton(haptic:)`).
+    static func play(_ kind: HapticKind) {
+        switch kind {
+        case .tap: tap()
+        case .press: press()
+        case .selection: selection()
+        case .success: success()
+        case .warning: warning()
+        case .error: error()
+        }
+    }
 }
+
+/// Night 3: the haptics as a value (see `Haptics`).
+enum HapticKind: Equatable { case tap, press, selection, success, warning, error }
 
 // MARK: - confirm (one alert, driven by a value)
 
@@ -34,7 +64,11 @@ struct ConfirmSpec {
 extension View {
     /// Presents `spec` as an alert (Cancel + the confirm button) while it is non-nil.
     func confirmAlert(_ spec: Binding<ConfirmSpec?>) -> some View {
-        alert(spec.wrappedValue?.title ?? "",
+        // Night 3: a warning tap as a destructive confirm appears — the moment to stop and read.
+        onChange(of: spec.wrappedValue?.title) { title in
+            if title != nil, spec.wrappedValue?.danger == true { Haptics.warning() }
+        }
+        .alert(spec.wrappedValue?.title ?? "",
               isPresented: Binding(get: { spec.wrappedValue != nil }, set: { if !$0 { spec.wrappedValue = nil } }),
               presenting: spec.wrappedValue) { s in
             Button(s.confirmLabel, role: s.danger ? .destructive : nil) { s.action() }
@@ -54,7 +88,10 @@ struct FilterPill: View {
     let action: () -> Void
 
     var body: some View {
-        Button(action: action) {
+        Button(action: {
+            if !selected { Haptics.selection() } // night 3: the list changes under the finger — confirm it
+            action()
+        }) {
             Text(label)
                 .font(HeyFont.body(HeyType.secondary, .medium, relativeTo: .subheadline))
                 .foregroundColor(selected ? .white : HeyColors.ink)
@@ -63,6 +100,7 @@ struct FilterPill: View {
                 .frame(minHeight: 32)
                 .background(Capsule().fill(selected ? HeyColors.ink : HeyColors.ground))
                 .contentShape(Capsule())
+                .heyAnimation(HeyMotion.small, value: selected)
         }
         .buttonStyle(PressFadeStyle())
         .frame(minHeight: HeySpace.touch)
@@ -78,7 +116,10 @@ struct ChoiceRow: View {
     let action: () -> Void
 
     var body: some View {
-        Button(action: action) {
+        Button(action: {
+            if !selected { Haptics.selection() }
+            action()
+        }) {
             HStack(spacing: 20) {
                 Image(systemName: selected ? "checkmark.circle.fill" : "circle")
                     .font(.system(size: 22))
@@ -98,7 +139,7 @@ struct ChoiceRow: View {
             .frame(minHeight: 56)
             .contentShape(Rectangle())
         }
-        .buttonStyle(PressFadeStyle())
+        .buttonStyle(RowPressStyle()) // night 3: the row greys while pressed, like every list row
         .accessibilityAddTraits(selected ? [.isSelected] : [])
     }
 }
@@ -331,6 +372,8 @@ struct GroundField: View {
     var limit: Int = 1000
     /// What VoiceOver calls the field when a visible label sits above it (`LabeledField`); else the placeholder.
     var accessibilityName: String? = nil
+    /// Night 3: the field has the keyboard — drawn as a Cobalt ring, so it's clear where typing goes.
+    @FocusState private var focused: Bool
 
     var body: some View {
         Group {
@@ -348,25 +391,54 @@ struct GroundField: View {
         .textInputAutocapitalization(capitalization)
         .autocorrectionDisabled(mono || keyboard != .default)
         .keyboardType(keyboard)
+        .focused($focused)
         .padding(.horizontal, 16)
         .padding(.vertical, 14)
         .frame(minHeight: 52)
-        .background(RoundedRectangle(cornerRadius: 14).fill(HeyColors.ground))
+        .background(RoundedRectangle(cornerRadius: HeyRadius.lg, style: .continuous).fill(HeyColors.ground))
+        .overlay(
+            RoundedRectangle(cornerRadius: HeyRadius.lg, style: .continuous)
+                .stroke(focused ? HeyColors.cobalt : Color.clear, lineWidth: 1.5)
+                .allowsHitTesting(false)
+        )
+        .contentShape(Rectangle())
+        .onTapGesture { focused = true } // the whole 52 pt block focuses, not just the text line
+        .heyAnimation(HeyMotion.small, value: focused)
         .accessibilityLabel(accessibilityName ?? placeholder)
         .onChange(of: text) { v in if v.count > limit { text = String(v.prefix(limit)) } }
     }
 }
 
-/// Quiet full-height "Loading…".
+/**
+ * Quiet full-height "Loading…". Night 3: `skeleton:` shows placeholder rows in the shape of the list instead of the
+ * spinner (prefer it for lists: chats, people, groups, calls, members); the spinner stays for screens that aren't lists.
+ * The words appear only after a moment, so a fast load is a calm blink rather than a flash of text.
+ */
 struct LoadingState: View {
     var text: String = "Loading…"
+    /// Night 3: show `SkeletonList` with this avatar shape instead of the spinner (nil = spinner).
+    var skeleton: SkeletonAvatar? = nil
+    @State private var showText = false
+
+    init(text: String = "Loading…", skeleton: SkeletonAvatar? = nil) { self.text = text; self.skeleton = skeleton }
 
     var body: some View {
-        VStack(spacing: 12) {
-            ProgressView().tint(HeyColors.slate)
-            Text(text).font(HeyFont.body(HeyType.secondary)).foregroundColor(HeyColors.slate)
+        if let skeleton {
+            SkeletonList(avatar: skeleton, label: text)
+        } else {
+            VStack(spacing: HeySpace.md) {
+                ProgressView().tint(HeyColors.slate)
+                Text(text).heyFont(.subheadline).foregroundColor(HeyColors.slate)
+                    .opacity(showText ? 1 : 0)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(text)
+            .task {
+                try? await Task.sleep(nanoseconds: 400_000_000)
+                withAnimation(HeyMotion.small) { showText = true }
+            }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 
@@ -411,7 +483,7 @@ struct AddRow: View {
                     .frame(width: HeySpace.listAvatar, height: 40)
                     .accessibilityHidden(true)
                 Text(label)
-                    .font(HeyFont.body(15, .medium))
+                    .heyFont(.callout)
                     .foregroundColor(HeyColors.cobalt)
                 Spacer(minLength: 0)
             }
@@ -420,7 +492,7 @@ struct AddRow: View {
             .frame(minHeight: 56)
             .contentShape(Rectangle())
         }
-        .buttonStyle(PressFadeStyle())
+        .buttonStyle(RowPressStyle())
     }
 }
 
@@ -478,7 +550,9 @@ struct GroupAvatarView: View {
             } else {
                 shape.fill(community ? HeyColors.cobaltSoft : toneFor(id))
                 Text(initialsOf(name))
-                    .font(HeyFont.body(size * 0.36, .semibold))
+                    // Night 3: fixed — initials are part of the picture, not text to read (VoiceOver gets the name),
+                    // and scaled with Dynamic Type they overflowed the square at the larger sizes.
+                    .font(.custom(HeyFont.figtreeName(.semibold), fixedSize: size * 0.36))
                     .foregroundColor(community ? HeyColors.cobaltDeep : HeyColors.inkSoft)
             }
         }
@@ -575,6 +649,7 @@ struct LegalLinkRow: View {
                 .frame(minHeight: 56)
                 .contentShape(Rectangle())
             }
+            .buttonStyle(RowPressStyle()) // night 3: press state like the settings rows around it
             .accessibilityHint("Opens in Safari")
         }
     }
@@ -602,7 +677,7 @@ struct TermsCheckbox: View {
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Button(action: onToggle) {
+            Button(action: { Haptics.selection(); onToggle() }) {
                 Image(systemName: accepted ? "checkmark.square.fill" : "square")
                     .font(.system(size: 22, weight: accepted ? .semibold : .regular))
                     // 8.1: unticked was `lineStrong` — 1.52:1 on white. The one control the stores require you to
@@ -624,7 +699,7 @@ struct TermsCheckbox: View {
         .accessibilityValue(accepted ? "Ticked" : "Not ticked")
         .accessibilityAddTraits(accepted ? [.isButton, .isSelected] : .isButton)
         .accessibilityHint("Required before you can continue")
-        .accessibilityAction(.default, onToggle)
+        .accessibilityAction(.default) { Haptics.selection(); onToggle() }
         .accessibilityAction(named: Text("Read the \(Legal.Page.terms.title)")) { open(.terms) }
         .accessibilityAction(named: Text("Read the \(Legal.Page.privacy.title)")) { open(.privacy) }
     }

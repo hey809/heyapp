@@ -249,3 +249,38 @@ extension UIApplication {
 extension UIView {
     @discardableResult public func endEditing(_ force: Bool) -> Bool { true }
 }
+
+// Night 3 (IU1): `UIAccessibility.isReduceMotionEnabled` (iOS 8); tab bar badge text attributes
+// (`UITabBarItemStateAppearance.badgeTextAttributes`, iOS 13).
+extension UIAccessibility {
+    public static var isReduceMotionEnabled: Bool { false }
+}
+extension UIBarButtonItemStateAppearance {
+    public var badgeTextAttributes: [NSAttributedString.Key: Any] { get { [:] } set {} }
+}
+
+// Night 3 (SEC4): SecureClipboard (Hey/Core/Security/LocalStores.swift) and the lock-timing observer (AppModel).
+open class UIPasteboard: NSObject {
+    nonisolated(unsafe) public static var general = UIPasteboard()
+    public override init() {}
+    open class func withUniqueName() -> UIPasteboard { UIPasteboard() }
+    public struct OptionsKey: Hashable, RawRepresentable {
+        public var rawValue: String
+        public init(rawValue: String) { self.rawValue = rawValue }
+        public static let localOnly = OptionsKey(rawValue: "UIPasteboardOptionLocalOnly")
+        public static let expirationDate = OptionsKey(rawValue: "UIPasteboardOptionExpirationDate")
+    }
+    open var items: [[String: Any]] = []
+    open var lastOptions: [OptionsKey: Any] = [:]
+    open private(set) var changeCount = 0
+    open func setItems(_ items: [[String: Any]], options: [OptionsKey: Any] = [:]) {
+        self.items = items; lastOptions = options; changeCount += 1
+    }
+    open var string: String? {
+        get { items.first?["public.utf8-plain-text"] as? String }
+        set { items = newValue.map { [["public.utf8-plain-text": $0]] } ?? []; changeCount += 1 }
+    }
+}
+extension UIApplication {
+    public static let willEnterForegroundNotification = Notification.Name("UIApplicationWillEnterForegroundNotification")
+}

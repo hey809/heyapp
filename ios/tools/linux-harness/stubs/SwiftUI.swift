@@ -594,3 +594,26 @@ open class UIHostingController<Content: View>: UIViewController {
 extension View {
     public func preferredColorScheme(_ colorScheme: ColorScheme?) -> some View { _M<Self>() }
 }
+
+// Night 3 (IU1, design system): view modifiers, Reduce Motion, redaction (skeleton loading). Apple: `ViewModifier`
+// (iOS 13), `EnvironmentValues.accessibilityReduceMotion` (iOS 13), `View.redacted(reason:)` / `RedactionReasons`
+// (iOS 14), `View.unredacted()` (iOS 14).
+public protocol ViewModifier {
+    associatedtype Body: View
+    typealias Content = _ViewModifier_Content<Self>
+    @ViewBuilder @MainActor func body(content: Content) -> Body
+}
+public struct _ViewModifier_Content<Modifier>: View { public var body: Never { fatalError() } }
+extension View {
+    public func modifier<T: ViewModifier>(_ modifier: T) -> some View { _M<Self>() }
+    public func redacted(reason: RedactionReasons) -> some View { _M<Self>() }
+    public func unredacted() -> some View { _M<Self>() }
+}
+public struct RedactionReasons: OptionSet {
+    public let rawValue: Int
+    public init(rawValue: Int) { self.rawValue = rawValue }
+    public static let placeholder = RedactionReasons(rawValue: 1)
+}
+extension EnvironmentValues {
+    public var accessibilityReduceMotion: Bool { fatalError() }
+}

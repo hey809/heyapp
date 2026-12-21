@@ -25,13 +25,17 @@ struct HeyButton: View {
     var enabled: Bool = true
     var fullWidth: Bool = false
     var loading: Bool = false
+    /// Night 3: a haptic played on tap (nil = none). Use `.success`/`.tap` on the key action of a screen only.
+    var haptic: HapticKind? = nil
     let action: () -> Void
 
-    /// A button labelled `label` (SF Symbol `icon` optional). `loading` shows a spinner instead of the icon.
+    /// A button labelled `label` (SF Symbol `icon` optional). `loading` shows a spinner instead of the icon (and the
+    /// button ignores taps while it spins, so a slow request can't be sent twice).
     init(_ label: String, variant: HeyButtonVariant = .primary, small: Bool = false, icon: String? = nil,
-         enabled: Bool = true, fullWidth: Bool = false, loading: Bool = false, action: @escaping () -> Void) {
+         enabled: Bool = true, fullWidth: Bool = false, loading: Bool = false, haptic: HapticKind? = nil,
+         action: @escaping () -> Void) {
         self.label = label; self.variant = variant; self.small = small; self.icon = icon
-        self.enabled = enabled; self.fullWidth = fullWidth; self.loading = loading; self.action = action
+        self.enabled = enabled; self.fullWidth = fullWidth; self.loading = loading; self.haptic = haptic; self.action = action
     }
 
     private var colors: (bg: Color, fg: Color, outline: Color) {
@@ -49,8 +53,12 @@ struct HeyButton: View {
 
     var body: some View {
         let c = colors
-        let radius: CGFloat = small ? 10 : 14
-        Button(action: action) {
+        let radius: CGFloat = small ? HeyRadius.sm : HeyRadius.lg
+        Button(action: {
+            guard !loading else { return }
+            if let haptic { Haptics.play(haptic) }
+            action()
+        }) {
             HStack(spacing: 8) {
                 if loading {
                     ProgressView().tint(c.fg)
@@ -81,15 +89,48 @@ struct HeyButton: View {
         .buttonStyle(PressFadeStyle())
         .disabled(!enabled)
         .opacity(enabled ? 1 : 0.45)
+        // Night 3: VoiceOver hears that the button is busy (the spinner replaced the icon silently) or why it's dim.
+        .accessibilityValue(loading ? "In progress" : "")
     }
 }
 
-/// Pressed = slightly faded (instant feedback, < 150 ms).
+/// Pressed = slightly faded and (night 3) pressed in by 3 % — instant feedback, < 150 ms. Under Reduce Motion only the
+/// fade is kept. `scale: false` for things that must not move (a control inside a row that highlights itself).
 struct PressFadeStyle: ButtonStyle {
+    var scale: Bool = true
+
+    init(scale: Bool = true) { self.scale = scale }
+
+    func makeBody(configuration: Configuration) -> some View {
+        PressFadeBody(label: configuration.label, pressed: configuration.isPressed, scale: scale)
+    }
+}
+
+private struct PressFadeBody<Label: View>: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let label: Label
+    let pressed: Bool
+    let scale: Bool
+
+    var body: some View {
+        label
+            .opacity(pressed ? 0.7 : 1)
+            .scaleEffect(pressed && scale && !reduceMotion ? 0.97 : 1)
+            .animation(HeyMotion.small, value: pressed)
+    }
+}
+
+/**
+ * Night 3: the press state of a full-width ROW built as a `Button` (choice rows, add rows, links in settings): the row's
+ * background turns `HeyColors.pressed` while the finger is down, as in every iOS list, instead of the text fading.
+ */
+struct RowPressStyle: ButtonStyle {
+    init() {}
+
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .opacity(configuration.isPressed ? 0.7 : 1)
-            .animation(HeyMotion.small, value: configuration.isPressed)
+            .background(configuration.isPressed ? HeyColors.pressed : Color.clear)
+            .animation(configuration.isPressed ? nil : HeyMotion.small, value: configuration.isPressed)
     }
 }
 
@@ -100,13 +141,15 @@ struct IconBtn: View {
     var tint: Color = HeyColors.slate
     var size: CGFloat = HeySpace.touch
     var background: Color = .clear
+    /// Night 3: a Cobalt count on the icon's corner (0 = none) — e.g. requests on a bar button.
+    var badge: Int = 0
     let action: () -> Void
 
     /// `systemName` is an SF Symbol; `label` is read by VoiceOver.
     init(_ systemName: String, label: String, tint: Color = HeyColors.slate, size: CGFloat = HeySpace.touch,
-         background: Color = .clear, action: @escaping () -> Void) {
+         background: Color = .clear, badge: Int = 0, action: @escaping () -> Void) {
         self.systemName = systemName; self.label = label; self.tint = tint
-        self.size = max(size, HeySpace.touch); self.background = background; self.action = action
+        self.size = max(size, HeySpace.touch); self.background = background; self.badge = badge; self.action = action
     }
 
     var body: some View {
@@ -116,10 +159,14 @@ struct IconBtn: View {
                 .foregroundColor(tint)
                 .frame(width: size, height: size)
                 .background(Circle().fill(background))
+                .overlay(alignment: .topTrailing) {
+                    if badge > 0 { UnreadBadge(count: badge).accessibilityHidden(true).offset(x: -2, y: 4) }
+                }
                 .contentShape(Circle())
         }
         .buttonStyle(PressFadeStyle())
         .accessibilityLabel(label)
+        .accessibilityValue(badge > 0 ? "\(badge) new" : "")
     }
 }
 
@@ -182,12 +229,12 @@ struct Fab: View {
                 .font(.system(size: 22, weight: .medium))
                 .foregroundColor(.white)
                 .frame(width: 56, height: 56)
-                .background(RoundedRectangle(cornerRadius: 18).fill(HeyColors.ink))
-                .shadow(color: .black.opacity(0.18), radius: 8, y: 3)
+                .background(RoundedRectangle(cornerRadius: HeyRadius.xl, style: .continuous).fill(HeyColors.ink))
+                .heyShadow(.raised)
         }
         .buttonStyle(PressFadeStyle())
         .accessibilityLabel(label)
-        .padding(16)
+        .padding(HeySpace.lg)
     }
 }
 
@@ -204,7 +251,7 @@ struct Chip: View {
             .lineLimit(1)
             .padding(.horizontal, 8)
             .padding(.vertical, 3)
-            .background(RoundedRectangle(cornerRadius: 6).fill(bg))
+            .background(RoundedRectangle(cornerRadius: HeyRadius.xs).fill(bg))
     }
 }
 

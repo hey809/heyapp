@@ -26,7 +26,9 @@ struct Avatar: View {
             .frame(width: size, height: size)
             .overlay(
                 Text(initials)
-                    .font(HeyFont.body(size * 0.36, .semibold))
+                    // Night 3: fixed size — part of the picture (VoiceOver reads the name), and with Dynamic Type it
+                    // grew past the circle at the accessibility sizes ("R…").
+                    .font(.custom(HeyFont.figtreeName(.semibold), fixedSize: size * 0.36))
                     .foregroundColor(HeyColors.inkSoft)
             )
             .overlay(alignment: .bottomTrailing) {

@@ -202,18 +202,24 @@ struct MainView: View {
 /// "Your emergency wipe runs in 23 h — I'm here" (blocking until answered) and "Your emergency wipe ran on …".
 struct SosBanners: View {
     @EnvironmentObject private var model: AppModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        VStack(spacing: 8) {
+        VStack(spacing: HeySpace.sm) {
             if let warning = model.sosWarning {
                 banner(text: warningText(warning.wipeAt), button: "I'm here", danger: true) { model.sosCheckin() }
+                    .transition(HeyMotion.transition(.move(edge: .top).combined(with: .opacity), reduceMotion: reduceMotion))
             }
             if let ran = model.sosNotice {
                 banner(text: model.sosNoticeText(ran), button: "OK", danger: false) { model.dismissSosNotice() }
+                    .transition(HeyMotion.transition(.move(edge: .top).combined(with: .opacity), reduceMotion: reduceMotion))
             }
         }
-        .padding(.horizontal, 12)
+        .padding(.horizontal, HeySpace.md)
         .padding(.top, 72)
+        // Night 3: the banners slide in under the bar (a fade under Reduce Motion) instead of popping in.
+        .animation(HeyMotion.respecting(HeyMotion.medium, reduceMotion: reduceMotion), value: model.sosWarning != nil)
+        .animation(HeyMotion.respecting(HeyMotion.medium, reduceMotion: reduceMotion), value: model.sosNotice != nil)
     }
 
     private func warningText(_ at: Date?) -> String {
@@ -223,14 +229,19 @@ struct SosBanners: View {
     }
 
     private func banner(text: String, button: String, danger: Bool, action: @escaping () -> Void) -> some View {
-        HStack(spacing: 12) {
+        HStack(spacing: HeySpace.md) {
             Image(systemName: danger ? "exclamationmark.triangle.fill" : "info.circle.fill")
                 .foregroundColor(danger ? HeyColors.danger : HeyColors.cobalt)
-            Text(text).font(HeyFont.body(14, .medium)).foregroundColor(HeyColors.ink).frame(maxWidth: .infinity, alignment: .leading)
-            HeyButton(button, variant: danger ? .primary : .outline, small: true, action: action)
+                .accessibilityHidden(true)
+            Text(text).font(HeyFont.body(14, .medium, relativeTo: .subheadline)).foregroundColor(HeyColors.ink)
+                .fixedSize(horizontal: false, vertical: true) // night 3: wraps at large text instead of truncating
+                .frame(maxWidth: .infinity, alignment: .leading)
+            HeyButton(button, variant: danger ? .primary : .outline, small: true,
+                      haptic: danger ? .success : nil, action: action)
         }
-        .padding(12)
-        .background(RoundedRectangle(cornerRadius: 14).fill(danger ? HeyColors.dangerBg : HeyColors.surface))
-        .shadow(color: .black.opacity(0.12), radius: 10, y: 4)
+        .padding(HeySpace.md)
+        .background(RoundedRectangle(cornerRadius: HeyRadius.lg, style: .continuous).fill(danger ? HeyColors.dangerBg : HeyColors.surface))
+        .heyShadow(.floating)
+        .accessibilityElement(children: .contain)
     }
 }

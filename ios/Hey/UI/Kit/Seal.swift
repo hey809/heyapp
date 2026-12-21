@@ -69,7 +69,7 @@ struct SealMark: View {
                 .stroke(Color.white.opacity(0.45), lineWidth: size / 2 * 0.06)
                 .frame(width: size * 0.68, height: size * 0.68)
             Text(text)
-                .font(HeyFont.body(size * 0.3, .semibold))
+                .font(.custom(HeyFont.figtreeName(.semibold), fixedSize: size * 0.3)) // night 3: inside the seal; can't grow
                 .foregroundColor(dim ? HeyColors.slate : (onDark ? HeyColors.ink : .white))
         }
         .frame(width: size, height: size)
