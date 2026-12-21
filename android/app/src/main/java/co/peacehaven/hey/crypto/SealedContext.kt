@@ -6,8 +6,12 @@ package co.peacehaven.hey.crypto
  *
  * Nothing sealed used to say where a message belonged, so a hostile server could move Alice's message from the family
  * group into her one-to-one chat with Bob (or between chats) and it opened cleanly. Now a message whose sealed context
- * disagrees with where the server filed it does not open. Backward compatible: a message with neither field (an
- * older app) is accepted; old apps ignore the new fields.
+ * disagrees with where the server filed it does not open.
+ *
+ * Night 3 (SEC3, SEC2 finding S6, same rule as iPhone): the context is REQUIRED. A message with neither "to" nor "g"
+ * does not open, whoever sent it and whenever it was sealed: Hey has not launched, so no real message predates the
+ * field, and accepting context-less messages let a server move such a message into any chat (PROTOCOL.md §2.1 now
+ * says "required"). Hey for web must write the fields before it can be read by the apps (request to its owner).
  *
  * Plain Kotlin, unit-tested (app/src/test/java/co/peacehaven/hey/SealedContextTest.kt, in run-unit.sh).
  */
@@ -18,8 +22,8 @@ object SealedContext {
      * sendGroupSealed sets `g` (Plain.copy).
      */
     fun matches(to: String?, g: String?, recipientId: String?, groupId: String?): Boolean =
-        if (groupId != null) to == null && (g == null || g == groupId)
-        else g == null && (to == null || to == recipientId)
+        if (groupId != null) to == null && g == groupId
+        else g == null && to != null && to == recipientId
 
     /**
      * Night 2 (security verification pass, same as iPhone) — once a sending DEVICE has sealed a chat context, it

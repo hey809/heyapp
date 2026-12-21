@@ -24,3 +24,26 @@ object PinWait {
         return if (m == 0L) "${n / 3600} h" else "${n / 3600} h $m min"
     }
 }
+
+/**
+ * Night 3 (the iPhone's PinStrength, ios/Hey/UI/Lock/LockViews.swift — same rules, same list): PINs that are among
+ * the first few anyone tries — every digit the same (1111), a straight run up or down (1234, 9876, 7890), a repeated
+ * pair (1212, 121212), and a few well-known patterns (2580: straight down the keypad). Only ever a word under the
+ * dots while choosing a PIN: the choice stays the person's. Pure.
+ */
+object PinStrength {
+    const val HINT = "Easy to guess. Another PIN would be safer."
+
+    private val COMMON = setOf("2580", "0852", "1122", "1004", "1010", "112233", "123123", "147258", "159753", "0000")
+
+    fun isEasy(pin: String, min: Int = 4): Boolean {
+        if (pin.length < min || !pin.all { it in '0'..'9' }) return false
+        if (pin in COMMON) return true
+        val d = pin.map { it - '0' }
+        if (d.toSet().size == 1) return true
+        val steps = d.zipWithNext { a, b -> (b - a + 10) % 10 }.toSet()
+        if (steps.size == 1 && (steps.first() == 1 || steps.first() == 9)) return true
+        if (d.size % 2 == 0 && d.chunked(2).all { it == d.take(2) }) return true
+        return false
+    }
+}

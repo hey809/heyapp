@@ -1,5 +1,6 @@
 package co.peacehaven.hey.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -17,6 +18,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -36,8 +38,10 @@ import androidx.compose.material.icons.outlined.Badge
 import androidx.compose.material.icons.outlined.Block
 import androidx.compose.material.icons.outlined.Call
 import androidx.compose.material.icons.outlined.CenterFocusStrong
+import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.Computer
 import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.DeleteForever
 import androidx.compose.material.icons.outlined.Devices
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Dns
@@ -46,6 +50,7 @@ import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Face
 import androidx.compose.material.icons.outlined.Flag
 import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Notifications
@@ -60,7 +65,9 @@ import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.ScreenRotation
 import androidx.compose.material.icons.outlined.Screenshot
+import androidx.compose.material.icons.outlined.SearchOff
 import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material.icons.outlined.Videocam
@@ -119,6 +126,10 @@ import co.peacehaven.hey.ui.Divider
 import co.peacehaven.hey.ui.EmptyState
 import co.peacehaven.hey.ui.HeyButton
 import co.peacehaven.hey.ui.HeySheet
+import co.peacehaven.hey.ui.BannerKind
+import co.peacehaven.hey.ui.HeyHaptic
+import co.peacehaven.hey.ui.InlineBanner
+import co.peacehaven.hey.ui.LoadingState
 import co.peacehaven.hey.ui.IconBtn
 import co.peacehaven.hey.ui.ListRow
 import co.peacehaven.hey.ui.RowSubtitle
@@ -127,6 +138,7 @@ import co.peacehaven.hey.ui.ReportSheet
 import co.peacehaven.hey.ui.ReportTarget
 import co.peacehaven.hey.ui.ScreenTopBar
 import co.peacehaven.hey.ui.SealBadge
+import co.peacehaven.hey.ui.SearchField
 import co.peacehaven.hey.ui.SectionHeader
 import co.peacehaven.hey.ui.SettingsRow
 import co.peacehaven.hey.ui.StatusBarIcons
@@ -167,10 +179,13 @@ private fun ProfileLayout(
     online: Boolean = false,
     avatarVersion: Int = 0,
     onAvatarClick: (() -> Unit)? = null,
+    /** One sentence above the actions saying where you stand ("Request sent…"); null for none. */
+    status: ProfileStatus? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     StatusBarIcons(darkIcons = false)
     var menuOpen by remember { mutableStateOf(false) }
+    var sealInfo by remember { mutableStateOf(false) }
     val uriHandler = LocalUriHandler.current
 
     Box(Modifier.fillMaxSize().background(HeyColors.Surface)) {
@@ -245,6 +260,24 @@ private fun ProfileLayout(
                     if (verified) SealBadge(20.dp, Modifier.padding(start = 8.dp))
                 }
                 if (!username.isNullOrBlank()) T("@$username", size = 13.sp, family = Mono, color = HeyColors.Slate, maxLines = 1)
+                // Night 3: the seal said nothing about itself. It is now a word you can tap for what it means (and
+                // what it doesn't) — the same brass mark also marks a sealed line, which is a different thing.
+                if (verified) {
+                    Row(
+                        Modifier
+                            .padding(top = 2.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(onClickLabel = "What the seal means", role = Role.Button) { sealInfo = true }
+                            .heightIn(min = 32.dp)
+                            .padding(end = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        SealBadge(14.dp)
+                        T("Verified · face and ID checked", size = 13.sp, weight = FontWeight.Medium, color = HeyColors.Ink, maxLines = 2)
+                        Icon(Icons.Outlined.Info, contentDescription = null, tint = HeyColors.Slate, modifier = Modifier.size(16.dp))
+                    }
+                }
                 if (headline.isNotBlank()) {
                     T(headline, Modifier.padding(top = 6.dp), size = HeyType.Body, color = HeyColors.Ink, lineHeight = 22.sp)
                 }
@@ -267,6 +300,14 @@ private fun ProfileLayout(
                 if (since.isNotBlank()) T("Member since $since", Modifier.padding(top = 2.dp), size = HeyType.Caption, color = HeyColors.Slate)
             }
 
+            if (status != null) {
+                InlineBanner(
+                    status.text,
+                    Modifier.padding(start = HeySpace.Gutter, end = HeySpace.Gutter, top = 14.dp),
+                    kind = status.kind, icon = status.icon,
+                )
+            }
+
             // actions
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = HeySpace.Gutter, vertical = 16.dp),
@@ -281,6 +322,36 @@ private fun ProfileLayout(
         }
         Toast(vm.toast, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 24.dp))
     }
+    if (sealInfo) {
+        val first = firstName(name)
+        InfoDialog(
+            title = "What the seal means",
+            body = if (vm.isSelf(id)) {
+                "Your face matched an ID document that shows this name. People see the seal next to your name. " +
+                    "A new date of birth, or a name that no longer matches your ID, takes it away until you verify again."
+            } else {
+                "$first's face matched an ID document that shows this name. It tells you who they are, not that what they say is true. " +
+                    "Verifying is optional, so someone without the seal isn't necessarily fake."
+            },
+            onDismiss = { sealInfo = false },
+        )
+    }
+}
+
+/** Where you stand with someone, as a banner above the profile's actions (AU1 InlineBanner). */
+private class ProfileStatus(val text: String, val kind: BannerKind = BannerKind.Info, val icon: ImageVector? = null)
+
+/** A dialog that only explains: one "OK". */
+@Composable
+private fun InfoDialog(title: String, body: String, onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = HeyColors.Surface,
+        shape = RoundedCornerShape(20.dp),
+        title = { Text(title, fontFamily = Body, fontWeight = FontWeight.SemiBold, fontSize = 18.sp, color = HeyColors.Ink) },
+        text = { Text(body, fontFamily = Body, fontSize = 15.sp, color = HeyColors.Slate, lineHeight = 21.sp) },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("OK", fontFamily = Body, fontWeight = FontWeight.SemiBold, color = HeyColors.Cobalt) } },
+    )
 }
 
 /** 48 dp round outline icon button (secondary actions next to the main profile button). */
@@ -329,7 +400,7 @@ private fun ProfileLoading(vm: HeyViewModel) {
     StatusBarIcons(darkIcons = false, darkNavIcons = true) // Ink top bar, white body
     Column(Modifier.fillMaxSize().background(HeyColors.Surface)) {
         ScreenTopBar("Profile", onBack = { vm.back() })
-        T("Loading profile…", Modifier.fillMaxWidth().padding(top = 48.dp), size = HeyType.Secondary, color = HeyColors.Slate, align = TextAlign.Center)
+        LoadingState("Loading profile…", Modifier.padding(top = 48.dp))
     }
 }
 
@@ -370,6 +441,15 @@ fun ProfileScreen(vm: HeyViewModel, userId: String) {
     val lineSealed = vm.lineVerified(userId)
     val connectedAt = p?.connectedAt ?: contact?.connectedAt
 
+    // Night 3: one sentence that says where you stand, so the buttons below never have to explain themselves.
+    val status = when (relation) {
+        "incoming" -> ProfileStatus("$first wants to connect with you.", icon = Icons.Outlined.PersonAdd)
+        "outgoing" -> ProfileStatus("Request sent. You can chat once $first accepts.", icon = Icons.Outlined.Schedule)
+        "blocked" -> ProfileStatus("You blocked $first. They can't message, call or find you.", BannerKind.Error, Icons.Outlined.Block)
+        "connected" -> null
+        else -> ProfileStatus("Send a request to chat and call. $first decides whether to accept.", icon = Icons.Outlined.Info)
+    }
+
     ProfileLayout(
         vm = vm,
         id = userId,
@@ -384,6 +464,7 @@ fun ProfileScreen(vm: HeyViewModel, userId: String) {
         website = p?.website ?: "",
         memberSince = p?.memberSince,
         online = online,
+        status = status,
         menu = { close ->
             if (connected) {
                 DropdownMenuItem(text = { T("Permissions", size = 15.sp, color = HeyColors.Ink) }, onClick = { close(); vm.open(Screen.Permissions(userId)) })
@@ -393,16 +474,16 @@ fun ProfileScreen(vm: HeyViewModel, userId: String) {
             if (relation == "blocked") {
                 DropdownMenuItem(text = { T("Unblock", size = 15.sp, color = HeyColors.Ink) }, onClick = { close(); vm.unblock(userId, name) })
             } else {
-                DropdownMenuItem(text = { T("Block", size = 15.sp, color = HeyColors.Danger) }, onClick = { close(); confirm = "block" })
+                DropdownMenuItem(text = { T("Block…", size = 15.sp, color = HeyColors.Danger) }, onClick = { close(); confirm = "block" })
             }
             if (connected) {
-                DropdownMenuItem(text = { T("Disconnect", size = 15.sp, color = HeyColors.Danger) }, onClick = { close(); confirm = "disconnect" })
+                DropdownMenuItem(text = { T("Disconnect…", size = 15.sp, color = HeyColors.Danger) }, onClick = { close(); confirm = "disconnect" })
             }
         },
         actions = {
             when (relation) {
                 "connected" -> {
-                    HeyButton("Message", onClick = { vm.open(Screen.Chat(userId)) }, modifier = Modifier.weight(1f))
+                    HeyButton("Message", onClick = { vm.open(Screen.Chat(userId)) }, icon = Icons.Outlined.ChatBubbleOutline, modifier = Modifier.weight(1f))
                     if (theirs.allowVoiceCalls) CircleOutlineBtn(Icons.Outlined.Call, "Voice call") { vm.startCall(userId, false) }
                     if (theirs.allowVideoCalls) CircleOutlineBtn(Icons.Outlined.Videocam, "Video call") { vm.startCall(userId, true) }
                 }
@@ -411,7 +492,7 @@ fun ProfileScreen(vm: HeyViewModel, userId: String) {
                     icon = Icons.Outlined.Schedule, modifier = Modifier.weight(1f),
                 )
                 "incoming" -> {
-                    HeyButton("Accept", onClick = { requestId?.let { vm.accept(it, name) } }, modifier = Modifier.weight(1f))
+                    HeyButton("Accept", onClick = { requestId?.let { vm.accept(it, name) } }, modifier = Modifier.weight(1f), haptic = HeyHaptic.Confirm)
                     HeyButton("Decline", onClick = { requestId?.let { vm.decline(it) } }, variant = Variant.OUTLINE, modifier = Modifier.weight(1f))
                 }
                 "blocked" -> HeyButton("Unblock", onClick = { vm.unblock(userId, name) }, variant = Variant.OUTLINE, modifier = Modifier.weight(1f))
@@ -426,20 +507,15 @@ fun ProfileScreen(vm: HeyViewModel, userId: String) {
         if (title.isNotBlank() || company.isNotBlank()) ProfileSection("Experience") { ExperienceRow(title, company) }
         if (connected) {
             ProfileSection("Connection") {
-                Column(Modifier.fillMaxWidth().padding(horizontal = HeySpace.Gutter), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    if (pairAlias != null) {
-                        T("Pair alias", size = HeyType.Caption, color = HeyColors.Slate)
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            T(pairAlias, size = 15.sp, family = Mono, color = HeyColors.Ink, letterSpacing = 1.sp, maxLines = 1)
-                            if (lineSealed) SealBadge(15.dp, Modifier.padding(start = 6.dp))
-                        }
-                        T(
-                            if (lineSealed) "Sealed on this phone" else "Not verified yet",
-                            size = HeyType.Secondary, color = HeyColors.Slate,
-                        )
-                    }
+                // Night 3: the pair alias is a card that says why it matters and opens the line page (it was a bare code
+                // and "Not verified yet"). The "Line & security code" row below stays: the CI walk opens the line by it.
+                LineCard(first, pairAlias, lineSealed, reissued = vm.lineReissued(userId)) { vm.open(Screen.Line(userId)) }
+                Column(
+                    Modifier.fillMaxWidth().padding(start = HeySpace.Gutter, end = HeySpace.Gutter, top = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
                     val since = longDate(connectedAt)
-                    if (since.isNotBlank()) T("Connected since $since", Modifier.padding(top = 4.dp), size = HeyType.Secondary, color = HeyColors.Slate)
+                    if (since.isNotBlank()) T("Connected since $since", size = HeyType.Secondary, color = HeyColors.Slate)
                     if (contact != null) {
                         T(if (online) "Online" else lastSeenText(contact.lastSeen), size = HeyType.Secondary, color = HeyColors.Slate) // own line: capitalised, like "Last seen …"
                     }
@@ -453,9 +529,10 @@ fun ProfileScreen(vm: HeyViewModel, userId: String) {
             }
         }
 
-        Divider(Modifier.fillMaxWidth())
-        Spacer(Modifier.height(8.dp))
         if (connected) {
+            Divider(Modifier.fillMaxWidth())
+            Spacer(Modifier.height(8.dp))
+            // CI walk label: "Line & security code" (tools/android-screens.sh opens it from here).
             SettingsRow(
                 Icons.Outlined.Lock, "Line & security code", onClick = { vm.open(Screen.Line(userId)) },
                 subtitle = if (lineSealed) "Sealed on this phone" else "Compare codes to seal it",
@@ -465,11 +542,17 @@ fun ProfileScreen(vm: HeyViewModel, userId: String) {
                 if (isMuted) Icons.Outlined.Notifications else Icons.Outlined.NotificationsOff,
                 if (isMuted) "Unmute" else "Mute",
                 onClick = { vm.toggleMute(userId) },
+                subtitle = if (isMuted) "You get no notifications from $first" else "Stop notifications from $first",
             )
         }
+        // Report / Block / Disconnect: reachable, but last and quiet — set apart from everyday actions by a gap, and
+        // each asks before it does anything.
+        Spacer(Modifier.height(16.dp))
+        Divider(Modifier.fillMaxWidth())
+        Spacer(Modifier.height(8.dp))
         SettingsRow(Icons.Outlined.Flag, "Report $first", onClick = { reportOpen = true })
-        if (relation != "blocked") SettingsRow(Icons.Outlined.Block, "Block $first", onClick = { confirm = "block" }, danger = true)
         if (connected) SettingsRow(Icons.Outlined.PersonRemove, "Disconnect", onClick = { confirm = "disconnect" }, danger = true)
+        if (relation != "blocked") SettingsRow(Icons.Outlined.Block, "Block $first", onClick = { confirm = "block" }, danger = true)
     }
 
     // From a profile the report carries their last messages in the 1:1 chat, if there is one (as on iPhone).
@@ -477,7 +560,7 @@ fun ProfileScreen(vm: HeyViewModel, userId: String) {
     when (confirm) {
         "block" -> ConfirmDialog(
             title = "Block $first?",
-            body = "They can't message, call or find you, and the pair alias is deleted. You can unblock later in Settings.",
+            body = "They can't message, call or find you, and the pair alias is deleted. You can unblock them in Settings → Blocked people.",
             confirmLabel = "Block",
             onConfirm = { vm.block(userId, name) },
             onDismiss = { confirm = null },
@@ -489,35 +572,88 @@ fun ProfileScreen(vm: HeyViewModel, userId: String) {
             onConfirm = { vm.removeContact(userId) },
             onDismiss = { confirm = null },
         )
+        // Night 3: the same words as the People tab ("Cancel request?"), which called the same action something else.
         "withdraw" -> ConfirmDialog(
-            title = "Withdraw request?",
-            body = "$first won't see your request any more.",
-            confirmLabel = "Withdraw",
+            title = "Cancel request?",
+            body = "$first won't see your request any more. You can send a new one later.",
+            confirmLabel = "Cancel request",
             onConfirm = { requestId?.let { vm.cancelRequest(it, name) } },
             onDismiss = { confirm = null },
             danger = false,
+            dismissLabel = "Keep it",
+        )
+    }
+}
+
+/**
+ * The pair alias on someone's profile: the code, whether this phone has sealed it, and one sentence on why comparing
+ * codes matters. Tapping it opens the line page, where the comparing is done.
+ */
+@Composable
+private fun LineCard(first: String, alias: String?, sealed: Boolean, reissued: Boolean, onClick: () -> Unit) {
+    Column(
+        Modifier
+            .padding(horizontal = HeySpace.Gutter)
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(if (reissued) HeyColors.DangerBg else HeyColors.Ground)
+            .clickable(onClickLabel = "Open the line page", role = Role.Button, onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        T("Pair alias", size = HeyType.Caption, color = HeyColors.Slate)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            T(
+                alias ?: "Getting $first's keys…",
+                Modifier.weight(1f, fill = false),
+                size = if (alias != null) 15.sp else HeyType.Secondary, family = if (alias != null) Mono else Body,
+                color = if (alias != null) HeyColors.Ink else HeyColors.Slate, letterSpacing = if (alias != null) 0.5.sp else 0.sp, maxLines = 1,
+            )
+            if (sealed) SealBadge(15.dp, Modifier.padding(start = 6.dp))
+        }
+        T(
+            when {
+                reissued -> "$first's line was re-issued. Compare codes again before you trust it."
+                sealed -> "Sealed on this phone: you compared codes in person."
+                else -> "Not verified yet. Compare codes in person to be sure nobody, not even the server, is in the middle."
+            },
+            size = HeyType.Secondary, color = if (reissued) HeyColors.Danger else HeyColors.Slate, lineHeight = 19.sp,
+        )
+        T(
+            if (sealed && !reissued) "View line" else "Compare codes",
+            Modifier.padding(top = 2.dp),
+            size = HeyType.Secondary, weight = FontWeight.SemiBold, color = HeyColors.Cobalt,
         )
     }
 }
 
 // ---- my profile -------------------------------------------------------------------------------------
 
+/**
+ * Change / remove my profile photo: pick → try the system crop → upload. With no photo yet it goes straight to the
+ * picker; with one it offers Choose / Remove first. Returns what a tap on the photo does. Used by My profile and by
+ * Edit profile, so the photo can be changed from either.
+ *
+ * Night 3: an upload said nothing until "Profile photo updated" — on a slow line, a few seconds of nothing after
+ * picking a photo, so people picked it again. [uploading] is true from the pick to the end of the upload.
+ */
+private class AvatarEditor(val open: () -> Unit, val uploading: Boolean)
+
 @Composable
-fun MeScreen(vm: HeyViewModel) {
-    val me = vm.me
-    // The country list sets the code apart in my number (displayPhone); after a restart it may not be loaded yet.
-    LaunchedEffect(Unit) { vm.loadCountries() }
+private fun rememberAvatarEditor(vm: HeyViewModel, hasAvatar: Boolean): AvatarEditor {
     val context = LocalContext.current
+    var uploading by remember { mutableStateOf(false) }
+    fun upload(uri: android.net.Uri) {
+        uploading = true
+        vm.setAvatar(uri).invokeOnCompletion { uploading = false }
+    }
     // Crop flow: pick → try system crop → setAvatar. If the system crop intent is unavailable,
     // the view model's compressSquare does a centre-crop to square automatically.
     var pendingCropUri by remember { mutableStateOf<android.net.Uri?>(null) }
     val cropLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-        val data = result.data?.data ?: result.data?.extras?.get("data")?.let { bmp ->
-            // Some crop intents return the bitmap inline instead of a URI
-            null
-        }
-        val uri = data ?: pendingCropUri // fall back to the original: compressSquare does centre-crop
-        if (uri != null) vm.setAvatar(uri)
+        // Some crop intents return the bitmap inline instead of a URI: then the original is used (centre-cropped).
+        val uri = result.data?.data ?: pendingCropUri
+        if (uri != null) upload(uri)
         pendingCropUri = null
     }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
@@ -534,40 +670,62 @@ fun MeScreen(vm: HeyViewModel) {
                 putExtra("outputY", 512)
                 putExtra("return-data", false)
                 // Write the cropped image to a temp file
-                val out = android.net.Uri.fromFile(
-                    java.io.File(context.cacheDir, "crop_avatar.jpg")
-                )
+                val out = android.net.Uri.fromFile(java.io.File(context.cacheDir, "crop_avatar.jpg"))
                 putExtra(android.provider.MediaStore.EXTRA_OUTPUT, out)
             }
             if (cropIntent.resolveActivity(context.packageManager) != null) {
                 pendingCropUri = uri // keep the original in case crop fails
                 cropLauncher.launch(cropIntent)
             } else {
-                // No system cropper — fall back to auto centre-crop in compressSquare
-                vm.setAvatar(uri)
+                upload(uri) // no system cropper — compressSquare centre-crops
             }
         } catch (_: Exception) {
-            // Fall back to auto centre-crop
-            vm.setAvatar(uri)
+            upload(uri)
         }
     }
     var photoSheet by remember { mutableStateOf(false) }
     var confirmRemove by remember { mutableStateOf(false) }
+    fun pickPhoto() = picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+
+    if (photoSheet) {
+        HeySheet(onDismiss = { photoSheet = false }) {
+            T(
+                "Profile photo", Modifier.padding(horizontal = HeySpace.Gutter, vertical = 8.dp).semantics { heading() },
+                size = HeyType.Headline, weight = FontWeight.SemiBold, color = HeyColors.Ink,
+            )
+            SettingsRow(Icons.Outlined.Image, "Choose a new photo", onClick = { photoSheet = false; pickPhoto() })
+            SettingsRow(Icons.Outlined.Delete, "Remove photo", onClick = { photoSheet = false; confirmRemove = true }, danger = true)
+        }
+    }
+    if (confirmRemove) {
+        ConfirmDialog(
+            title = "Remove photo?",
+            body = "People will see your initials instead.",
+            confirmLabel = "Remove",
+            onConfirm = {
+                uploading = true
+                vm.removeAvatar().invokeOnCompletion { uploading = false }
+            },
+            onDismiss = { confirmRemove = false },
+        )
+    }
+    return AvatarEditor(open = { if (hasAvatar) photoSheet = true else pickPhoto() }, uploading = uploading)
+}
+
+@Composable
+fun MeScreen(vm: HeyViewModel) {
+    val me = vm.me
+    // The country list sets the code apart in my number (displayPhone); after a restart it may not be loaded yet.
+    LaunchedEffect(Unit) { vm.loadCountries() }
+    val avatar = rememberAvatarEditor(vm, me?.hasAvatar == true)
 
     if (me == null) {
         ProfileLoading(vm)
         return
     }
 
-    fun pickPhoto() = picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-    val onAvatar: () -> Unit = {
-        if (me.hasAvatar) {
-            photoSheet = true
-        } else {
-            pickPhoto()
-        }
-    }
     val openCode: () -> Unit = { vm.refreshAlias(); vm.open(Screen.MyCode) }
+    val edit: () -> Unit = { vm.open(Screen.EditProfile) }
     val name = me.name.ifBlank { "You" }
 
     ProfileLayout(
@@ -584,23 +742,41 @@ fun MeScreen(vm: HeyViewModel) {
         website = me.website,
         memberSince = vm.profiles[me.id]?.memberSince,
         avatarVersion = vm.avatarVersion,
-        onAvatarClick = onAvatar,
+        onAvatarClick = avatar.open,
+        status = if (avatar.uploading) ProfileStatus("Updating your photo…", icon = Icons.Outlined.PhotoCamera) else null,
         menu = { close ->
-            DropdownMenuItem(text = { T("Edit profile", size = 15.sp, color = HeyColors.Ink) }, onClick = { close(); vm.open(Screen.EditProfile) })
-            DropdownMenuItem(text = { T("Change photo", size = 15.sp, color = HeyColors.Ink) }, onClick = { close(); onAvatar() })
+            DropdownMenuItem(text = { T("Edit profile", size = 15.sp, color = HeyColors.Ink) }, onClick = { close(); edit() })
+            DropdownMenuItem(text = { T("Change photo", size = 15.sp, color = HeyColors.Ink) }, onClick = { close(); avatar.open() })
             DropdownMenuItem(text = { T("Invite code & QR", size = 15.sp, color = HeyColors.Ink) }, onClick = { close(); openCode() })
+            DropdownMenuItem(text = { T("Settings", size = 15.sp, color = HeyColors.Ink) }, onClick = { close(); vm.open(Screen.Settings) })
         },
         actions = {
             HeyButton(
-                "Edit profile", onClick = { vm.open(Screen.EditProfile) }, variant = Variant.OUTLINE,
+                "Edit profile", onClick = edit, variant = Variant.OUTLINE,
                 icon = Icons.Outlined.Edit, modifier = Modifier.weight(1f),
             )
             CircleOutlineBtn(Icons.Outlined.Share, "Share profile", openCode)
         },
     ) {
+        // Night 3: what's missing is offered where it would show, one tap into Edit profile — instead of an empty
+        // profile that doesn't say a headline, a bio or a photo is possible.
+        val missing = buildList {
+            if (!me.hasAvatar) add("a photo")
+            if (me.headline.isBlank()) add("a headline")
+            if (me.title.isBlank() && me.company.isBlank()) add("your work")
+        }
+        if (missing.isNotEmpty()) {
+            InlineBanner(
+                "Add ${joinWithAnd(missing)} so people know it's you.",
+                Modifier.padding(start = HeySpace.Gutter, end = HeySpace.Gutter, bottom = 12.dp),
+                icon = Icons.Outlined.Add,
+                actionLabel = "Add",
+                onAction = { if (!me.hasAvatar && missing.size == 1) avatar.open() else edit() },
+            )
+        }
         ProfileSection("About") {
             if (me.bio.isNotBlank()) BioText(me.bio)
-            else SettingsRow(Icons.Outlined.Add, "Add a short bio", onClick = { vm.open(Screen.EditProfile) })
+            else SettingsRow(Icons.Outlined.Add, "Add a short bio", onClick = edit)
         }
         if (me.title.isNotBlank() || me.company.isNotBlank()) ProfileSection("Experience") { ExperienceRow(me.title, me.company) }
         ProfileSection("Contact info") {
@@ -616,72 +792,296 @@ fun MeScreen(vm: HeyViewModel) {
                     T("Mobile · only your connections can call you", size = HeyType.Secondary, color = HeyColors.Slate, lineHeight = 19.sp) // wraps: at 320 dp it was cut to "…can…" (walk 40)
                 }
             }
-            SettingsRow(Icons.Outlined.QrCode2, "Invite code & QR", onClick = openCode)
+            SettingsRow(Icons.Outlined.QrCode2, "Invite code & QR", onClick = openCode, subtitle = "Let people send you a request")
         }
         ProfileSection("Verification") {
             // 6.0: the server checks the face and the ID; the details and retries are in Settings → Verification.
             SettingsRow(
                 Icons.Outlined.Face, "Face check",
                 onClick = { vm.open(Screen.Verification) },
-                subtitle = if (me.faceVerified) "Verified" else "Not done",
+                subtitle = if (me.faceVerified) "Verified" else "Not done · optional",
             )
             SettingsRow(
                 Icons.Outlined.Badge, "ID",
                 onClick = { vm.open(Screen.Verification) },
-                subtitle = if (me.idVerified) "Verified" else "Not done",
+                subtitle = if (me.idVerified) "Verified" else "Not done · optional",
             )
         }
     }
+}
 
-    if (photoSheet) {
-        HeySheet(onDismiss = { photoSheet = false }) {
-            T(
-                "Profile photo", Modifier.padding(horizontal = HeySpace.Gutter, vertical = 8.dp),
-                size = HeyType.Headline, weight = FontWeight.SemiBold, color = HeyColors.Ink,
-            )
-            SettingsRow(Icons.Outlined.Image, "Choose a new photo", onClick = { photoSheet = false; pickPhoto() })
-            SettingsRow(Icons.Outlined.Delete, "Remove photo", onClick = { photoSheet = false; confirmRemove = true }, danger = true)
-        }
-    }
-    if (confirmRemove) {
-        ConfirmDialog(
-            title = "Remove photo?",
-            body = "People will see your initials instead.",
-            confirmLabel = "Remove",
-            onConfirm = { vm.removeAvatar() },
-            onDismiss = { confirmRemove = false },
-        )
-    }
+/** "a, b and c". */
+private fun joinWithAnd(items: List<String>): String = when (items.size) {
+    0 -> ""
+    1 -> items[0]
+    else -> items.dropLast(1).joinToString(", ") + " and " + items.last()
 }
 
 // ---- settings ---------------------------------------------------------------------------------------
 
+/**
+ * One row of Settings and the words it is found by. [words] holds its title, its subtitle and other words people
+ * might type for it ("pin", "fingerprint" for App lock).
+ */
+private class SettingEntry(val words: String, val content: @Composable () -> Unit)
+
+/** Settings search: every word typed must appear in the row's words or its section's title. */
+private class SettingsFilter(query: String) {
+    private val terms = query.trim().lowercase().split(Regex("\\s+")).filter { it.isNotBlank() }
+    val active: Boolean get() = terms.isNotEmpty()
+    fun matches(section: String, words: String): Boolean {
+        if (terms.isEmpty()) return true
+        val hay = "$section $words".lowercase()
+        return terms.all { it in hay }
+    }
+}
+
+/** A titled group of rows; while searching, only its matching rows (and nothing at all if none match). */
+@Composable
+private fun SettingsGroup(title: String, filter: SettingsFilter, entries: List<SettingEntry>): Boolean {
+    val shown = entries.filter { filter.matches(title, it.words) }
+    if (shown.isEmpty()) return false
+    SectionHeader(title)
+    shown.forEach { it.content() }
+    return true
+}
+
+private fun lockAfterText(seconds: Int): String = when {
+    seconds <= 0 -> "Locks immediately"
+    seconds < 60 -> "Locks after $seconds seconds"
+    seconds == 60 -> "Locks after 1 minute"
+    seconds % 60 == 0 -> "Locks after ${seconds / 60} minutes"
+    else -> "Locks after ${seconds / 60} min"
+}
+
+/**
+ * Settings.
+ *
+ * Night 3: grouped the way people look for things — Account, Privacy & security, Notifications, Chats, Devices,
+ * Help & legal, About — with a short line under every row, and searchable from the top ("lock", "blocked",
+ * "notifications"). Sign out and Delete account sit apart at the very bottom. Emergency wipe and Flip to hide are
+ * reachable from here directly instead of only through Privacy & encryption.
+ *
+ * CI walk (tools/android-screens.sh) relies on: "Block screenshots" being on the FIRST screen without scrolling (it is
+ * tapped straight after opening Settings on a 320 × 640 dp emulator), and "App lock" / "Sign out" being reachable by
+ * scrolling. Keep Block screenshots the first row of Privacy & security and Account to two rows.
+ */
 @Composable
 fun SettingsScreen(vm: HeyViewModel) {
     StatusBarIcons(darkIcons = false, darkNavIcons = true) // Ink top bar, white body
-    LaunchedEffect(Unit) { vm.refreshBlocked() }
+    LaunchedEffect(Unit) { vm.refreshBlocked(); vm.refreshSos() }
     val me = vm.me
     val live = vm.live
     val blockedCount = vm.blocked.size
+    val sos = vm.sos
+    val context = LocalContext.current
     var confirmSignOut by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
+    var query by remember { mutableStateOf("") }
+    val filter = SettingsFilter(query)
     val legalUri = LocalUriHandler.current
     fun openLegal(url: String?, what: String) {
         if (url == null) { vm.showToast("The $what page isn't available right now"); return }
         if (runCatching { legalUri.openUri(url) }.isFailure) vm.showToast("No app on this phone can open $url")
     }
+    fun openSystemNotifications() {
+        val intent = android.content.Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+            .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, context.packageName)
+            .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (runCatching { context.startActivity(intent) }.isFailure) vm.showToast("Open your phone's Settings app › Apps › Hey › Notifications")
+    }
+
+    val account = listOf(
+        SettingEntry("invite code qr share connect request") {
+            SettingsRow(
+                Icons.Outlined.QrCode2, "Invite code & QR",
+                onClick = { vm.refreshAlias(); vm.open(Screen.MyCode) },
+                subtitle = "Let people send you a request",
+            )
+        },
+        SettingEntry("verification verify face id seal badge") {
+            SettingsRow(
+                Icons.Outlined.VerifiedUser, "Verification",
+                onClick = { vm.open(Screen.Verification) },
+                subtitle = when {
+                    me?.verified == true -> "Face and ID verified"
+                    me?.faceVerified == true -> "Face verified · ID not done"
+                    else -> "Not verified yet · optional"
+                },
+            )
+        },
+    )
+    val privacy = listOf(
+        SettingEntry("block screenshots screen recording capture") {
+            SwitchRow(
+                Icons.Outlined.Screenshot, "Block screenshots", "Chats come out blank in screenshots and recordings",
+                checked = vm.blockScreenshots,
+            ) { vm.setBlockScreenshotsOn(it) }
+        },
+        SettingEntry("app lock pin fingerprint face unlock biometric timeout lock after") {
+            SettingsRow(
+                Icons.Outlined.Lock, "App lock", onClick = { vm.open(Screen.LockSettings) },
+                subtitle = if (vm.lock.hasPin) "PIN and fingerprint · ${lockAfterText(vm.lock.lockAfterSeconds)}" else "PIN and fingerprint",
+            )
+        },
+        SettingEntry("private account hide me from people search discoverable") {
+            SwitchRow(
+                Icons.Outlined.VisibilityOff, "Private account", "Hide me from People search",
+                checked = me?.discoverable == false, enabled = me != null,
+            ) { vm.setDiscoverable(!it) }
+        },
+        SettingEntry("read receipts seen ticks") {
+            SwitchRow(
+                Icons.Outlined.DoneAll, "Read receipts", "Let people see when you've read their messages",
+                checked = me?.readReceipts != false, enabled = me != null,
+            ) { vm.setReadReceipts(it) }
+        },
+        SettingEntry("profile photo picture who can see visibility") {
+            VisibilitySettingRow(Icons.Outlined.Image, "Profile photo", me?.profilePhotoVisibility ?: "everyone") { vm.setProfilePhotoVisibility(it) }
+        },
+        SettingEntry("last seen online status who can see visibility") {
+            VisibilitySettingRow(Icons.Outlined.Schedule, "Last seen & online", me?.lastSeenVisibility ?: "everyone") { vm.setLastSeenVisibility(it) }
+        },
+        SettingEntry("about bio who can see visibility") {
+            VisibilitySettingRow(Icons.Outlined.Description, "About", me?.aboutVisibility ?: "everyone") { vm.setAboutVisibility(it) }
+        },
+        SettingEntry("blocked people unblock") {
+            SettingsRow(
+                Icons.Outlined.Block, "Blocked people",
+                onClick = { vm.refreshBlocked(); vm.open(Screen.Blocked) },
+                subtitle = when {
+                    blockedCount == 1 -> "1 person"
+                    blockedCount > 1 -> "$blockedCount people"
+                    else -> "Nobody is blocked"
+                },
+            )
+        },
+        SettingEntry("emergency wipe sos delete chats stolen phone") {
+            SettingsRow(
+                Icons.Outlined.DeleteForever, "Emergency wipe",
+                onClick = { vm.open(Screen.Sos) },
+                subtitle = when {
+                    sos == null -> "Delete your chats everywhere if you stop using Hey"
+                    sos.afterSeconds <= 0 -> "Off"
+                    else -> "On · after ${sos.afterSeconds / 86_400} day${if (sos.afterSeconds / 86_400 == 1L) "" else "s"} without sending a message"
+                },
+            )
+        },
+        SettingEntry("flip to hide decoy face down panic") {
+            SettingsRow(
+                Icons.Outlined.ScreenRotation, "Flip to hide",
+                onClick = { vm.open(Screen.FlipHide) },
+                subtitle = if (vm.flipEnabled) "On · opens ${vm.decoyLabel ?: "the home screen"}" else "Off · turn the phone face down to hide Hey",
+            )
+        },
+        SettingEntry("privacy encryption encrypted keys server location lock links disappearing backups how it works") {
+            SettingsRow(Icons.Outlined.Shield, "Privacy & encryption", onClick = { vm.open(Screen.Privacy) }, subtitle = "What is encrypted and what the server keeps")
+        },
+        // 7.3 §A: the room check is no longer a switch. It protected the SENDER, so the person receiving
+        // a photo could not be the one allowed to turn it off. It is stated here as a fact, not an option.
+        SettingEntry("room check view once photo camera") {
+            SettingsRow(
+                Icons.Outlined.CenterFocusStrong, "Room check for view-once",
+                onClick = null,
+                subtitle = "Always on. A view-once photo opens only in a lit room, with your face in the frame " +
+                    "and no camera pointed at the screen — and the same applies to anyone you send one to.",
+            )
+        },
+    )
+    val notifications = listOf(
+        SettingEntry("notification previews pop up message text hidden sender") { NotificationSettingRow(vm) },
+        SettingEntry("notifications sound vibration badges system android") {
+            SettingsRow(
+                Icons.Outlined.Notifications, "Sounds & alerts",
+                onClick = { openSystemNotifications() },
+                subtitle = "Sound, vibration and badges, in your phone's settings",
+            )
+        },
+    )
+    val chats = listOf(
+        SettingEntry("scheduled messages send later") {
+            SettingsRow(Icons.Outlined.Schedule, "Scheduled messages", onClick = { vm.open(Screen.Scheduled) }, subtitle = "Messages waiting to be sent")
+        },
+        SettingEntry("voice mask voice notes calls disguise") { VoiceMaskSettingRow(vm) },
+    )
+    val devices = listOf(
+        SettingEntry("linked devices browser web computer link") {
+            SettingsRow(
+                Icons.Outlined.Devices, "Linked devices",
+                onClick = { vm.refreshDevices(); vm.open(Screen.LinkedDevices) },
+                subtitle = "Use Hey in a browser",
+            )
+        },
+        SettingEntry("server address connection connected ${vm.serverAddress}") {
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = 68.dp).padding(horizontal = HeySpace.Gutter, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(20.dp),
+            ) {
+                Icon(Icons.Outlined.Dns, contentDescription = null, tint = HeyColors.Slate, modifier = Modifier.size(HeySpace.Icon))
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    T("Server", size = HeyType.Body, color = HeyColors.Ink)
+                    T(vm.serverAddress, size = 13.sp, family = Mono, color = HeyColors.Slate, maxLines = 2)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Box(Modifier.size(8.dp).clip(CircleShape).background(if (live) HeyColors.Online else HeyColors.LineStrong))
+                        T(if (live) "Connected" else "Not connected · retrying…", size = HeyType.Secondary, color = HeyColors.Slate)
+                    }
+                }
+            }
+        },
+    )
+    // Night 2: the Privacy Policy and Terms were reachable only from the sign-up checkbox, so a signed-in
+    // person had no way back to them — Google Play's User Data policy wants the privacy policy inside the
+    // app as well as in the listing, and the iPhone has both under About. Same server pages as the checkbox.
+    val help = listOf(
+        SettingEntry("privacy policy legal data") {
+            SettingsRow(Icons.Outlined.PrivacyTip, "Privacy policy", onClick = { openLegal(vm.privacyUrl(), "Privacy Policy") }, subtitle = "What Hey collects and why")
+        },
+        SettingEntry("terms of service legal rules") {
+            SettingsRow(Icons.Outlined.Description, "Terms", onClick = { openLegal(vm.termsUrl(), "Terms") }, subtitle = "The rules for using Hey")
+        },
+    )
+    val about = listOf(
+        SettingEntry("version about build hey ${BuildConfig.VERSION_NAME}") {
+            // Was the literal "Hey 6.1" — three releases stale (this build is versionName 8.0).
+            SettingsRow(Icons.Outlined.Info, "Version", onClick = null, subtitle = "Hey ${BuildConfig.VERSION_NAME}")
+        },
+    )
+    val leave = listOf(
+        SettingEntry("sign out log out logout") {
+            SettingsRow(
+                Icons.AutoMirrored.Outlined.Logout, "Sign out", onClick = { confirmSignOut = true }, danger = true,
+                subtitle = "Signing back in needs a code sent to your phone",
+            )
+        },
+        SettingEntry("delete account erase remove close") {
+            SettingsRow(
+                Icons.Outlined.Delete, "Delete account", onClick = { confirmDelete = true }, danger = true,
+                subtitle = "Your profile, chats, face template and ID details. Can't be undone",
+            )
+        },
+    )
 
     Box(Modifier.fillMaxSize().background(HeyColors.Surface)) {
         Column(Modifier.fillMaxSize()) {
             ScreenTopBar("Settings", onBack = { vm.back() })
-            Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())) {
-                if (me != null) {
-                    val sub = me.headline.ifBlank { me.username?.let { "@$it" } ?: "" }
+            Column(Modifier.weight(1f).fillMaxWidth().imePadding().verticalScroll(rememberScrollState())) {
+                SearchField(
+                    value = query,
+                    onChange = { query = it.take(40) },
+                    placeholder = "Search settings",
+                    modifier = Modifier.padding(start = HeySpace.Gutter, end = HeySpace.Gutter, top = 8.dp, bottom = 8.dp),
+                )
+                if (me != null && !filter.active) {
+                    val sub = me.username?.let { "@$it" } ?: me.headline
                     ListRow(
                         title = { RowTitle(me.name.ifBlank { "You" }, verified = me.verified) },
                         onClick = { vm.open(Screen.Me) },
                         leading = { AvatarImage(me.id, me.name, me.hasAvatar, { vm.avatar(it) }, 56.dp, version = vm.avatarVersion) },
-                        subtitle = if (sub.isNotBlank()) ({ RowSubtitle(sub) }) else null,
+                        subtitle = {
+                            if (sub.isNotBlank()) RowSubtitle(sub)
+                            RowSubtitle("View and edit your profile", color = HeyColors.Cobalt)
+                        },
                         trailing = {
                             Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, contentDescription = null, tint = HeyColors.SlateLight, modifier = Modifier.size(HeySpace.Icon))
                         },
@@ -689,107 +1089,33 @@ fun SettingsScreen(vm: HeyViewModel) {
                     Divider(Modifier.fillMaxWidth())
                 }
 
-                SectionHeader("Account")
-                SettingsRow(Icons.Outlined.QrCode2, "Invite code & QR", onClick = { vm.refreshAlias(); vm.open(Screen.MyCode) })
-                SettingsRow(Icons.Outlined.Devices, "Linked devices", onClick = { vm.refreshDevices(); vm.open(Screen.LinkedDevices) })
-                SettingsRow(
-                    Icons.Outlined.VerifiedUser, "Verification",
-                    onClick = { vm.open(Screen.Verification) },
-                    subtitle = when {
-                        me?.verified == true -> "Face and ID verified"
-                        me?.faceVerified == true -> "Face verified · ID not done"
-                        else -> "Not verified yet"
-                    },
-                )
+                // Each group draws itself only if something in it matches; `or` (not `||`) so every group is drawn.
+                val any = SettingsGroup("Account", filter, account) or
+                    SettingsGroup("Privacy & security", filter, privacy) or
+                    SettingsGroup("Notifications", filter, notifications) or
+                    SettingsGroup("Chats", filter, chats) or
+                    SettingsGroup("Devices", filter, devices) or
+                    SettingsGroup("Help & legal", filter, help) or
+                    SettingsGroup("About", filter, about)
 
-                SectionHeader("Privacy")
-                SwitchRow(
-                    Icons.Outlined.VisibilityOff, "Private account", "Hide me from People search",
-                    checked = me?.discoverable == false, enabled = me != null,
-                ) { vm.setDiscoverable(!it) }
-                SwitchRow(
-                    Icons.Outlined.DoneAll, "Read receipts", "Let people see when you've read their messages",
-                    checked = me?.readReceipts != false, enabled = me != null,
-                ) { vm.setReadReceipts(it) }
-                SwitchRow(
-                    Icons.Outlined.Screenshot, "Block screenshots", "Chats come out blank in screenshots and recordings",
-                    checked = vm.blockScreenshots,
-                ) { vm.setBlockScreenshotsOn(it) }
-                // 7.3 §A: the room check is no longer a switch. It protected the SENDER, so the person receiving
-                // a photo could not be the one allowed to turn it off. It is stated here as a fact, not an option.
-                SettingsRow(
-                    Icons.Outlined.CenterFocusStrong, "Room check for view-once",
-                    onClick = null,
-                    subtitle = "Always on. A view-once photo opens only in a lit room, with your face in the frame " +
-                        "and no camera pointed at the screen — and the same applies to anyone you send one to.",
-                )
-                VisibilitySettingRow("Profile photo", me?.profilePhotoVisibility ?: "everyone") { vm.setProfilePhotoVisibility(it) }
-                VisibilitySettingRow("Last seen & online", me?.lastSeenVisibility ?: "everyone") { vm.setLastSeenVisibility(it) }
-                VisibilitySettingRow("About", me?.aboutVisibility ?: "everyone") { vm.setAboutVisibility(it) }
-                NotificationSettingRow(vm)
-                VoiceMaskSettingRow(vm)
-                SettingsRow(
-                    Icons.Outlined.ScreenRotation, "Flip to hide",
-                    onClick = { vm.open(Screen.FlipHide) },
-                    subtitle = if (vm.flipEnabled) "On · opens ${vm.decoyLabel ?: "the home screen"}" else "Off",
-                )
-                SettingsRow(
-                    Icons.Outlined.Block, "Blocked people",
-                    onClick = { vm.refreshBlocked(); vm.open(Screen.Blocked) },
-                    subtitle = when {
-                        blockedCount == 1 -> "1 person"
-                        blockedCount > 1 -> "$blockedCount people"
-                        else -> null
-                    },
-                )
-
-                SectionHeader("Messages")
-                SettingsRow(Icons.Outlined.Schedule, "Scheduled messages", onClick = { vm.open(Screen.Scheduled) }, subtitle = "Messages waiting to be sent")
-
-                SectionHeader("Security")
-                SettingsRow(Icons.Outlined.Lock, "App lock", onClick = { vm.open(Screen.LockSettings) }, subtitle = "PIN, fingerprint and lock timing")
-                SettingsRow(Icons.Outlined.VerifiedUser, "Privacy & encryption", onClick = { vm.open(Screen.Privacy) }, subtitle = "What is encrypted, emergency wipe, location lock")
-
-                SectionHeader("Server")
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = HeySpace.Gutter, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(20.dp),
-                ) {
-                    Icon(Icons.Outlined.Dns, contentDescription = null, tint = HeyColors.Slate, modifier = Modifier.size(HeySpace.Icon))
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        T(vm.serverAddress, size = 14.sp, family = Mono, color = HeyColors.Ink, maxLines = 2)
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Box(Modifier.size(8.dp).clip(CircleShape).background(if (live) HeyColors.Online else HeyColors.LineStrong))
-                            T(if (live) "Connected" else "Not connected · retrying…", size = HeyType.Secondary, color = HeyColors.Slate)
-                        }
-                    }
+                // Sign out and Delete account: apart from everything else, at the very end, red, and each confirms.
+                val leaving = leave.filter { filter.matches("", it.words) }
+                if (leaving.isNotEmpty()) {
+                    Spacer(Modifier.height(24.dp))
+                    Box(Modifier.fillMaxWidth().height(8.dp).background(HeyColors.Ground))
+                    Spacer(Modifier.height(8.dp))
+                    leaving.forEach { it.content() }
                 }
-
-                // Night 2: the Privacy Policy and Terms were reachable only from the sign-up checkbox, so a signed-in
-                // person had no way back to them — Google Play's User Data policy wants the privacy policy inside the
-                // app as well as in the listing, and the iPhone has both under About. Same server pages as the checkbox.
-                SectionHeader("About")
-                SettingsRow(Icons.Outlined.PrivacyTip, "Privacy policy", onClick = { openLegal(vm.privacyUrl(), "Privacy Policy") })
-                SettingsRow(Icons.Outlined.Description, "Terms", onClick = { openLegal(vm.termsUrl(), "Terms") })
-
-                Divider(Modifier.fillMaxWidth().padding(top = 12.dp))
-                Spacer(Modifier.height(8.dp))
-                SettingsRow(Icons.AutoMirrored.Outlined.Logout, "Sign out", onClick = { confirmSignOut = true }, danger = true)
-                SettingsRow(
-                    Icons.Outlined.Delete, "Delete account", onClick = { confirmDelete = true }, danger = true,
-                    subtitle = "Your profile, chats, face template and ID details",
-                )
-
-                T(
-                    // Was the literal "Hey 6.1" — three releases stale (this build is versionName 8.0).
-                    "Hey ${BuildConfig.VERSION_NAME}", Modifier.fillMaxWidth().padding(top = 20.dp),
-                    size = HeyType.Caption, color = HeyColors.Slate, align = TextAlign.Center,
-                )
+                if (!any && leaving.isEmpty()) {
+                    EmptyState(
+                        Icons.Outlined.SearchOff, "No settings found",
+                        "Try another word, like lock, blocked or notifications.",
+                    )
+                }
                 Spacer(Modifier.navigationBarsPadding().height(24.dp))
             }
         }
-        Toast(vm.toast, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 24.dp))
+        Toast(vm.toast, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().imePadding().padding(bottom = 24.dp))
     }
 
     if (confirmSignOut) {
@@ -1007,6 +1333,24 @@ fun LinkedDevicesScreen(vm: HeyViewModel) {
 
 // ---- edit my profile --------------------------------------------------------------------------------
 
+/** Website: optional; if given, one word with a dot in it ("example.com", "https://example.com/me"). */
+private fun websiteProblem(w: String): String? {
+    val t = w.trim()
+    if (t.isEmpty()) return null
+    if (t.any { it.isWhitespace() }) return "A web address has no spaces"
+    val host = t.removePrefix("https://").removePrefix("http://").substringBefore('/')
+    if (!host.contains('.') || host.startsWith('.') || host.endsWith('.')) return "Enter a web address, like example.com"
+    return null
+}
+
+/**
+ * Edit profile.
+ *
+ * Night 3: the photo is here too (it was only on My profile, behind a tap on the picture); every field says what is
+ * wrong with it, under it, as you type — an empty name, a taken username, a website with a space — instead of a
+ * greyed-out Save with no reason; the headline counts its 120 characters; Save shows "Saving…" and stays put on an
+ * error; and leaving with unsaved changes asks first instead of dropping them.
+ */
 @Composable
 fun EditProfileScreen(vm: HeyViewModel) {
     StatusBarIcons(darkIcons = false, darkNavIcons = true) // Ink top bar, white body
@@ -1023,6 +1367,8 @@ fun EditProfileScreen(vm: HeyViewModel) {
     var dob by remember { mutableStateOf(savedDob) }
     var saving by remember { mutableStateOf(false) }
     var check by remember { mutableStateOf<Pair<Boolean, String?>?>(null) }
+    var confirmDiscard by remember { mutableStateOf(false) }
+    val avatar = rememberAvatarEditor(vm, me?.hasAvatar == true)
 
     LaunchedEffect(username) {
         check = null
@@ -1030,8 +1376,6 @@ fun EditProfileScreen(vm: HeyViewModel) {
         kotlinx.coroutines.delay(400)
         check = vm.checkUsername(username)
     }
-    val toast = vm.toast
-    LaunchedEffect(toast) { if (saving && toast != null && toast != "Profile saved") saving = false }
 
     val unchangedUsername = username == (me?.username ?: "")
     val usernameOk = username.length >= 3 && (unchangedUsername || check?.first == true)
@@ -1040,26 +1384,35 @@ fun EditProfileScreen(vm: HeyViewModel) {
     // 7.1: the date of birth is sent only when it changed (a change means verifying the ID again).
     val dobChanged = dob != null && dob != savedDob
     val dobProblem = if (dobChanged) Dob.problem(dob, LocalDate.now()) else null
-    val canSave = !saving && name.isNotBlank() && usernameOk && changed && dobProblem == null
+    val nameProblem = if (name.isBlank()) "Your name can't be empty" else null
+    val webProblem = websiteProblem(website)
+    val canSave = !saving && nameProblem == null && usernameOk && changed && dobProblem == null && webProblem == null
+
+    fun save() {
+        if (!canSave) return
+        saving = true
+        vm.saveProfile(
+            MePatch(
+                name = name.trim(), username = username.trim().ifBlank { null }, headline = headline.trim(), bio = bio.trim(),
+                company = company.trim(), title = title.trim(), location = location.trim(), website = website.trim(),
+                dob = dob?.takeIf { dobChanged }?.let { Dob.wire(it) },
+            ),
+        ) { vm.back() }.invokeOnCompletion { saving = false } // an error leaves the form as it was, with the toast
+    }
+    fun leave() { if (changed && me != null && !saving) confirmDiscard = true else vm.back() }
+    BackHandler(enabled = changed && me != null && !saving) { confirmDiscard = true }
 
     Box(Modifier.fillMaxSize().background(HeyColors.Surface)) {
         Column(Modifier.fillMaxSize()) {
-            ScreenTopBar("Edit profile", onBack = { vm.back() }) {
+            ScreenTopBar("Edit profile", onBack = { leave() }) {
                 Box(
                     Modifier
                         .padding(end = 4.dp)
                         .clip(RoundedCornerShape(10.dp))
-                        .clickable(enabled = canSave, onClickLabel = "Save profile", role = Role.Button) {
-                            saving = true
-                            vm.saveProfile(
-                                MePatch(
-                                    name = name.trim(), username = username.trim().ifBlank { null }, headline = headline.trim(), bio = bio.trim(),
-                                    company = company.trim(), title = title.trim(), location = location.trim(), website = website.trim(),
-                                    dob = dob?.takeIf { dobChanged }?.let { Dob.wire(it) },
-                                ),
-                            ) { saving = false; vm.back() }
-                        }
+                        .clickable(enabled = canSave, onClickLabel = "Save profile", role = Role.Button) { save() }
+                        .heightIn(min = 48.dp)
                         .padding(horizontal = 14.dp, vertical = 12.dp),
+                    contentAlignment = Alignment.Center,
                 ) {
                     T(
                         if (saving) "Saving…" else "Save",
@@ -1069,11 +1422,39 @@ fun EditProfileScreen(vm: HeyViewModel) {
                 }
             }
             Column(Modifier.weight(1f).fillMaxWidth().imePadding().verticalScroll(rememberScrollState())) {
+                // ---- photo ----
+                if (me != null) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(start = HeySpace.Gutter, end = HeySpace.Gutter, top = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    ) {
+                        Box(
+                            Modifier.clip(CircleShape).clickable(onClickLabel = "Change profile photo", role = Role.Button, onClick = avatar.open)
+                                .semantics { contentDescription = "Profile photo" },
+                        ) {
+                            AvatarImage(me.id, name.ifBlank { me.name }, me.hasAvatar, { vm.avatar(it) }, 72.dp, version = vm.avatarVersion)
+                        }
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            HeyButton(
+                                if (me.hasAvatar) "Change photo" else "Add a photo",
+                                onClick = avatar.open, variant = Variant.OUTLINE, small = true, icon = Icons.Outlined.PhotoCamera,
+                            )
+                            if (avatar.uploading) {
+                                T("Updating your photo…", Modifier.semantics { liveRegion = LiveRegionMode.Polite }, size = HeyType.Caption, color = HeyColors.Slate)
+                            }
+                        }
+                    }
+                }
+
                 Column(
                     Modifier.fillMaxWidth().padding(start = HeySpace.Gutter, end = HeySpace.Gutter, top = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    EditField("Name", name, { name = it.take(80) }, KeyboardCapitalization.Words)
+                    EditField(
+                        "Name", name, { name = it.take(80) }, KeyboardCapitalization.Words,
+                        error = nameProblem, help = "Your real name. People find you by it.",
+                    )
                     OutlinedTextField(
                         value = username,
                         // ASCII only: isLetterOrDigit() also let in "é" or "ü", which the server's USERNAME_RE ([a-z0-9_.]) refuses.
@@ -1081,23 +1462,29 @@ fun EditProfileScreen(vm: HeyViewModel) {
                         label = { T("Username", size = 14.sp) },
                         prefix = { T("@", size = 16.sp, family = Mono, color = HeyColors.Slate) },
                         singleLine = true,
+                        isError = username.length >= 3 && !unchangedUsername && check?.first == false,
                         textStyle = fieldText.copy(fontFamily = Mono),
                         keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, keyboardType = KeyboardType.Ascii),
                         supportingText = {
                             val c = check
-                            when {
-                                username.length < 3 -> T("At least 3 letters, numbers, dots or underscores", size = 12.sp, color = HeyColors.Slate)
-                                unchangedUsername -> T("This is your username", size = 12.sp, color = HeyColors.Slate)
-                                c == null -> T("Checking…", size = 12.sp, color = HeyColors.Slate)
-                                c.first -> T("@$username is available", size = 12.sp, color = HeyColors.Success)
-                                else -> T(c.second ?: "Not available", size = 12.sp, color = HeyColors.Danger)
+                            val (text, color) = when {
+                                username.length < 3 -> "At least 3 letters, numbers, dots or underscores" to HeyColors.Slate
+                                unchangedUsername -> "This is your username" to HeyColors.Slate
+                                c == null -> "Checking…" to HeyColors.Slate
+                                c.first -> "@$username is available" to HeyColors.Success
+                                else -> (c.second ?: "Not available") to HeyColors.Danger
                             }
+                            T(text, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, size = 12.sp, color = color)
                         },
                         shape = RoundedCornerShape(14.dp),
                         colors = heyFieldColors(),
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    EditField("Headline", headline, { headline = it.take(120) }, KeyboardCapitalization.Sentences, placeholder = "e.g. Founder, building Hey")
+                    EditField(
+                        "Headline", headline, { headline = it.take(120) }, KeyboardCapitalization.Sentences,
+                        placeholder = "e.g. Founder, building Hey",
+                        help = "Shown under your name · ${headline.length} / 120",
+                    )
                     DobField(
                         value = dob,
                         onChange = { dob = it },
@@ -1116,7 +1503,10 @@ fun EditProfileScreen(vm: HeyViewModel) {
                     EditField("Title", title, { title = it.take(100) }, KeyboardCapitalization.Words)
                     EditField("Company", company, { company = it.take(100) }, KeyboardCapitalization.Words)
                     EditField("Location", location, { location = it.take(100) }, KeyboardCapitalization.Words, placeholder = "City, country")
-                    EditField("Website", website, { website = it.take(200) }, KeyboardCapitalization.None, keyboard = KeyboardType.Uri)
+                    EditField(
+                        "Website", website, { website = it.take(200) }, KeyboardCapitalization.None, keyboard = KeyboardType.Uri,
+                        placeholder = "example.com", error = webProblem,
+                    )
                 }
 
                 SectionHeader("About")
@@ -1137,11 +1527,38 @@ fun EditProfileScreen(vm: HeyViewModel) {
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
+
+                // The same Save at the end of the form, where a thumb that has scrolled through it is.
+                HeyButton(
+                    "Save changes",
+                    onClick = { save() },
+                    enabled = canSave || saving,
+                    loading = saving,
+                    modifier = Modifier.fillMaxWidth().padding(start = HeySpace.Gutter, end = HeySpace.Gutter, top = 20.dp),
+                )
+                if (!changed && me != null) {
+                    T(
+                        "No changes yet",
+                        Modifier.fillMaxWidth().padding(top = 8.dp),
+                        size = HeyType.Caption, color = HeyColors.Slate, align = TextAlign.Center,
+                    )
+                }
                 Spacer(Modifier.navigationBarsPadding().height(32.dp))
             }
         }
         // Above the keyboard: a failed save is reported in a toast, usually while the keyboard is still up.
         Toast(vm.toast, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().imePadding().padding(bottom = 24.dp))
+    }
+
+    if (confirmDiscard) {
+        ConfirmDialog(
+            title = "Discard changes?",
+            body = "What you changed on this page isn't saved.",
+            confirmLabel = "Discard",
+            onConfirm = { vm.back() },
+            onDismiss = { confirmDiscard = false },
+            dismissLabel = "Keep editing",
+        )
     }
 }
 
@@ -1153,6 +1570,10 @@ private fun EditField(
     cap: KeyboardCapitalization,
     placeholder: String? = null,
     keyboard: KeyboardType = KeyboardType.Text,
+    /** Shown in red under the field, and the field is marked as wrong. */
+    error: String? = null,
+    /** A quiet line under the field when there is no error. */
+    help: String? = null,
 ) {
     OutlinedTextField(
         value = value,
@@ -1160,6 +1581,12 @@ private fun EditField(
         label = { T(label, size = 14.sp) },
         placeholder = if (placeholder != null) ({ T(placeholder, size = 16.sp, color = HeyColors.SlateLight) }) else null,
         singleLine = true,
+        isError = error != null,
+        supportingText = when {
+            error != null -> ({ T(error, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, size = 12.sp, color = HeyColors.Danger) })
+            help != null -> ({ T(help, size = 12.sp, color = HeyColors.Slate) })
+            else -> null
+        },
         textStyle = fieldText,
         shape = RoundedCornerShape(14.dp),
         colors = heyFieldColors(),
@@ -1174,14 +1601,16 @@ private val VISIBILITY_OPTIONS = listOf("everyone" to "Everyone", "connections" 
 
 /** A settings row that opens a dropdown with Everyone / My connections / Nobody. */
 @Composable
-private fun VisibilitySettingRow(label: String, current: String, onChange: (String) -> Unit) {
+private fun VisibilitySettingRow(icon: ImageVector, label: String, current: String, onChange: (String) -> Unit) {
     var expanded by remember { mutableStateOf(false) }
     val display = VISIBILITY_OPTIONS.firstOrNull { it.first == current }?.second ?: "Everyone"
     Box {
+        // Night 3: each had the same crossed-out eye, and the subtitle was a bare "Everyone" — who? Now its own icon
+        // and "Who can see it: Everyone".
         SettingsRow(
-            Icons.Outlined.VisibilityOff, label,
+            icon, label,
             onClick = { expanded = true },
-            subtitle = display,
+            subtitle = "Who can see it: $display",
         )
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
             VISIBILITY_OPTIONS.forEach { (value, text) ->

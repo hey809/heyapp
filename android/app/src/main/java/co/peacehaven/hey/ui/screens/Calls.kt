@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -21,6 +22,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -28,11 +30,14 @@ import androidx.compose.material.icons.automirrored.outlined.CallMade
 import androidx.compose.material.icons.automirrored.outlined.CallMissed
 import androidx.compose.material.icons.automirrored.outlined.CallReceived
 import androidx.compose.material.icons.automirrored.outlined.VolumeUp
+import androidx.compose.material.icons.outlined.AddIcCall
 import androidx.compose.material.icons.outlined.Call
 import androidx.compose.material.icons.outlined.CallEnd
 import androidx.compose.material.icons.outlined.Cameraswitch
+import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.MicOff
+import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.TheaterComedy
 import androidx.compose.material.icons.outlined.Videocam
 import androidx.compose.material.icons.outlined.VideocamOff
@@ -57,6 +62,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -68,6 +74,8 @@ import androidx.compose.ui.viewinterop.AndroidView
 import co.peacehaven.hey.HeyViewModel
 import co.peacehaven.hey.MainActivity
 import co.peacehaven.hey.Screen
+import co.peacehaven.hey.Tab
+import co.peacehaven.hey.firstOf
 import co.peacehaven.hey.net.Call
 import co.peacehaven.hey.net.clockTime
 import co.peacehaven.hey.net.dayLabel
@@ -77,6 +85,8 @@ import androidx.compose.material.icons.outlined.PictureInPictureAlt
 import co.peacehaven.hey.ui.AvatarImage
 import co.peacehaven.hey.ui.findActivity
 import co.peacehaven.hey.ui.EmptyState
+import co.peacehaven.hey.ui.Fab
+import co.peacehaven.hey.ui.HeySheet
 import co.peacehaven.hey.ui.HeyButton
 import co.peacehaven.hey.ui.IconBtn
 import co.peacehaven.hey.ui.ListBottomPadding
@@ -85,6 +95,9 @@ import co.peacehaven.hey.ui.MainMenuButton
 import co.peacehaven.hey.ui.RowSubtitle
 import co.peacehaven.hey.ui.RowTitle
 import co.peacehaven.hey.ui.SealBadge
+import co.peacehaven.hey.ui.SearchField
+import co.peacehaven.hey.ui.SectionHeader
+import co.peacehaven.hey.ui.SettingsRow
 import co.peacehaven.hey.ui.StatusBarIcons
 import co.peacehaven.hey.ui.T
 import co.peacehaven.hey.ui.TabTopBar
@@ -109,70 +122,191 @@ import org.webrtc.VideoTrack
 fun CallsScreen(vm: HeyViewModel) {
     LaunchedEffect(Unit) { vm.refreshCalls(); delay(400); vm.markCallsSeen() }
     val calls = vm.callHistory
+    var actionsFor by remember { mutableStateOf<Call?>(null) }
+    var picker by remember { mutableStateOf(false) }
+    val listState = rememberLazyListState()
 
-    Column(Modifier.fillMaxSize().background(HeyColors.Surface)) {
-        TabTopBar("Calls") { MainMenuButton(vm) }
+    Box(Modifier.fillMaxSize().background(HeyColors.Surface)) {
+        Column(Modifier.fillMaxSize()) {
+            TabTopBar("Calls") { MainMenuButton(vm) }
 
-        if (calls.isEmpty()) {
-            EmptyState(Icons.Outlined.Call, "No calls yet", "Start a voice or video call from any chat.")
-        } else {
-            LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = ListBottomPadding) {
-                items(calls, key = { it.id }) { c -> CallRow(vm, c) }
+            if (calls.isEmpty()) {
+                // Night 3: the empty tab was a dead end (it said "from any chat" and offered nothing). It now starts a
+                // call right here, like the New chat / New group buttons on the other tabs.
+                EmptyState(
+                    Icons.Outlined.Call, "No calls yet", "Start a voice or video call from any chat.",
+                    actionLabel = "Start a call", onAction = { picker = true },
+                )
+            } else {
+                // Night 3: grouped under day headings (Today, Yesterday, …) so each row only needs the time — the day
+                // used to take half of every subtitle and pushed the length off the end on a 320 dp phone.
+                val byDay = remember(calls) { calls.groupBy { dayLabel(it.createdAt).ifBlank { "Earlier" } } }
+                LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = listState, contentPadding = ListBottomPadding) {
+                    byDay.forEach { (day, list) ->
+                        item(key = "day:$day") { SectionHeader(day) }
+                        items(list, key = { it.id }) { c -> CallRow(vm, c, onLongPress = { actionsFor = c }, modifier = Modifier.animateItem()) }
+                    }
+                }
             }
         }
+        // One FAB per tab (Kit.kt): Chats, Groups and People had one; Calls had no way to place a call from here.
+        Fab(Icons.Outlined.AddIcCall, "New call", { picker = true }, Modifier.align(Alignment.BottomEnd), text = "New call", expanded = listState.firstVisibleItemIndex == 0)
     }
+
+    val act = actionsFor
+    if (act != null) CallActionsSheet(vm, act, onDismiss = { actionsFor = null })
+    if (picker) NewCallSheet(vm, onDismiss = { picker = false })
+}
+
+private fun otherIdOf(c: Call): String = if (c.incoming) c.callerId else c.calleeId
+
+private fun nameOf(vm: HeyViewModel, c: Call): String = c.person?.name ?: vm.contact(otherIdOf(c))?.name ?: "Unknown"
+
+private fun canCall(vm: HeyViewModel, userId: String): Boolean = vm.isConnected(userId) && !vm.isSelf(userId)
+
+/**
+ * What happened, in a word, when the arrow alone doesn't say it: "Missed", "No answer", "Declined"; null for a call
+ * that was answered (the arrow says which way it went, the length says it connected).
+ */
+internal fun callOutcome(incoming: Boolean, status: String): String? = when (status) {
+    "missed" -> if (incoming) "Missed" else "No answer"
+    "declined" -> "Declined"
+    else -> null
 }
 
 @Composable
-private fun CallRow(vm: HeyViewModel, c: Call) {
+private fun CallRow(vm: HeyViewModel, c: Call, onLongPress: () -> Unit, modifier: Modifier = Modifier) {
     val p = c.person
-    val otherId = if (c.incoming) c.callerId else c.calleeId
-    val name = p?.name ?: vm.contact(otherId)?.name ?: "Unknown"
+    val otherId = otherIdOf(c)
+    val name = nameOf(vm, c)
     val missed = c.incoming && c.status == "missed"
     val (icon, direction) = when {
         missed -> Icons.AutoMirrored.Outlined.CallMissed to "Missed"
         c.incoming -> Icons.AutoMirrored.Outlined.CallReceived to "Incoming"
         else -> Icons.AutoMirrored.Outlined.CallMade to "Outgoing"
     }
-    val detail = buildString {
-        val day = dayLabel(c.createdAt)
-        val clock = clockTime(c.createdAt)
-        append(listOf(day, clock).filter { it.isNotBlank() }.joinToString(", "))
-        if (c.status == "ended" || c.status == "connected") {
-            val a = parseTime(c.answeredAt)
-            val e = parseTime(c.endedAt)
-            if (a != null && e != null) append(" · " + durationText((e.toEpochMilli() - a.toEpochMilli()).coerceAtLeast(0)))
-        }
-    }
-    val canCall = vm.isConnected(otherId) && !vm.isSelf(otherId)
+    val outcome = callOutcome(c.incoming, c.status)
+    val length = if (c.status == "ended" || c.status == "connected") {
+        val a = parseTime(c.answeredAt)
+        val e = parseTime(c.endedAt)
+        if (a != null && e != null) durationText((e.toEpochMilli() - a.toEpochMilli()).coerceAtLeast(0)) else null
+    } else null
+    // Night 3 (as on iPhone, 8.1): the word is shown, not only the red colour — "Missed · 11:43 PM", "No answer · …".
+    val detail = listOfNotNull(outcome, clockTime(c.createdAt).ifBlank { null }, length).joinToString(" · ")
+    val kind = if (c.isVideo) "video call" else "voice call"
+    val spoken = listOfNotNull(
+        when (outcome) { null -> "$direction $kind"; "Missed" -> "Missed $kind"; else -> "$direction $kind, ${outcome.lowercase()}" },
+        dayLabel(c.createdAt).ifBlank { null }, clockTime(c.createdAt).ifBlank { null }, length,
+    ).joinToString(", ")
+    val callable = canCall(vm, otherId)
 
     ListRow(
+        modifier = modifier,
         title = { RowTitle(name, p?.verified == true, color = if (missed) HeyColors.Danger else HeyColors.Ink) },
-        onClick = { vm.open(Screen.Profile(otherId)) },
+        // As on iPhone: a tap opens the chat with them (where calls live), or their profile if you aren't connected.
+        onClick = { if (callable) vm.open(Screen.Chat(otherId)) else vm.open(Screen.Profile(otherId)) },
+        onLongClick = onLongPress,
         leading = { AvatarImage(otherId, name, p?.hasAvatar == true, { vm.avatar(it) }, HeySpace.ListAvatar) },
         subtitle = {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    icon,
-                    contentDescription = direction + if (c.isVideo) " video call" else " voice call",
-                    tint = if (missed) HeyColors.Danger else HeyColors.Slate,
-                    modifier = Modifier.size(16.dp),
-                )
+            Row(Modifier.clearAndSetSemantics { contentDescription = spoken }, verticalAlignment = Alignment.CenterVertically) {
+                Icon(icon, contentDescription = null, tint = if (missed) HeyColors.Danger else HeyColors.Slate, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(6.dp))
-                RowSubtitle(detail)
+                RowSubtitle(detail, color = if (missed) HeyColors.Danger else HeyColors.Slate)
             }
         },
         trailing = {
-            if (canCall) {
+            if (callable) {
                 IconBtn(
                     if (c.isVideo) Icons.Outlined.Videocam else Icons.Outlined.Call,
-                    if (c.isVideo) "Video call $name" else "Voice call $name",
+                    when {
+                        missed -> "Call $name back"
+                        c.isVideo -> "Video call $name"
+                        else -> "Voice call $name"
+                    },
                     { vm.startCall(otherId, c.isVideo) },
                     tint = HeyColors.Cobalt,
                 )
             }
         },
     )
+}
+
+/** The name line at the top of a sheet about one person. */
+@Composable
+private fun PersonSheetTitle(vm: HeyViewModel, id: String, name: String, hasAvatar: Boolean) {
+    Row(
+        Modifier.fillMaxWidth().padding(start = HeySpace.Gutter, end = HeySpace.Gutter, top = 4.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        AvatarImage(id, name, hasAvatar, { vm.avatar(it) }, 40.dp)
+        T(name, Modifier.weight(1f).semantics { heading() }, size = HeyType.Headline, weight = FontWeight.SemiBold, color = HeyColors.Ink, maxLines = 1)
+    }
+}
+
+/** Long-press on a call: the same four choices as on iPhone (voice, video, message, profile). */
+@Composable
+private fun CallActionsSheet(vm: HeyViewModel, c: Call, onDismiss: () -> Unit) {
+    val otherId = otherIdOf(c)
+    val name = nameOf(vm, c)
+    val callable = canCall(vm, otherId)
+    HeySheet(onDismiss = onDismiss) {
+        PersonSheetTitle(vm, otherId, name, c.person?.hasAvatar == true)
+        if (callable) {
+            SettingsRow(Icons.Outlined.Call, "Voice call", onClick = { onDismiss(); vm.startCall(otherId, false) })
+            SettingsRow(Icons.Outlined.Videocam, "Video call", onClick = { onDismiss(); vm.startCall(otherId, true) })
+            SettingsRow(Icons.Outlined.ChatBubbleOutline, "Message", onClick = { onDismiss(); vm.open(Screen.Chat(otherId)) })
+        }
+        SettingsRow(Icons.Outlined.Person, "View profile", onClick = { onDismiss(); vm.open(Screen.Profile(otherId)) })
+    }
+}
+
+/** New call: your connections, each with a voice and a video button. Search appears once the list is long. */
+@Composable
+private fun NewCallSheet(vm: HeyViewModel, onDismiss: () -> Unit) {
+    var query by remember { mutableStateOf("") }
+    val people = vm.conversations.map { it.contact }.filter { !vm.isSelf(it.id) }.sortedBy { it.name.lowercase() }
+    val q = query.trim()
+    val shown = if (q.isEmpty()) people else people.filter { it.name.contains(q, ignoreCase = true) || (it.username ?: "").contains(q, ignoreCase = true) }
+    HeySheet(onDismiss = onDismiss) {
+        T("New call", Modifier.padding(horizontal = HeySpace.Gutter, vertical = 4.dp).semantics { heading() }, size = HeyType.Headline, weight = FontWeight.SemiBold, color = HeyColors.Ink)
+        if (people.isEmpty()) {
+            T(
+                "You can call people you're connected with. Connect with someone on the People tab first.",
+                Modifier.padding(horizontal = HeySpace.Gutter, vertical = 12.dp),
+                size = HeyType.Secondary, color = HeyColors.Slate, lineHeight = 20.sp,
+            )
+            HeyButton(
+                "Go to People",
+                onClick = { onDismiss(); vm.tab = Tab.PEOPLE },
+                modifier = Modifier.fillMaxWidth().padding(horizontal = HeySpace.Gutter, vertical = 8.dp),
+            )
+        } else {
+            if (people.size > 6) SearchField(query, { query = it }, "Search people", Modifier.padding(horizontal = HeySpace.Gutter, vertical = 6.dp))
+            LazyColumn(Modifier.fillMaxWidth().heightIn(max = 460.dp)) {
+                items(shown, key = { it.id }) { p ->
+                    val uname = p.username
+                    ListRow(
+                        title = { RowTitle(p.name, verified = p.verified) },
+                        subtitle = if (!uname.isNullOrBlank()) ({ RowSubtitle("@$uname") }) else null,
+                        leading = { AvatarImage(p.id, p.name, p.hasAvatar, { vm.avatar(it) }, HeySpace.ListAvatar) },
+                        trailing = {
+                            Row {
+                                IconBtn(Icons.Outlined.Call, "Voice call ${p.name}", { onDismiss(); vm.startCall(p.id, false) }, tint = HeyColors.Cobalt)
+                                IconBtn(Icons.Outlined.Videocam, "Video call ${p.name}", { onDismiss(); vm.startCall(p.id, true) }, tint = HeyColors.Cobalt)
+                            }
+                        },
+                        onClick = null,
+                    )
+                }
+                if (shown.isEmpty()) {
+                    item(key = "nomatch") {
+                        T("No one matches “$q”.", Modifier.padding(horizontal = HeySpace.Gutter, vertical = 12.dp), size = HeyType.Secondary, color = HeyColors.Slate)
+                    }
+                }
+            }
+        }
+    }
 }
 
 // ---- the call itself (overlay) ----------------------------------------------------------------
@@ -211,7 +345,11 @@ fun CallScreen(vm: HeyViewModel, call: Call) {
     }
     LaunchedEffect(denied) {
         if (denied) {
-            vm.showToast("Microphone / camera permission is needed for calls")
+            // Night 3: say what is missing and where to turn it on — "permission is needed" told nobody what to do.
+            vm.showToast(
+                if (call.isVideo) "Video calls need the microphone and camera. You can allow them in your phone's Settings › Apps › Hey."
+                else "Calls need the microphone. You can allow it in your phone's Settings › Apps › Hey."
+            )
             if (call.incoming) vm.declineCall() else vm.endCall()
         }
     }
@@ -323,7 +461,15 @@ fun CallScreen(vm: HeyViewModel, call: Call) {
             Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(horizontal = 20.dp, vertical = 16.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Spacer(Modifier.height(if (remote != null) 8.dp else 56.dp))
+            // Night 3: Minimise (picture-in-picture, video calls only) moved from the control row to the top-left
+            // corner, where iPhone has it (CallScreen.swift topBar) — it isn't a call control, and five controls with
+            // labels don't fit a 320 dp row. The 48 dp slot is kept on voice calls so the name doesn't jump.
+            Box(Modifier.fillMaxWidth().height(48.dp)) {
+                if (call.isVideo && acceptedNow && !(ringing && call.incoming) && activity != null) {
+                    IconBtn(Icons.Outlined.PictureInPictureAlt, "Minimise call", { activity.enterPipIfVideoCall() }, tint = Color.White)
+                }
+            }
+            Spacer(Modifier.height(if (remote != null) 0.dp else 16.dp))
             if (remote == null) {
                 AvatarImage(otherId, name, person?.hasAvatar == true, { vm.avatar(it) }, 112.dp, ring = HeyColors.Navy950)
                 Spacer(Modifier.height(20.dp))
@@ -348,7 +494,8 @@ fun CallScreen(vm: HeyViewModel, call: Call) {
                     contentDescription = spokenStatus
                     liveRegion = LiveRegionMode.Polite // announced when it changes: ringing → connected → ending
                 },
-                size = 15.sp, color = HeyColors.OnDarkMuted, maxLines = 1,
+                // A dropped link is the one status that needs noticing: Alert (an existing token), not the quiet grey.
+                size = 15.sp, color = if (connected && linkState != "Connected" && linkState != "Connecting…") HeyColors.Alert else HeyColors.OnDarkMuted, maxLines = 1,
             )
             if (maskLine != null && !(ringing && call.incoming)) {
                 // video calls have no room for one more round control: the line itself opens the mask picker
@@ -376,13 +523,22 @@ fun CallScreen(vm: HeyViewModel, call: Call) {
             }
 
             if (!granted && acceptedNow) {
+                // Night 3: why before the system prompt — the button alone didn't say what the access is for.
+                val them = firstOf(name)
+                T(
+                    if (call.isVideo) "Hey needs your microphone and camera so $them can hear and see you. Nothing is recorded."
+                    else "Hey needs your microphone so $them can hear you. Nothing is recorded.",
+                    Modifier.padding(horizontal = 12.dp, vertical = 0.dp),
+                    size = HeyType.Secondary, color = Color.White, align = TextAlign.Center, lineHeight = 20.sp,
+                )
+                Spacer(Modifier.height(12.dp))
                 HeyButton(
                     "Allow microphone${if (call.isVideo) " and camera" else ""}",
                     onClick = { permissions.launch(needed) },
                     variant = Variant.WHITE,
                     small = true,
                 )
-                Spacer(Modifier.height(16.dp))
+                Spacer(Modifier.height(20.dp))
             }
 
             if (ringing && call.incoming) {
@@ -404,34 +560,43 @@ fun CallScreen(vm: HeyViewModel, call: Call) {
                 // than a 360 dp or 393 dp phone: the row overflowed and the End button — the one control that must
                 // always be whole — lost a third of itself off the edge (ACCESSIBILITY.md A3). The widest row now is
                 // four controls, 236 dp.
+                // Night 3: every control has its word under it, as on iPhone (RoundControl) — an icon-only row of
+                // white circles asked a first-time caller to guess which one was the speaker. 56 dp circles in 64 dp
+                // columns: four (video) fit 280 dp, the width there is on a 320 dp phone; three (voice) get 80 dp each.
+                val columnWidth = if (call.isVideo) 64.dp else 80.dp
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Row(
-                        Modifier
-                            .clip(RoundedCornerShape(32.dp))
-                            .background(Color.White.copy(alpha = 0.08f))
-                            .padding(horizontal = 10.dp, vertical = 10.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.Top,
                     ) {
-                        CallControl(if (muted) Icons.Outlined.MicOff else Icons.Outlined.Mic, if (muted) "Unmute" else "Mute", active = muted) { calls.toggleMute() }
-                        CallControl(Icons.AutoMirrored.Outlined.VolumeUp, if (speaker) "Turn speaker off" else "Turn speaker on", active = speaker) { calls.toggleSpeaker() }
+                        CallControl(
+                            if (muted) Icons.Outlined.MicOff else Icons.Outlined.Mic,
+                            label = if (muted) "Unmute" else "Mute", spoken = if (muted) "Unmute" else "Mute",
+                            active = muted, width = columnWidth,
+                        ) { calls.toggleMute() }
+                        CallControl(
+                            Icons.AutoMirrored.Outlined.VolumeUp,
+                            label = "Speaker", spoken = if (speaker) "Turn speaker off" else "Turn speaker on",
+                            active = speaker, width = columnWidth,
+                        ) { calls.toggleSpeaker() }
                         if (!call.isVideo) {
-                            CallControl(Icons.Outlined.TheaterComedy, if (style == VoiceStyle.OFF) "Voice mask" else "Voice mask: ${style.label}", active = style != VoiceStyle.OFF) { maskOpen = true }
+                            CallControl(
+                                Icons.Outlined.TheaterComedy,
+                                label = "Voice mask", spoken = if (style == VoiceStyle.OFF) "Voice mask" else "Voice mask: ${style.label}",
+                                active = style != VoiceStyle.OFF, width = columnWidth,
+                            ) { maskOpen = true }
                         }
                         if (call.isVideo) {
                             CallControl(
                                 if (cameraOff) Icons.Outlined.VideocamOff else Icons.Outlined.Videocam,
-                                if (cameraOff) "Turn camera on" else "Turn camera off",
-                                active = cameraOff,
+                                label = if (cameraOff) "Camera on" else "Camera off", spoken = if (cameraOff) "Turn camera on" else "Turn camera off",
+                                active = cameraOff, width = columnWidth,
                             ) { calls.toggleCamera() }
-                            CallControl(Icons.Outlined.Cameraswitch, "Switch camera", active = false) { calls.switchCamera() }
-                            CallControl(Icons.Outlined.PictureInPictureAlt, "Minimise", active = false) {
-                                activity?.enterPipIfVideoCall()
-                            }
+                            CallControl(Icons.Outlined.Cameraswitch, label = "Flip", spoken = "Switch camera", active = false, width = columnWidth) { calls.switchCamera() }
                         }
                     }
-                    Spacer(Modifier.height(16.dp))
-                    RoundCallButton(Icons.Outlined.CallEnd, "End call", HeyColors.Danger, 64.dp) { vm.endCall() }
+                    Spacer(Modifier.height(20.dp))
+                    LabeledCallButton(Icons.Outlined.CallEnd, "End", HeyColors.Danger, spoken = "End call") { vm.endCall() }
                     Spacer(Modifier.height(8.dp))
                 }
             }
@@ -450,18 +615,33 @@ fun CallScreen(vm: HeyViewModel, call: Call) {
     }
 }
 
-/** A 48 dp control in the call bar. [active] = the state is on (muted, speaker on, camera off): white fill, ink icon. */
+/**
+ * A call control: a 56 dp circle with its [label] underneath; the whole column is the button. [active] = the state is
+ * on (muted, speaker on, camera off): white fill, ink icon. [spoken] is what TalkBack says (the action, e.g. "Turn
+ * speaker off"); the visible [label] is the short word, so the two are not read twice.
+ */
 @Composable
-private fun CallControl(icon: ImageVector, label: String, active: Boolean, onClick: () -> Unit) {
-    Box(
+private fun CallControl(icon: ImageVector, label: String, spoken: String, active: Boolean, width: Dp, onClick: () -> Unit) {
+    Column(
         Modifier
-            .size(48.dp)
-            .clip(CircleShape)
-            .background(if (active) Color.White else Color.White.copy(alpha = 0.10f))
-            .clickable(role = Role.Button, onClick = onClick),
-        contentAlignment = Alignment.Center,
+            .width(width)
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(role = Role.Button, onClick = onClick)
+            .semantics { contentDescription = spoken }
+            .padding(vertical = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Icon(icon, contentDescription = label, tint = if (active) HeyColors.Ink else Color.White, modifier = Modifier.size(22.dp))
+        Box(
+            Modifier
+                .size(56.dp)
+                .clip(CircleShape)
+                .background(if (active) Color.White else Color.White.copy(alpha = 0.14f)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(icon, contentDescription = null, tint = if (active) HeyColors.Ink else Color.White, modifier = Modifier.size(24.dp))
+        }
+        Spacer(Modifier.height(6.dp))
+        T(label, Modifier.clearAndSetSemantics {}, size = 12.sp, color = Color.White, maxLines = 1, align = TextAlign.Center)
     }
 }
 
@@ -475,14 +655,15 @@ private fun RoundCallButton(icon: ImageVector, label: String, bg: Color, size: D
     }
 }
 
-/** Incoming call: a 68 dp round button with its label underneath. */
+/** Accept / Decline / End: a 68 dp round button with its label underneath. [spoken] defaults to the label. */
 @Composable
-private fun LabeledCallButton(icon: ImageVector, label: String, bg: Color, onClick: () -> Unit) {
+private fun LabeledCallButton(icon: ImageVector, label: String, bg: Color, spoken: String = label, onClick: () -> Unit) {
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        RoundCallButton(icon, label, bg, 68.dp, onClick)
-        Spacer(Modifier.height(10.dp))
-        // The button above already says [label]; without this TalkBack reads it twice ("Decline… Decline", A12).
-        T(label, Modifier.clearAndSetSemantics {}, size = HeyType.Secondary, weight = FontWeight.Medium, color = HeyColors.OnDarkMuted)
+        RoundCallButton(icon, spoken, bg, 68.dp, onClick)
+        Spacer(Modifier.height(8.dp))
+        // The button above already says [spoken]; without this TalkBack reads it twice ("Decline… Decline", A12).
+        // White, like the control labels: OnDarkMuted grey sat over live video with only a scrim behind it.
+        T(label, Modifier.clearAndSetSemantics {}, size = HeyType.Secondary, weight = FontWeight.Medium, color = Color.White)
     }
 }
 

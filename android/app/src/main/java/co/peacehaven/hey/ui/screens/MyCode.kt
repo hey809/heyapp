@@ -31,6 +31,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Autorenew
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material3.Icon
@@ -53,7 +54,9 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -91,6 +94,7 @@ private val CardShape = RoundedCornerShape(24.dp)
 fun MyCodeScreen(vm: HeyViewModel) {
     StatusBarIcons(darkIcons = false, darkNavIcons = true) // Ink top bar, white body
     val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
     val alias = vm.alias
     val me = vm.me
     var confirmRotate by remember { mutableStateOf(false) }
@@ -186,6 +190,13 @@ fun MyCodeScreen(vm: HeyViewModel) {
                     )
                     Spacer(Modifier.height(6.dp))
                     T("Scan with Hey to send me a request", size = 13.sp, color = HeyColors.Slate, align = TextAlign.Center)
+                    // Night 3: the one sentence on why scanning beats typing — a scan face to face also seals the line
+                    // on their phone (a typed or pasted code never does: SECURITY-AUDIT N2-H3).
+                    T(
+                        "Scanned face to face, it also seals your line on their phone: proof that nobody, not even the server, is in between.",
+                        Modifier.padding(top = 10.dp),
+                        size = 13.sp, color = HeyColors.Ink, align = TextAlign.Center, lineHeight = 18.sp,
+                    )
                 }
 
                 // ---- actions ----
@@ -194,6 +205,11 @@ fun MyCodeScreen(vm: HeyViewModel) {
                     horizontalArrangement = Arrangement.SpaceEvenly,
                 ) {
                     SheetAction(Icons.Outlined.Share, "Share", HeyColors.Cobalt, { share() }, Modifier.weight(1f))
+                    // Night 3: copy the code to paste it anywhere — it could only be shared through the share sheet.
+                    SheetAction(Icons.Outlined.ContentCopy, "Copy", HeyColors.Cobalt, {
+                        val a = alias
+                        if (a != null) { clipboard.setText(AnnotatedString(a.alias)); vm.showToast("Code copied") }
+                    }, Modifier.weight(1f))
                     SheetAction(Icons.Outlined.QrCodeScanner, "Scan", HeyColors.Cobalt, { vm.open(Screen.Scan("alias")) }, Modifier.weight(1f))
                     SheetAction(Icons.Outlined.Autorenew, "New code", HeyColors.Cobalt, { confirmRotate = true }, Modifier.weight(1f))
                 }
@@ -201,7 +217,7 @@ fun MyCodeScreen(vm: HeyViewModel) {
                 SwitchRow(
                     icon = null,
                     title = "Code is active",
-                    subtitle = "Turn off to stop new requests through this code",
+                    subtitle = if (active) "People can send you requests with it. Turn off to pause it" else "Paused: nobody can use it until you turn it back on",
                     checked = active,
                     enabled = alias != null,
                 ) { vm.setAliasEnabled(it) }

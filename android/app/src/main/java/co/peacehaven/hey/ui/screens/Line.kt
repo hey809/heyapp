@@ -31,6 +31,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -98,9 +100,12 @@ fun LineScreen(vm: HeyViewModel, userId: String) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         T(
                             alias ?: "PAIR-····-····-····-····",
-                            size = 22.sp, family = Mono, weight = FontWeight.Medium,
+                            // 17 sp: at 22 sp the 24 mono characters (~340 dp) were cut off on a 320 dp phone —
+                            // the one thing this page is for, read aloud group by group, ended in "…".
+                            Modifier.weight(1f, fill = false),
+                            size = 17.sp, family = Mono, weight = FontWeight.Medium,
                             color = if (alias != null) HeyColors.Ink else HeyColors.SlateLight,
-                            letterSpacing = 1.sp, maxLines = 1,
+                            letterSpacing = 0.5.sp, maxLines = 1,
                         )
                         if (sealed) SealBadge(20.dp, Modifier.padding(start = 8.dp))
                     }
@@ -120,6 +125,14 @@ fun LineScreen(vm: HeyViewModel, userId: String) {
                             size = HeyType.Caption, weight = FontWeight.Medium, color = HeyColors.Danger, align = TextAlign.Center,
                         )
                     }
+                    // Night 3: the one sentence on why any of this matters — the page showed a code and a QR but never
+                    // said what comparing them is for (docs/trust/VERIFY-IT-YOURSELF.md).
+                    T(
+                        if (sealed) "You compared codes in person, so nobody — not even the server — is in the middle of your chat with $first."
+                        else "If this code matches the one on $first's phone, nobody — not even the server — is in the middle of your chat.",
+                        Modifier.padding(top = 4.dp),
+                        size = HeyType.Secondary, color = HeyColors.Ink, align = TextAlign.Center, lineHeight = 20.sp,
+                    )
                 }
 
                 // ---- verify: my QR + scan theirs ----
@@ -135,7 +148,6 @@ fun LineScreen(vm: HeyViewModel, userId: String) {
                         if (qr != null) Image(qr, contentDescription = "Your verify code", modifier = Modifier.fillMaxSize())
                         else T("Loading…", size = HeyType.Secondary, color = HeyColors.Slate)
                     }
-                    T("When you're together, let $first scan this. Then scan theirs.", size = 13.sp, color = HeyColors.Slate, align = TextAlign.Center)
                     HeyButton(
                         "Scan their code",
                         onClick = { vm.open(Screen.Scan("verify", userId)) },
@@ -143,6 +155,17 @@ fun LineScreen(vm: HeyViewModel, userId: String) {
                         enabled = alias != null,
                         modifier = Modifier.fillMaxWidth(),
                     )
+                }
+
+                // ---- how ----
+                SectionHeader("How to compare")
+                Column(
+                    Modifier.fillMaxWidth().padding(horizontal = HeySpace.Gutter),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    LineStep(1, "Together: let $first scan the code above, then tap Scan their code and scan theirs. This seals the line.")
+                    LineStep(2, "Apart: call $first and read the codes to each other, where you'd know their voice. To seal it, scan when you next meet.")
+                    LineStep(3, "If the codes don't match, don't trust this chat: someone may be in between. Check you're both on the right chat.")
                 }
 
                 // ---- devices ----
@@ -163,6 +186,17 @@ fun LineScreen(vm: HeyViewModel, userId: String) {
             }
         }
         Toast(vm.toast, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 24.dp))
+    }
+}
+
+/** A numbered step: a small round number, then the sentence. */
+@Composable
+private fun LineStep(n: Int, text: String) {
+    Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.Top) {
+        Box(Modifier.size(24.dp).clip(CircleShape).background(HeyColors.CobaltSoft), contentAlignment = Alignment.Center) {
+            T("$n", size = 13.sp, weight = FontWeight.SemiBold, color = HeyColors.Cobalt)
+        }
+        T(text, Modifier.weight(1f), size = HeyType.Secondary, color = HeyColors.Ink, lineHeight = 20.sp)
     }
 }
 
@@ -204,6 +238,7 @@ fun PrivacyScreen(vm: HeyViewModel) {
             Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())) {
                 // ---- 5.1 controls ----
                 SectionHeader("Protection")
+                // Emergency wipe and Flip to hide are also in Settings → Privacy & security (Night 3); kept here too.
                 val sos = vm.sos
                 SettingsRow(
                     Icons.Outlined.DeleteForever, "Emergency wipe",
@@ -221,6 +256,9 @@ fun PrivacyScreen(vm: HeyViewModel) {
                 )
                 VoiceMaskSettingRow(vm)
                 NotificationSettingRow(vm)
+                // Night 3: one heading over the explanations, each with a plain bold title — they were ten blue
+                // section headers in a row, which read like ten more settings to find.
+                SectionHeader("How Hey protects you")
                 PrivacyBlock(
                     "Location lock",
                     "A chat locked to a place (⋮ ▸ Lock to this place, or /locate) is hidden on this phone, with no notifications, " +
@@ -281,8 +319,11 @@ fun PrivacyScreen(vm: HeyViewModel) {
 
 @Composable
 private fun PrivacyBlock(title: String, body: String) {
-    Column(Modifier.fillMaxWidth()) {
-        SectionHeader(title)
-        T(body, Modifier.padding(horizontal = HeySpace.Gutter), size = HeyType.Body, color = HeyColors.Ink, lineHeight = 23.sp)
+    Column(
+        Modifier.fillMaxWidth().padding(start = HeySpace.Gutter, end = HeySpace.Gutter, top = 10.dp, bottom = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        T(title, Modifier.semantics { heading() }, size = HeyType.Body, weight = FontWeight.SemiBold, color = HeyColors.Ink)
+        T(body, size = 15.sp, color = HeyColors.Ink, lineHeight = 22.sp)
     }
 }

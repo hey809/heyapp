@@ -5,7 +5,17 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.graphics.BitmapFactory
 import android.net.Uri
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -19,12 +29,15 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Verified
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.material3.ripple
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.foundation.layout.Column
@@ -32,6 +45,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -42,9 +56,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -55,6 +72,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -67,6 +85,10 @@ import co.peacehaven.hey.initialsOf
 import co.peacehaven.hey.ui.theme.Body
 import co.peacehaven.hey.ui.theme.Display
 import co.peacehaven.hey.ui.theme.HeyColors
+import co.peacehaven.hey.ui.theme.HeyElevation
+import co.peacehaven.hey.ui.theme.HeyRadius
+import co.peacehaven.hey.ui.theme.HeySpace
+import co.peacehaven.hey.ui.theme.HeyType
 import co.peacehaven.hey.ui.theme.Mono
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -218,6 +240,14 @@ fun HeyButton(
     icon: ImageVector? = null,
     enabled: Boolean = true,
     borderColor: Color? = null,
+    /**
+     * Night 3: the action is under way (signing in, sending a code, saving). A small spinner replaces the icon, the
+     * label stays (so CI and TalkBack still find "Continue"), taps are ignored and TalkBack hears "busy". Use instead
+     * of disabling the button or swapping its label for "Please wait…".
+     */
+    loading: Boolean = false,
+    /** Night 3: a tick when tapped — only for the moment that matters on a screen (see [HeyHaptic]). */
+    haptic: HeyHaptic? = null,
 ) {
     val (bg, fg, outline) = when (variant) {
         Variant.PRIMARY -> Triple(HeyColors.Ink, HeyColors.White, HeyColors.Ink)
@@ -232,25 +262,44 @@ fun HeyButton(
     // 36 dp, then 44 dp (the iOS minimum); Android's minimum is 48 dp (ACCESSIBILITY.md A5). List rows are 72 dp, so
     // nothing moves.
     val h = if (small) 48.dp else 50.dp
+    val shape = RoundedCornerShape(if (small) HeyRadius.Sm else HeyRadius.Md)
+    val haptics = rememberHaptics()
+    // Night 3: press feedback you can see under a thumb. The ripple alone is faint on Ink (white at low alpha on
+    // near-black) — the button now also settles 3 % while held. Instant, not animated, with "Remove animations".
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(if (pressed && enabled && !loading) 0.97f else 1f, tween(HeyMotion.Short), label = "press")
     Row(
         modifier
+            .graphicsLayer { scaleX = scale; scaleY = scale }
             // Night 2: a minimum, not an exact height — at the largest font setting a fixed 48/50 dp cut the label
             // through the middle on every primary button (Continue, Unlock, Accept…). Top bars and fields already grow.
             .heightIn(min = h)
             .alpha(if (enabled) 1f else 0.45f)
-            .clip(RoundedCornerShape(if (small) 10.dp else 14.dp))
+            .clip(shape)
             .background(bg)
-            .border(BorderStroke(1.dp, borderColor ?: outline), RoundedCornerShape(if (small) 10.dp else 14.dp))
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .border(BorderStroke(1.dp, borderColor ?: outline), shape)
+            .clickable(
+                interactionSource = interaction,
+                // Night 3: ripple in the label's colour — an Ink ripple on an Ink button was invisible.
+                indication = ripple(color = fg),
+                enabled = enabled && !loading,
+                role = Role.Button,
+                onClick = { if (haptic != null) haptics.perform(haptic); onClick() },
+            )
+            .semantics { if (loading) stateDescription = "Busy" }
             .padding(horizontal = if (small) 14.dp else 20.dp),
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (icon != null) {
+        if (loading) {
+            CircularProgressIndicator(modifier = Modifier.size(18.dp), color = fg, strokeWidth = 2.dp, trackColor = Color.Transparent)
+            Spacer(Modifier.width(10.dp))
+        } else if (icon != null) {
             Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(8.dp))
         }
-        T(label, size = if (small) 14.sp else 16.sp, weight = FontWeight.SemiBold, color = fg, maxLines = 1)
+        T(label, size = if (small) HeyType.Label else HeyType.Body, weight = FontWeight.SemiBold, color = fg, maxLines = 1)
     }
 }
 
@@ -273,7 +322,9 @@ fun IconBtn(
             .size(size)
             .clip(CircleShape)
             .background(background)
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
+            // Night 3: the ripple is drawn in the icon's own colour. It took Material's content colour (Ink), so on
+            // the Ink top bars — Back, Search, ⋮ — pressing showed a dark ripple on a dark bar: no feedback at all.
+            .clickable(interactionSource = null, indication = ripple(color = tint), enabled = enabled, role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(22.dp))
@@ -297,21 +348,44 @@ fun Chip(label: String, bg: Color, fg: Color) {
 /**
  * The in-app pop-up. 8.0: it is the app's one channel for "that worked" / "that didn't", and it was invisible to
  * screen readers — now it is a polite live region, so TalkBack reads it when it appears.
+ *
+ * Night 3: it no longer blinks on and off. It rises in and fades out (the last text is kept for the fade), floats
+ * on a soft shadow so it reads as above the page, and never gets wider than a phone (tablets, landscape). With
+ * "Remove animations" it simply appears and disappears, as before.
  */
 @Composable
 fun Toast(text: String?, modifier: Modifier = Modifier) {
-    if (text == null) return
-    Box(
-        modifier
-            .padding(horizontal = 16.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(HeyColors.Ink)
-            .padding(horizontal = 16.dp, vertical = 12.dp)
-            .semantics { liveRegion = LiveRegionMode.Polite }
+    val last = remember { LastText() }
+    SideEffect { if (text != null) last.value = text }
+    val shown = text ?: last.value
+    val still = rememberAnimationsRemoved()
+    AnimatedVisibility(
+        visible = text != null,
+        modifier = modifier,
+        enter = if (still) EnterTransition.None else fadeIn(tween(HeyMotion.Medium)) + slideInVertically(tween(HeyMotion.Medium, easing = HeyMotion.Water)) { it / 2 },
+        exit = if (still) ExitTransition.None else fadeOut(tween(HeyMotion.Short)),
+        label = "toast",
     ) {
-        T(text, size = 14.sp, weight = FontWeight.Medium, color = HeyColors.White, align = TextAlign.Center)
+        if (shown != null) {
+            val shape = RoundedCornerShape(HeyRadius.Md)
+            Box(
+                Modifier
+                    .padding(horizontal = HeySpace.Lg)
+                    .widthIn(max = 480.dp)
+                    .shadow(HeyElevation.Floating, shape)
+                    .clip(shape)
+                    .background(HeyColors.Ink)
+                    .padding(horizontal = HeySpace.Lg, vertical = HeySpace.Md)
+                    .semantics { liveRegion = LiveRegionMode.Polite }
+            ) {
+                T(shown, size = HeyType.Secondary, weight = FontWeight.Medium, color = HeyColors.White, align = TextAlign.Center)
+            }
+        }
     }
 }
+
+/** The last text a [Toast] showed, kept outside snapshot state so it can fade out with its words. */
+private class LastText(var value: String? = null)
 
 // ---- helpers -------------------------------------------------------------------------
 
@@ -382,7 +456,9 @@ fun RemoteImage(
                 modifier = Modifier.matchParentSize(),
             )
             failed -> T("Photo unavailable", size = 13.sp, color = HeyColors.Muted)
-            else -> T("Loading…", size = 13.sp, color = HeyColors.Muted)
+            // Night 3: a gentle pulse instead of the word "Loading…" in every photo while it downloads — a grid of
+            // photos read as a grid of error messages. TalkBack still hears "Loading photo".
+            else -> SkeletonBlock(Modifier.matchParentSize().semantics { contentDescription = "Loading photo" }, RectangleShape, color = HeyColors.Ground)
         }
     }
 }

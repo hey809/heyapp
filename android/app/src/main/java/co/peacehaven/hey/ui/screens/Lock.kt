@@ -3,6 +3,18 @@ package co.peacehaven.hey.ui.screens
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
 import androidx.compose.foundation.background
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.offset
+import androidx.compose.material3.Icon
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.graphics.graphicsLayer
+import co.peacehaven.hey.ui.PinStrength
+import co.peacehaven.hey.ui.HeyHaptic
+import co.peacehaven.hey.ui.rememberHaptics
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -133,7 +145,10 @@ fun SetPinScreen(vm: HeyViewModel) {
     var first by remember { mutableStateOf<String?>(null) }
     var pin by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
-    val haptics = LocalHapticFeedback.current
+    var shakes by remember { mutableIntStateOf(0) }
+    val haptics = rememberHaptics()
+    /** The most digits this entry takes: up to 6 while choosing, the first PIN's length while confirming (Night 3). */
+    val maxLength = first?.length ?: PIN_MAX
 
     fun confirm() {
         val f = first
@@ -145,9 +160,12 @@ fun SetPinScreen(vm: HeyViewModel) {
         } else if (pin == f) {
             vm.setPin(pin)
         } else {
-            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-            error = "The PINs don't match. Start again."
-            first = null
+            // Night 3 (as on iPhone): a mismatch used to throw the first PIN away too ("Start again"), so one slip
+            // on the second entry meant choosing and typing everything twice more. Now only the second entry is
+            // redone; "Start over" is there for a first PIN that was itself the mistake.
+            haptics.perform(HeyHaptic.Reject)
+            error = "That doesn't match. Try again."
+            shakes++
             pin = ""
         }
     }
@@ -155,14 +173,25 @@ fun SetPinScreen(vm: HeyViewModel) {
     val choosing = first == null
     PinShell(
         title = if (choosing) "Choose a PIN" else "Enter it again",
-        subtitle = if (choosing) "$PIN_MIN to $PIN_MAX digits. You'll use it to open Hey." else "To make sure it's right.",
+        // 8.1 on iPhone, Night 3 here: a PIN that can't be recovered is chosen in five seconds and regretted for a
+        // long time, so the screen that asks for it says so (only a one-way hash is kept: security/AppLock.kt).
+        subtitle = if (choosing) "$PIN_MIN to $PIN_MAX digits, to open Hey on this phone. Hey can't recover it, so pick one you won't forget."
+        else "To make sure it's right.",
         pin = pin,
         error = error,
-        onDigit = { if (pin.length < PIN_MAX) { pin += it; error = null } },
+        onDigit = { if (pin.length < maxLength) { pin += it; error = null } },
         onDelete = { pin = pin.dropLast(1) },
         primary = if (choosing) "Continue" else "Save PIN",
-        primaryEnabled = pin.length >= PIN_MIN,
+        // Night 3: the second entry is complete at exactly as many digits as the first had.
+        primaryEnabled = if (choosing) pin.length >= PIN_MIN else pin.length == maxLength,
         onPrimary = { confirm() },
+        footer = if (choosing) null else "Start over",
+        onFooter = { first = null; pin = ""; error = null },
+        dotCount = maxLength,
+        // Night 3: an easy-to-guess PIN (1111, 1234, 2580…) gets a quiet word before it's chosen — a nudge, not a rule.
+        hint = if (choosing && pin.length >= PIN_MIN && PinStrength.isEasy(pin)) PinStrength.HINT else null,
+        shakes = shakes,
+        primaryHaptic = if (choosing) null else HeyHaptic.Confirm,
     )
 }
 
@@ -174,7 +203,7 @@ fun LockScreen(vm: HeyViewModel) {
     val context = LocalContext.current
     var pin by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
-    val haptics = LocalHapticFeedback.current
+    val haptics = rememberHaptics()
     val canBio = remember { vm.lock.biometrics && biometricsAvailable(context) }
     var bioShown by remember { mutableStateOf(false) }
     var forgotOpen by remember { mutableStateOf(false) }
@@ -189,9 +218,9 @@ fun LockScreen(vm: HeyViewModel) {
     fun tryPin() {
         if (cooling) return
         if (vm.unlockWithPin(pin)) return
-        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+        haptics.perform(HeyHaptic.Reject)
         pin = ""
-        misses++
+        misses++ // also shakes the dots (PinShell's shakes)
         lastWasMiss = true
         error = "Wrong PIN."
     }
@@ -228,6 +257,10 @@ fun LockScreen(vm: HeyViewModel) {
         onBiometric = if (canBio) ({ askBiometric() }) else null,
         footer = "Forgot your PIN?",
         onFooter = { forgotOpen = true },
+        // Night 3 (as on iPhone): during a wait the keys look as unavailable as they are — they used to look
+        // tappable and do nothing.
+        keysEnabled = !cooling,
+        shakes = misses,
     )
     // Night 2: there was no way out of a forgotten PIN at all — not even the truth about what to do. Same words as
     // iPhone (LockViews.swift).
@@ -268,9 +301,19 @@ private fun PinShell(
     onBiometric: (() -> Unit)? = null,
     /** What TalkBack says for [error] when it differs from the drawn text (a ticking count is said once). */
     errorSpoken: String? = null,
-    /** A quiet text link under the main button ("Forgot your PIN?"). */
+    /** A quiet text link under the main button ("Forgot your PIN?", "Start over"). */
     footer: String? = null,
     onFooter: () -> Unit = {},
+    /** Night 3: how many dots — the second entry of a new PIN shows as many as the first PIN has. */
+    dotCount: Int = PIN_MAX,
+    /** Night 3: false while a wrong-PIN wait runs — the keys dim and don't respond. */
+    keysEnabled: Boolean = true,
+    /** Night 3: a neutral line under the dots when there is no error (the easy-PIN nudge). Brass, not alert red. */
+    hint: String? = null,
+    /** Night 3: each new value shakes the dots once (a wrong or mismatched PIN). */
+    shakes: Int = 0,
+    /** Night 3: the main button's haptic (Save PIN: Confirm). */
+    primaryHaptic: HeyHaptic? = null,
 ) {
     Box(Modifier.fillMaxSize().background(HeyColors.Ink)) {
         // Quiet, sparse and touch-free so it never competes with the PIN pad.
@@ -320,21 +363,28 @@ private fun PinShell(
                             T(subtitle, Modifier.padding(top = 8.dp), size = 14.sp, color = HeyColors.OnDarkMuted, align = TextAlign.Center, lineHeight = 20.sp)
                         }
                         Spacer(Modifier.height(if (key < 72.dp) 18.dp else 28.dp))
-                        PinDots(filled = pin.length, error = error != null)
+                        PinDots(filled = pin.length, error = error != null, count = dotCount, modifier = Modifier.offset(x = shakeOffset(shakes)))
+                        // The line under the dots: the error, else the hint, else an empty line that keeps the layout still.
                         T(
-                            error ?: " ",
+                            error ?: hint ?: " ",
                             Modifier.padding(top = 14.dp).then(
-                                if (errorSpoken != null) Modifier.clearAndSetSemantics { contentDescription = errorSpoken; liveRegion = LiveRegionMode.Polite }
+                                if (error != null && errorSpoken != null) Modifier.clearAndSetSemantics { contentDescription = errorSpoken; liveRegion = LiveRegionMode.Polite }
                                 else Modifier.semantics { liveRegion = LiveRegionMode.Polite }
                             ),
-                            size = 13.sp, color = HeyColors.Alert, align = TextAlign.Center,
+                            size = 14.sp, weight = FontWeight.Medium,
+                            color = if (error != null) HeyColors.Alert else HeyColors.BrassBright,
+                            align = TextAlign.Center, lineHeight = 19.sp,
                         )
                     }
-                    Keypad(onDigit = onDigit, onDelete = onDelete, onBiometric = onBiometric, key = key, gap = gap)
+                    Keypad(
+                        onDigit = onDigit, onDelete = onDelete, onClear = { repeat(pin.length) { onDelete() } },
+                        onBiometric = onBiometric, key = key, gap = gap,
+                        keysEnabled = keysEnabled, canDelete = pin.isNotEmpty() && keysEnabled,
+                    )
                 }
             }
             Spacer(Modifier.height(16.dp))
-            HeyButton(primary, onClick = onPrimary, enabled = primaryEnabled, variant = Variant.WHITE, modifier = Modifier.fillMaxWidth())
+            HeyButton(primary, onClick = onPrimary, enabled = primaryEnabled, variant = Variant.WHITE, modifier = Modifier.fillMaxWidth(), haptic = primaryHaptic)
             if (footer != null) {
                 // A quiet link, not a second button (as on iPhone). Blue400 on Ink: the cobalt used on white is too dark here.
                 Box(
@@ -347,18 +397,24 @@ private fun PinShell(
     }
 }
 
-/** Six dots: filled white for typed digits, outlined for the rest. */
+/**
+ * [count] dots (six, or the first PIN's length while confirming): filled white for typed digits, outlined for the
+ * rest, red outlines with an error. Night 3: a filled dot grows a little (115 %), as on iPhone, so each press shows.
+ */
 @Composable
-private fun PinDots(filled: Int, error: Boolean) {
+private fun PinDots(filled: Int, error: Boolean, count: Int = PIN_MAX, modifier: Modifier = Modifier) {
     Row(
-        Modifier.semantics { contentDescription = "$filled of $PIN_MAX digits entered" },
+        modifier.semantics { contentDescription = "$filled of $count digits entered" },
         horizontalArrangement = Arrangement.spacedBy(16.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        repeat(PIN_MAX) { i ->
+        repeat(count) { i ->
             val on = i < filled
+            val grow by animateFloatAsState(if (on) 1.15f else 1f, label = "pin-dot")
             Box(
                 Modifier
                     .size(14.dp)
+                    .graphicsLayer { scaleX = grow; scaleY = grow }
                     .clip(CircleShape)
                     .background(if (on) HeyColors.White else Color.Transparent)
                     .border(1.5.dp, if (error) HeyColors.Alert else if (on) HeyColors.White else HeyColors.OnDarkMuted, CircleShape)
@@ -367,18 +423,36 @@ private fun PinDots(filled: Int, error: Boolean) {
     }
 }
 
-/** 3 × 4 keypad of 72 dp circles. Bottom row: fingerprint (when available) · 0 · delete. */
+/**
+ * 3 × 4 keypad of 72 dp circles. Bottom row: fingerprint (when available) · 0 · delete.
+ * Night 3: [keysEnabled] false dims the digits and they don't respond (a wrong-PIN wait); delete dims when there is
+ * nothing to delete, and a long press on it clears everything typed.
+ */
 @Composable
-private fun Keypad(onDigit: (Char) -> Unit, onDelete: () -> Unit, onBiometric: (() -> Unit)?, key: Dp = 72.dp, gap: Dp = 12.dp) {
+private fun Keypad(
+    onDigit: (Char) -> Unit,
+    onDelete: () -> Unit,
+    onClear: () -> Unit,
+    onBiometric: (() -> Unit)?,
+    key: Dp = 72.dp,
+    gap: Dp = 12.dp,
+    keysEnabled: Boolean = true,
+    canDelete: Boolean = true,
+) {
     val haptics = LocalHapticFeedback.current
     val press: (Char) -> Unit = { d ->
         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         onDigit(d)
     }
     Column(verticalArrangement = Arrangement.spacedBy(gap)) {
-        listOf("123", "456", "789").forEach { row ->
-            Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
-                row.forEach { d -> Key(d, key) { press(d) } }
+        Column(
+            Modifier.alpha(if (keysEnabled) 1f else 0.4f),
+            verticalArrangement = Arrangement.spacedBy(gap),
+        ) {
+            listOf("123", "456", "789").forEach { row ->
+                Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+                    row.forEach { d -> Key(d, key, enabled = keysEnabled) { press(d) } }
+                }
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(20.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -387,23 +461,59 @@ private fun Keypad(onDigit: (Char) -> Unit, onDelete: () -> Unit, onBiometric: (
             } else {
                 Spacer(Modifier.size(key))
             }
-            Key('0', key) { press('0') }
-            IconBtn(Icons.AutoMirrored.Outlined.Backspace, "Delete", onDelete, tint = HeyColors.White, size = key)
+            Box(Modifier.alpha(if (keysEnabled) 1f else 0.4f)) { Key('0', key, enabled = keysEnabled) { press('0') } }
+            DeleteKey(
+                size = key,
+                enabled = canDelete,
+                onDelete = { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove); onDelete() },
+                onClear = { haptics.performHapticFeedback(HapticFeedbackType.LongPress); onClear() },
+            )
         }
     }
 }
 
+/**
+ * One digit. Night 3 (the iPhone's PinKeyStyle): while pressed, the circle goes from Ink Soft to Navy 700 (both
+ * existing tokens) and dips to 94 % — the ripple alone was hard to see under a thumb.
+ */
 @Composable
-private fun Key(digit: Char, size: Dp = 72.dp, onClick: () -> Unit) {
+private fun Key(digit: Char, size: Dp = 72.dp, enabled: Boolean = true, onClick: () -> Unit) {
+    val source = remember { MutableInteractionSource() }
+    val pressed by source.collectIsPressedAsState()
+    val dip by animateFloatAsState(if (pressed) 0.94f else 1f, label = "pin-key")
+    Box(
+        Modifier
+            .size(size)
+            .graphicsLayer { scaleX = dip; scaleY = dip }
+            .clip(CircleShape)
+            .background(if (pressed) HeyColors.Navy700 else HeyColors.Navy800)
+            .clickable(interactionSource = source, indication = null, enabled = enabled, role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        T(digit.toString(), size = 26.sp, family = Mono, weight = FontWeight.Medium, color = HeyColors.White)
+    }
+}
+
+/** Delete: one press removes a digit, a long press clears them all. Dimmed (and announced as unavailable) when empty. */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun DeleteKey(size: Dp, enabled: Boolean, onDelete: () -> Unit, onClear: () -> Unit) {
     Box(
         Modifier
             .size(size)
             .clip(CircleShape)
-            .background(HeyColors.Navy800)
-            .clickable(role = Role.Button, onClick = onClick),
+            .alpha(if (enabled) 1f else 0.35f)
+            .combinedClickable(
+                enabled = enabled,
+                role = Role.Button,
+                onLongClickLabel = "Clear all digits",
+                onLongClick = onClear,
+                onClick = onDelete,
+            )
+            .semantics { contentDescription = "Delete" },
         contentAlignment = Alignment.Center,
     ) {
-        T(digit.toString(), size = 26.sp, family = Mono, weight = FontWeight.Medium, color = HeyColors.White)
+        Icon(Icons.AutoMirrored.Outlined.Backspace, contentDescription = null, tint = HeyColors.White, modifier = Modifier.size(24.dp))
     }
 }
 

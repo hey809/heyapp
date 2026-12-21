@@ -8,6 +8,19 @@ import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -51,6 +64,9 @@ import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Done
 import androidx.compose.material.icons.outlined.DoneAll
+import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.Flag
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Lock
@@ -60,6 +76,7 @@ import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.PushPin
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.TheaterComedy
 import androidx.compose.material.icons.outlined.Timer
@@ -71,22 +88,30 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
@@ -117,6 +142,9 @@ import co.peacehaven.hey.ui.CipherPreset
 import co.peacehaven.hey.ui.ConfirmDialog
 import co.peacehaven.hey.ui.HeySheet
 import co.peacehaven.hey.ui.FollowEndWhileKeyboardOpens
+import co.peacehaven.hey.ui.HeyHaptic
+import co.peacehaven.hey.ui.rememberAnimationsRemoved
+import co.peacehaven.hey.ui.rememberHaptics
 import co.peacehaven.hey.ui.IconBtn
 import co.peacehaven.hey.ui.RemoteImage
 import co.peacehaven.hey.ui.ReportSheet
@@ -127,6 +155,7 @@ import co.peacehaven.hey.ui.SheetAction
 import co.peacehaven.hey.ui.StatusBarIcons
 import co.peacehaven.hey.ui.T
 import co.peacehaven.hey.ui.Toast
+import co.peacehaven.hey.ui.UnreadBadge
 import co.peacehaven.hey.ui.hasMicPermission
 import co.peacehaven.hey.ui.longPressOnly
 import co.peacehaven.hey.ui.theme.Body
@@ -153,11 +182,61 @@ private val OnInkMuted = Color.White.copy(alpha = 0.7f)
 private val VideoPurple = Color(0xFF7A4CC2)
 private val DocGreen = Color(0xFF1E9E62)
 
-/** 18 dp corners; the tail side gets a 4 dp corner only on the last bubble of a run. */
-private fun bubbleShape(mine: Boolean, tail: Boolean): RoundedCornerShape = when {
-    !tail -> RoundedCornerShape(18.dp)
-    mine -> RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomEnd = 4.dp, bottomStart = 18.dp)
-    else -> RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomEnd = 18.dp, bottomStart = 4.dp)
+/**
+ * 18 dp corners; the tail side gets a 4 dp corner only on the last bubble of a run.
+ *
+ * Night 3: inside a run the sender's side is drawn 6 dp where one bubble meets the next ([joinedAbove] / not [tail]),
+ * so a run of messages reads as one block from one person — the WhatsApp / iMessage grouping — instead of a stack
+ * of identical pills where only the side says who wrote what.
+ */
+private fun bubbleShape(mine: Boolean, tail: Boolean, joinedAbove: Boolean = false): RoundedCornerShape {
+    val big = 18.dp
+    val top = if (joinedAbove) 6.dp else big
+    val bottom = if (tail) 4.dp else 6.dp
+    return if (mine) RoundedCornerShape(topStart = big, topEnd = top, bottomEnd = bottom, bottomStart = big)
+    else RoundedCornerShape(topStart = top, topEnd = big, bottomEnd = big, bottomStart = bottom)
+}
+
+/**
+ * Night 3: a text message on its way out, shown at once in the thread (the composer empties the moment Send is
+ * pressed, but the real message only appears when the server has answered — on a slow line that was seconds of
+ * nothing). It leaves this list when the real message arrives; if the send fails it stays, red, with Retry.
+ * Lives only on this screen: Hey has no outbox (8.0), and nothing here is written to disk.
+ */
+private class Outgoing(val key: Long, val text: String, val before: Set<Long>, val time: String) {
+    var failed by mutableStateOf(false)
+}
+
+/** The [outgoing] texts not yet matched, one to one, by a message of mine in [messages] that wasn't there before. */
+private fun unsettled(outgoing: List<Outgoing>, messages: List<Message>, myId: String?, vm: HeyViewModel): List<Outgoing> {
+    if (outgoing.isEmpty()) return emptyList()
+    val used = HashSet<Long>()
+    return outgoing.filter { o ->
+        if (o.failed) return@filter true
+        val hit = messages.lastOrNull { m ->
+            m.id !in used && m.id !in o.before && m.senderId == myId && (vm.openedOf(m) as? Opened.Ok)?.plain?.text == o.text
+        }
+        if (hit != null) used += hit.id
+        hit == null
+    }
+}
+
+/** Night 3 (as on iPhone): the first of the [n] newest messages from [from] — where "N unread messages" goes. */
+private fun unreadStartOf(list: List<Message>, from: String, n: Int): Long? {
+    if (n <= 0) return null
+    val incoming = list.filter { it.senderId == from && !it.scheduled }
+    if (incoming.isEmpty()) return null
+    return incoming[maxOf(0, incoming.size - n)].id
+}
+
+/** Scroll bookkeeping kept out of Compose state on purpose: writing it redraws nothing. */
+private class EndTracker {
+    /** The end of the list was on screen the last time the list held still (not counting a change in its length). */
+    var atEnd = true
+    var count = -1
+    /** How many messages / pending texts the follow logic has already seen. */
+    var seen = 0
+    var outSeen = 0
 }
 
 @Composable
@@ -229,21 +308,86 @@ fun ChatScreen(vm: HeyViewModel, userId: String) {
         if (uri != null) vm.sendFromUri(userId, uri, "file")
     }
 
-    LaunchedEffect(messages.size, typing, notices.size) {
-        // header item + messages + typing bubble + bottom spacer -> scroll to the spacer
-        if (messages.isNotEmpty() || notices.isNotEmpty()) listState.animateScrollToItem(messages.size + (if (typing) 1 else 0) + 1)
+    // ---- Night 3: texts on their way out, the unread divider, following the end, "jump to latest" ----
+    val myId = vm.me?.id
+    val outgoing = remember(userId) { mutableStateListOf<Outgoing>() }
+    val shownOut = unsettled(outgoing, messages, myId, vm)
+    LaunchedEffect(shownOut.size, outgoing.size) {
+        // a pending text whose real message has arrived is done
+        if (shownOut.size < outgoing.size) outgoing.retainAll(shownOut.toSet())
+    }
+    // Read before this screen's thread loads (loading it marks the chat read), as iPhone does.
+    val initialUnread = remember(userId) { vm.conversations.firstOrNull { it.contact.id == userId }?.unread ?: 0 }
+    var unreadStart by remember(userId) { mutableStateOf<Long?>(null) }
+    var unreadCount by remember(userId) { mutableIntStateOf(0) }
+    var didInitialScroll by remember(userId) { mutableStateOf(false) }
+    var newBelow by remember(userId) { mutableIntStateOf(0) }
+    val tracker = remember(userId) { EndTracker() }
+    // item 0 = the encryption header; then the messages, the pending texts, the typing bubble, the footer
+    val endIndex = 1 + messages.size + shownOut.size + (if (typing) 1 else 0)
+
+    LaunchedEffect(listState) {
+        snapshotFlow { listState.layoutInfo.let { (it.visibleItemsInfo.lastOrNull()?.index ?: -1) to it.totalItemsCount } }
+            .collect { (last, total) ->
+                // A change in length is the list growing under a still screen, not the person scrolling: ignore it.
+                if (total == tracker.count) tracker.atEnd = last >= total - 2
+                tracker.count = total
+                if (tracker.atEnd && newBelow != 0) newBelow = 0
+            }
+    }
+
+    LaunchedEffect(thread != null, messages.lastOrNull()?.id, shownOut.size, typing, notices.size) {
+        if (thread == null) return@LaunchedEffect
+        if (!didInitialScroll) {
+            // First look: straight (no animated trip through the whole history) to the first unread message, under
+            // its "N unread messages" line, with the message before it for context — or to the end.
+            val start = unreadStartOf(messages, userId, if (self) 0 else initialUnread)
+            unreadStart = start
+            unreadCount = if (start != null) initialUnread else 0
+            val at = if (start != null) messages.indexOfFirst { it.id == start } else -1
+            listState.scrollToItem(if (at >= 0) at else endIndex)
+            tracker.seen = messages.size
+            tracker.outSeen = shownOut.size
+            didInitialScroll = true
+            return@LaunchedEffect
+        }
+        val added = if (messages.size > tracker.seen) messages.subList(tracker.seen, messages.size) else emptyList()
+        val sentNow = shownOut.size > tracker.outSeen || added.any { self || it.senderId != userId }
+        tracker.seen = messages.size
+        tracker.outSeen = shownOut.size
+        // Follow the end when I sent something or was already at the end. Someone reading older messages stays
+        // where they are; what arrived is counted on the "jump to latest" button instead.
+        if (sentNow || tracker.atEnd) listState.animateScrollToItem(endIndex)
+        else newBelow += added.count { it.senderId == userId && !it.scheduled }
+    }
+    val showJump by remember {
+        derivedStateOf {
+            val info = listState.layoutInfo
+            val last = info.visibleItemsInfo.lastOrNull()?.index ?: -1
+            info.totalItemsCount > 0 && last < info.totalItemsCount - 3
+        }
     }
 
     FollowEndWhileKeyboardOpens(listState) // Night 2: the keyboard no longer hides the newest messages
+
+    val heyHaptics = rememberHaptics()
+    fun sendOut(o: Outgoing) {
+        o.failed = false
+        // a failed send is felt as well as seen (AU1's Reject tick)
+        vm.sendText(userId, o.text) { o.failed = true; heyHaptics.perform(HeyHaptic.Reject) }
+    }
 
     fun send() {
         val value = text.trim()
         if (value.isEmpty()) return
         // a slash command runs on this phone and is never sent (5.1 §4)
         if (runSlash(vm, host, value, { text = it }, { sheet = it })) return
-        // The composer empties at once (it must: the message is already in the thread), but if the send fails the
-        // words come back instead of being lost — Hey has no outbox (8.0).
-        vm.sendText(userId, value) { failed -> if (text.isBlank()) text = failed }
+        // Night 3: the text shows in the thread at once, with a clock; if the send fails it stays there, red, with
+        // Retry and Edit — instead of the 8.0 behaviour of jumping back into the composer, which looked like the
+        // message had never been sent at all. Hey still has no outbox: nothing is retried on its own.
+        val o = Outgoing(System.nanoTime(), value, messages.mapTo(HashSet()) { it.id }, clockTime(java.time.Instant.now().toString()))
+        outgoing.add(o)
+        sendOut(o)
         text = ""
         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
     }
@@ -292,6 +436,7 @@ fun ChatScreen(vm: HeyViewModel, userId: String) {
         if (begin()) { recording = true; recordMs = 0 } else vm.showToast("Couldn't start recording")
     }
 
+    val narrow = LocalConfiguration.current.screenWidthDp < 360
     val status = when {
         self -> "Message yourself"
         typing -> "typing…"
@@ -334,11 +479,20 @@ fun ChatScreen(vm: HeyViewModel, userId: String) {
                         }
                         BarCipher(Modifier.weight(1f))
                     }
-                    if (canVideoCall) IconBtn(Icons.Outlined.Videocam, "Video call", { vm.startCall(userId, video = true) }, tint = HeyColors.Surface)
+                    // Night 3: on a narrow phone (the CI emulator is 320 dp) two call buttons left ~60 dp for the name,
+                    // which showed as "Meera…" (walk 36). There the video call moves into More options, first.
+                    if (canVideoCall && !narrow) IconBtn(Icons.Outlined.Videocam, "Video call", { vm.startCall(userId, video = true) }, tint = HeyColors.Surface)
                     if (canVoiceCall) IconBtn(Icons.Outlined.Call, "Voice call", { vm.startCall(userId, video = false) }, tint = HeyColors.Surface)
                     Box {
                         IconBtn(Icons.Outlined.MoreVert, "More options", { menuOpen = true }, tint = HeyColors.Surface)
                         DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                            if (canVideoCall && narrow) {
+                                DropdownMenuItem(
+                                    text = { T("Video call") },
+                                    leadingIcon = { Icon(Icons.Outlined.Videocam, contentDescription = null, tint = HeyColors.Slate) },
+                                    onClick = { menuOpen = false; vm.startCall(userId, video = true) },
+                                )
+                            }
                             if (!self) {
                                 DropdownMenuItem(text = { T("View profile") }, onClick = { menuOpen = false; vm.open(Screen.Profile(userId)) })
                                 DropdownMenuItem(text = { T("Line & security code") }, onClick = { menuOpen = false; vm.open(Screen.Line(userId)) })
@@ -397,9 +551,10 @@ fun ChatScreen(vm: HeyViewModel, userId: String) {
             }
 
             // ---- messages ----
+            Box(Modifier.weight(1f).fillMaxWidth()) {
             LazyColumn(
                 state = listState,
-                modifier = Modifier.weight(1f).fillMaxWidth(),
+                modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
             ) {
                 item {
@@ -450,14 +605,23 @@ fun ChatScreen(vm: HeyViewModel, userId: String) {
                     val next = messages.getOrNull(i + 1)
                     val day = dayLabel(m.createdAt)
                     val newDay = prev == null || dayLabel(prev.createdAt) != day
-                    val firstOfRun = newDay || prev?.senderId != m.senderId
-                    val lastOfRun = next == null || next.senderId != m.senderId || dayLabel(next.createdAt) != day
                     val mine = self || m.senderId != userId
-                    Column(Modifier.fillMaxWidth()) {
+                    // A run: one sender, one day, scheduled or not (as on iPhone). The unread line starts a new one.
+                    val firstOfRun = newDay || m.id == unreadStart || prev?.senderId != m.senderId || prev?.scheduled != m.scheduled
+                    val lastOfRun = when {
+                        // my last message, with my pending texts right after it (today): they continue the run
+                        next == null -> !(mine && shownOut.isNotEmpty() && day == "Today" && !m.scheduled)
+                        else -> next.senderId != m.senderId || next.scheduled != m.scheduled || next.id == unreadStart ||
+                            dayLabel(next.createdAt) != day
+                    }
+                    // Night 3: inserted messages fade in and the rest glide up, instead of the list jumping.
+                    Column(Modifier.fillMaxWidth().animateItem()) {
                         slots.before[m.id]?.forEach { NoticePill(it.text, danger = it.danger) }
                         if (newDay) DaySeparator(day)
+                        if (m.id == unreadStart) UnreadDivider(unreadCount)
                         MessageRow(
                             vm = vm, m = m, userId = userId, mine = mine, ticks = mine && !self, lastOfRun = lastOfRun,
+                            firstOfRun = firstOfRun,
                             onDeleteRequest = { deleteId = m.id },
                             onServerSees = { serverSees = m },
                             pinned = vm.pinnedMessageId(ref) == m.id,
@@ -467,20 +631,59 @@ fun ChatScreen(vm: HeyViewModel, userId: String) {
                             onCancelScheduled = { cancelScheduledId = m.id },
                             // their message, long-pressed: report just this one (as on iPhone)
                             onReport = if (!mine && !self && !m.deleted) ({ report = ReportTarget(userId, contact?.name ?: name, selected = m.id) }) else null,
-                            modifier = Modifier.padding(top = if (newDay) 0.dp else if (firstOfRun) 10.dp else 2.dp),
+                            modifier = Modifier.padding(top = if (newDay || m.id == unreadStart) 0.dp else if (firstOfRun) 10.dp else 2.dp),
                         )
                     }
                 }
-                if (typing) {
-                    item { TypingBubble() }
+                // Night 3: my texts on their way out (or failed), straight after the thread
+                itemsIndexed(shownOut, key = { _, o -> "out-${o.key}" }) { i, o ->
+                    val last = messages.lastOrNull()
+                    val joined = if (i > 0) true else last != null && (self || last.senderId != userId) && !last.scheduled && dayLabel(last.createdAt) == "Today"
+                    OutgoingBubble(
+                        o,
+                        joinedAbove = joined,
+                        tail = i == shownOut.lastIndex,
+                        onRetry = { sendOut(o) },
+                        onEdit = {
+                            if (text.isBlank()) { text = o.text; outgoing.remove(o) }
+                            else vm.showToast("Send or clear what you're writing first")
+                        },
+                        onDiscard = { outgoing.remove(o) },
+                        modifier = Modifier.animateItem().padding(top = if (joined) 2.dp else 10.dp),
+                    )
                 }
-                item {
+                if (typing) {
+                    item(key = "typing") { TypingBubble(Modifier.animateItem()) }
+                }
+                item(key = "end") {
                     Column(Modifier.fillMaxWidth()) {
                         slots.after.forEach { NoticePill(it.text, danger = it.danger) }
                         Spacer(Modifier.size(4.dp))
                     }
                 }
             }
+
+                // Night 3: "jump to latest" — shown once the newest messages are off screen, with how many arrived
+                // meanwhile. Faded, not popped, and never taking a tap while invisible.
+                val jump by animateFloatAsState(if (showJump && didInitialScroll) 1f else 0f, tween(180), label = "jump")
+                if (jump > 0f) {
+                    JumpToLatest(
+                        count = newBelow,
+                        onClick = {
+                            newBelow = 0
+                            scope.launch {
+                                // far away: jump most of the way first, so the animation is a short glide, not a long scroll
+                                if (endIndex - listState.firstVisibleItemIndex > 30) listState.scrollToItem(endIndex - 10)
+                                listState.animateScrollToItem(endIndex)
+                            }
+                        },
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(end = 12.dp, bottom = 12.dp)
+                            .graphicsLayer { alpha = jump; scaleX = 0.85f + 0.15f * jump; scaleY = 0.85f + 0.15f * jump },
+                    )
+                }
+            } // messages box
 
             // ---- composer ----
             when {
@@ -547,27 +750,42 @@ fun ChatScreen(vm: HeyViewModel, userId: String) {
                                 }
                                 if (canAttach) IconBtn(Icons.Outlined.AttachFile, "Attach", { attachOpen = true }, tint = HeyColors.Slate)
                             }
-                            when {
-                                // long-press send → send later (5.1 §7)
-                                text.isNotBlank() -> HoldButton(
-                                    Icons.AutoMirrored.Outlined.Send, "Send", "Send later",
-                                    onTap = { send() },
-                                    onHold = { sheet = ToolSheet.Schedule(if (text.trim().startsWith("/")) "" else text.trim()); text = "" },
-                                )
-                                // long-press the mic → voice style (5.1 §2)
-                                canAudio -> Box {
-                                    HoldButton(
-                                        Icons.Outlined.Mic,
-                                        if (vm.voiceStyle == VoiceStyle.OFF) "Record a voice note" else "Record a voice note, voice mask ${vm.voiceStyle.label}",
-                                        "Choose a voice style",
-                                        onTap = { startRecording() },
-                                        onHold = { sheet = ToolSheet.Mask },
+                            // Night 3: Send and the mic swap with a quick fade and scale instead of a hard cut.
+                            val composerAction = when {
+                                text.isNotBlank() -> ComposerAction.SEND
+                                canAudio -> ComposerAction.MIC
+                                else -> ComposerAction.NONE
+                            }
+                            AnimatedContent(
+                                targetState = composerAction,
+                                transitionSpec = {
+                                    (fadeIn(tween(140)) + scaleIn(tween(140), initialScale = 0.7f)) togetherWith
+                                        (fadeOut(tween(90)) + scaleOut(tween(90), targetScale = 0.7f))
+                                },
+                                label = "composer-action",
+                            ) { action ->
+                                when (action) {
+                                    // long-press send → send later (5.1 §7)
+                                    ComposerAction.SEND -> HoldButton(
+                                        Icons.AutoMirrored.Outlined.Send, "Send", "Send later",
+                                        onTap = { send() },
+                                        onHold = { sheet = ToolSheet.Schedule(if (text.trim().startsWith("/")) "" else text.trim()); text = "" },
                                     )
-                                    if (vm.voiceStyle != VoiceStyle.OFF) MaskBadge(Modifier.align(Alignment.BottomEnd))
+                                    // long-press the mic → voice style (5.1 §2)
+                                    ComposerAction.MIC -> Box {
+                                        HoldButton(
+                                            Icons.Outlined.Mic,
+                                            if (vm.voiceStyle == VoiceStyle.OFF) "Record a voice note" else "Record a voice note, voice mask ${vm.voiceStyle.label}",
+                                            "Choose a voice style",
+                                            onTap = { startRecording() },
+                                            onHold = { sheet = ToolSheet.Mask },
+                                        )
+                                        if (vm.voiceStyle != VoiceStyle.OFF) MaskBadge(Modifier.align(Alignment.BottomEnd))
+                                    }
+                                    // Nothing to send and voice notes not allowed: a dimmed Send that TalkBack calls disabled, not a live
+                                    // button that does nothing (A8).
+                                    ComposerAction.NONE -> IconBtn(Icons.AutoMirrored.Outlined.Send, "Send", {}, tint = Color.White, size = 48.dp, background = HeyColors.Ink.copy(alpha = 0.3f), enabled = false)
                                 }
-                                // Nothing to send and voice notes not allowed: a dimmed Send that TalkBack calls disabled, not a live
-                                // button that does nothing (A8).
-                                else -> IconBtn(Icons.AutoMirrored.Outlined.Send, "Send", {}, tint = Color.White, size = 48.dp, background = HeyColors.Ink.copy(alpha = 0.3f), enabled = false)
                             }
                         }
                     }
@@ -664,6 +882,8 @@ fun ChatScreen(vm: HeyViewModel, userId: String) {
 }
 
 // ---- small pieces --------------------------------------------------------------------------------
+
+private enum class ComposerAction { SEND, MIC, NONE }
 
 /** The composer's lock line (§6): small lock + who can read what you send. */
 @Composable
@@ -769,9 +989,16 @@ private fun DaySeparator(day: String) {
     }
 }
 
+/**
+ * Their "typing…" bubble. Night 3: the three dots pulse in turn (one shared animation, read in the draw phase, so
+ * it recomposes nothing) — three still grey dots read as a stuck placeholder rather than someone writing.
+ */
 @Composable
-private fun TypingBubble() {
-    Row(Modifier.fillMaxWidth().padding(top = 10.dp)) {
+private fun TypingBubble(modifier: Modifier = Modifier) {
+    val still = rememberAnimationsRemoved() // "Remove animations": three steady dots
+    val pulse = rememberInfiniteTransition(label = "typing")
+    val phase = pulse.animateFloat(0f, 1f, infiniteRepeatable(tween(1200, easing = LinearEasing), RepeatMode.Restart), label = "typing-phase")
+    Row(modifier.fillMaxWidth().padding(top = 10.dp)) {
         Row(
             Modifier
                 .clip(bubbleShape(mine = false, tail = true))
@@ -779,7 +1006,146 @@ private fun TypingBubble() {
                 .padding(horizontal = 14.dp, vertical = 14.dp)
                 .semantics { contentDescription = "Typing" },
             horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) { repeat(3) { Box(Modifier.size(7.dp).clip(CircleShape).background(HeyColors.SlateLight)) } }
+        ) {
+            repeat(3) { i ->
+                Box(
+                    Modifier
+                        .size(7.dp)
+                        .graphicsLayer {
+                            // each dot brightens for a third of the cycle, one after the other
+                            val d = ((phase.value - i / 3f) + 1f) % 1f
+                            alpha = if (still) 0.7f else if (d < 1f / 3f) 1f - 0.6f * kotlin.math.abs(d * 6f - 1f) else 0.4f
+                        }
+                        .clip(CircleShape)
+                        .background(HeyColors.Slate),
+                )
+            }
+        }
+    }
+}
+
+/** Night 3 (as on iPhone): "3 unread messages" above the first message that arrived since the chat was last open. */
+@Composable
+private fun UnreadDivider(count: Int) {
+    if (count <= 0) return
+    Box(Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 8.dp), contentAlignment = Alignment.Center) {
+        T(
+            if (count == 1) "1 unread message" else "$count unread messages",
+            Modifier
+                .fillMaxWidth()
+                .background(HeyColors.Surface.copy(alpha = 0.85f))
+                .padding(vertical = 6.dp),
+            size = HeyType.Caption, weight = FontWeight.SemiBold, color = HeyColors.Cobalt, align = TextAlign.Center, maxLines = 1,
+        )
+    }
+}
+
+/** Night 3: the round "jump to latest" button over the bottom of the thread, with the new-message count on it. */
+@Composable
+private fun JumpToLatest(count: Int, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    Box(modifier) {
+        Box(
+            Modifier
+                .padding(top = 6.dp)
+                .size(44.dp)
+                .shadow(3.dp, CircleShape)
+                .clip(CircleShape)
+                .background(HeyColors.Surface)
+                .clickable(role = Role.Button, onClickLabel = "Go to the newest message", onClick = onClick)
+                .semantics {
+                    contentDescription = when {
+                        count == 1 -> "Newest messages, 1 new message"
+                        count > 1 -> "Newest messages, $count new messages"
+                        else -> "Newest messages"
+                    }
+                },
+            contentAlignment = Alignment.Center,
+        ) { Icon(Icons.Outlined.KeyboardArrowDown, contentDescription = null, tint = HeyColors.Ink, modifier = Modifier.size(26.dp)) }
+        // the badge says its own count; the button above already says it, so it is hidden from TalkBack
+        if (count > 0) Box(Modifier.align(Alignment.TopCenter).clearAndSetSemantics {}) { UnreadBadge(count) }
+    }
+}
+
+/**
+ * Night 3: one of my texts on its way out (clock) or failed (red, "Not sent · Tap to retry"). A failed one: tap =
+ * retry; long-press = Retry, Edit (back into the composer), Copy, Delete (it was never sent, so this only drops it).
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun OutgoingBubble(
+    o: Outgoing,
+    joinedAbove: Boolean,
+    tail: Boolean,
+    onRetry: () -> Unit,
+    onEdit: () -> Unit,
+    onDiscard: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var menu by remember { mutableStateOf(false) }
+    val clipboard = LocalClipboardManager.current
+    val failed = o.failed
+    Column(modifier.fillMaxWidth().padding(start = 48.dp), horizontalAlignment = Alignment.End) {
+        Box {
+            Box(
+                Modifier
+                    .widthIn(max = MaxBubble)
+                    .clip(bubbleShape(mine = true, tail = tail, joinedAbove = joinedAbove))
+                    .background(HeyColors.Ink)
+                    .then(
+                        if (failed) Modifier.combinedClickable(
+                            onClickLabel = "Retry", role = Role.Button, onClick = onRetry,
+                            onLongClickLabel = "More actions", onLongClick = { menu = true },
+                        )
+                        else Modifier.semantics(mergeDescendants = true) {},
+                    ),
+            ) {
+                Column(Modifier.padding(start = 12.dp, end = 10.dp, top = 7.dp, bottom = 5.dp)) {
+                    T(o.text, size = HeyType.Body, lineHeight = 21.sp, color = Color.White)
+                    Row(
+                        Modifier.align(Alignment.End).padding(start = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        T(o.time, size = HeyType.Caption, color = OnInkMuted, maxLines = 1)
+                        if (failed) Icon(Icons.Outlined.ErrorOutline, contentDescription = "Not sent", tint = HeyColors.Alert, modifier = Modifier.size(15.dp))
+                        else Icon(Icons.Outlined.Schedule, contentDescription = "Waiting to go", tint = OnInkMuted, modifier = Modifier.size(13.dp))
+                    }
+                }
+            }
+            DropdownMenu(expanded = menu && failed, onDismissRequest = { menu = false }) {
+                DropdownMenuItem(
+                    text = { T("Retry") },
+                    leadingIcon = { Icon(Icons.Outlined.Refresh, contentDescription = null, tint = HeyColors.Slate) },
+                    onClick = { menu = false; onRetry() },
+                )
+                DropdownMenuItem(
+                    text = { T("Edit") },
+                    leadingIcon = { Icon(Icons.Outlined.Edit, contentDescription = null, tint = HeyColors.Slate) },
+                    onClick = { menu = false; onEdit() },
+                )
+                DropdownMenuItem(
+                    text = { T("Copy") },
+                    leadingIcon = { Icon(Icons.Outlined.ContentCopy, contentDescription = null, tint = HeyColors.Slate) },
+                    onClick = { menu = false; clipboard.setText(AnnotatedString(o.text)) },
+                )
+                DropdownMenuItem(
+                    text = { T("Delete", color = HeyColors.Danger) },
+                    leadingIcon = { Icon(Icons.Outlined.DeleteOutline, contentDescription = null, tint = HeyColors.Danger) },
+                    onClick = { menu = false; onDiscard() },
+                )
+            }
+        }
+        if (failed) {
+            Row(
+                Modifier.padding(top = 4.dp, end = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Icon(Icons.Outlined.ErrorOutline, contentDescription = null, tint = HeyColors.Danger, modifier = Modifier.size(14.dp))
+                // Danger on Wallpaper: 5.7:1
+                T("Not sent · Tap to retry", size = HeyType.Caption, weight = FontWeight.Medium, color = HeyColors.Danger, maxLines = 1)
+            }
+        }
     }
 }
 
@@ -818,6 +1184,7 @@ private fun MessageRow(
     mine: Boolean,
     ticks: Boolean,
     lastOfRun: Boolean,
+    firstOfRun: Boolean = true,
     onDeleteRequest: () -> Unit,
     onServerSees: () -> Unit,
     pinned: Boolean,
@@ -834,7 +1201,7 @@ private fun MessageRow(
     val canCopy = !m.deleted && m.kind == "text" && !body.isNullOrEmpty()
     val canDelete = mine && !m.deleted && !m.scheduled
     val onLong: (() -> Unit) = { menu = true }
-    val shape = bubbleShape(mine, lastOfRun)
+    val shape = bubbleShape(mine, tail = lastOfRun, joinedAbove = !firstOfRun)
 
     Column(
         // Night 2: keep 48 dp clear on the other side, as group chats do. On a 320 dp phone a long message filled

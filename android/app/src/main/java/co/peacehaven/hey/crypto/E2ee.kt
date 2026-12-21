@@ -73,15 +73,28 @@ class E2ee(val crypto: HeyCrypto, val keys: KeyStore, private val api: Api) {
             if (seen != KeyStore.Seen.SAME) onLineSeen(b.userId, seen)
         }
         val anchor = if (mine) keys.identity()?.pk else serverIdentity
-        val devices = if (anchor == null) emptyList() else b.devices.mapNotNull { d ->
+        val checked = if (anchor == null) emptyList() else b.devices.mapNotNull { d ->
             crypto.checkBundleDevice(anchor, d.deviceId, d.kind, d.signPk, d.cert, d.spkId, d.spkPk, d.spkSig)
         }.distinctBy { it.deviceId }
+            // Night 3 (SEC3, SEC2 "prekey rollback"): never an older prekey than one already seen for that device key.
+            .filter { runCatching { keys.acceptPrekey(it.deviceId, HeyCrypto.b64(it.signPk), it.spkId) }.getOrDefault(true) }
+        // Night 3 (SEC3, S5): a device I removed stays removed for my own messages, even if the server keeps listing it
+        // (its certificate never expires). Contacts still need the signed device list (protocol v2) for their side.
+        val devices = if (mine) RevokedDevices.filter(checked, keys.revokedDevices(), { it.deviceId }, { HeyCrypto.b64(it.signPk) }) else checked
         return VerifiedBundle(b.userId, if (mine) anchor else serverIdentity, devices).also { bundles.put(it) }
     }
 
     // ---- sealing -------------------------------------------------------------------------------------------------
 
-    fun encode(plain: Plain): ByteArray = plainJson.encodeToString(Plain.serializer(), plain).toByteArray(Charsets.UTF_8)
+    /**
+     * The sealed JSON. Night 3 (SEC3, S9): padded with `"p":"…"` to a size bucket (Padding), so the server can't tell
+     * "yes" from "no" by the envelope's length. Readers ignore the field (§2.1).
+     */
+    fun encode(plain: Plain): ByteArray {
+        val raw = plainJson.encodeToString(Plain.serializer(), plain.copy(p = null)).toByteArray(Charsets.UTF_8)
+        val fill = Padding.fill(raw.size)
+        return plainJson.encodeToString(Plain.serializer(), plain.copy(p = ".".repeat(fill))).toByteArray(Charsets.UTF_8)
+    }
 
     /** One envelope per certified device in [targets] (each device once). Throws if this phone has no keys. */
     fun sealAll(plain: Plain, targets: List<VerifiedBundle>): List<Envelope> {
@@ -104,9 +117,12 @@ class E2ee(val crypto: HeyCrypto, val keys: KeyStore, private val api: Api) {
         val me = keys.owner ?: return Opened.Failed
         val idx = keys.idx() ?: return Opened.Failed
         if (env.dev != me) return Opened.Failed
-        for (senderIdx in senderIdxCandidates(senderId, env.fromDev)) {
+        for ((senderIdx, retiredAt) in senderIdxCandidates(senderId, env.fromDev)) {
             val bytes = crypto.decryptEnvelope(env, me, idx.sk, { keys.spkSk(it) }, senderIdx) ?: continue
             val plain = decode(bytes) ?: return Opened.Failed
+            // Night 3 (SEC3, S3): opened only with an EARLIER identity key: accepted only if sealed before that key was
+            // replaced on this phone (PreviousKeys). An in-person seal forgets earlier keys altogether (KeyStore.markVerified).
+            if (retiredAt != CURRENT && !PreviousKeys.accepts(plain.sentAt, retiredAt)) return Opened.Failed
             // B1: remember what the sender sealed, so Message.kind is that and not the server's column.
             SealedKind.record(env, plain.t, plain.kind)
             return Opened.Ok(plain)
@@ -123,20 +139,31 @@ class E2ee(val crypto: HeyCrypto, val keys: KeyStore, private val api: Api) {
      * checked bundle (refetched once if it isn't there); then, for a phone (device id = user id), its earlier identity
      * keys from the TOFU table, so messages from before a re-issue still open.
      */
-    private suspend fun senderIdxCandidates(senderId: String, fromDev: String): List<ByteArray> {
-        val out = ArrayList<ByteArray>(2)
+    private suspend fun senderIdxCandidates(senderId: String, fromDev: String): List<Pair<ByteArray, Long?>> {
+        // Each candidate with its limit: CURRENT (no limit) or, for an earlier key, when it was retired (null = unknown).
+        val out = ArrayList<Pair<ByteArray, Long?>>(2)
         val me = keys.owner
-        if (senderId == me && fromDev == me) keys.idx()?.pk?.let { out.add(it) }
+        if (senderId == me && fromDev == me) keys.idx()?.pk?.let { out.add(it to CURRENT) }
         var device = (bundles.get(senderId) ?: bundles.stale(senderId))?.devices?.firstOrNull { it.deviceId == fromDev }
         if (device == null) {
             device = runCatching { bundle(senderId, fresh = true) }.getOrNull()?.devices?.firstOrNull { it.deviceId == fromDev }
         }
-        device?.let { out.add(it.idxPk) }
+        device?.let { out.add(it.idxPk to CURRENT) }
         if (fromDev == senderId && senderId != me) {
-            keys.line(senderId)?.previous?.forEach { old ->
-                HeyCrypto.unb64(old)?.takeIf { it.size == 32 }?.let { pk -> runCatching { crypto.idxPkFromSignPk(pk) }.getOrNull()?.let { out.add(it) } }
+            val line = keys.line(senderId)
+            if (line != null) {
+                for (old in line.previous) {
+                    val pk = HeyCrypto.unb64(old)?.takeIf { it.size == 32 } ?: continue
+                    val idxPk = runCatching { crypto.idxPkFromSignPk(pk) }.getOrNull() ?: continue
+                    out.add(idxPk to line.retiredAt[old])
+                }
             }
         }
         return out
+    }
+
+    private companion object {
+        /** "No limit": the key in the sender's current, checked bundle (or this phone's own). */
+        const val CURRENT = Long.MAX_VALUE
     }
 }

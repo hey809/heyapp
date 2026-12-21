@@ -28,6 +28,9 @@ import co.peacehaven.hey.crypto.SealDecision
 import co.peacehaven.hey.crypto.SealProof
 import co.peacehaven.hey.crypto.SealRule
 import co.peacehaven.hey.crypto.SealedContext
+import co.peacehaven.hey.crypto.GroupNewcomers
+import co.peacehaven.hey.crypto.KeyHold
+import co.peacehaven.hey.crypto.LinkRules
 import co.peacehaven.hey.media.UriGuard
 import co.peacehaven.hey.net.SessionStore
 import co.peacehaven.hey.security.BiometricKey
@@ -1565,6 +1568,9 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
             if (userId != my) {
                 lineDevices[userId] = targets[0].devices
                 if (targets[0].devices.isEmpty()) throw ApiError("${contact(userId)?.first ?: "They"} hasn't opened the new Hey yet.")
+                // Night 3 (SEC3, S4): fetching the bundle may just have recorded a key change on a VERIFIED line. Then
+                // nothing is sealed to the new key until the person accepts it (KeyHold) — it may be the server's.
+                if (keyStore.line(userId)?.held == true) { refreshLine(userId); throw ApiError(KeyHold.heldMessage(contact(userId)?.first ?: "Their")) }
             }
             val envelopes = withContext(Dispatchers.Default) { e2ee.sealAll(plain, targets) }
             try {
@@ -1981,7 +1987,7 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             try {
                 for (m in todo) {
-                    opened["m:${m.id}"] = openIn(m.envelope, m.senderId, recipientId = m.recipientId, groupId = null)
+                    opened["m:${m.id}"] = openIn(m.envelope, m.senderId, recipientId = m.recipientId, groupId = null, messageId = m.id)
                 }
             } finally {
                 todo.forEach { opening.remove("m:${it.id}") }
@@ -1992,7 +1998,7 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
     /** Opens one message now (or returns what it already opened to). Never throws. */
     suspend fun openNow(m: Message): Opened {
         opened["m:${m.id}"]?.let { return it }
-        val o = openIn(m.envelope, m.senderId, recipientId = m.recipientId, groupId = null)
+        val o = openIn(m.envelope, m.senderId, recipientId = m.recipientId, groupId = null, messageId = m.id)
         opened["m:${m.id}"] = o
         return o
     }
@@ -2005,7 +2011,7 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
             try {
                 for (m in todo) {
                     val sender = m.senderId ?: continue
-                    opened["g:${m.id}"] = openIn(m.envelope, sender, recipientId = null, groupId = m.groupId)
+                    opened["g:${m.id}"] = openIn(m.envelope, sender, recipientId = null, groupId = m.groupId, messageId = m.id)
                 }
             } finally {
                 todo.forEach { opening.remove("g:${it.id}") }
@@ -2016,7 +2022,7 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
     suspend fun openNow(m: GroupMessage): Opened {
         opened["g:${m.id}"]?.let { return it }
         val sender = m.senderId ?: return Opened.Failed
-        val o = openIn(m.envelope, sender, recipientId = null, groupId = m.groupId)
+        val o = openIn(m.envelope, sender, recipientId = null, groupId = m.groupId, messageId = m.id)
         opened["g:${m.id}"] = o
         return o
     }
@@ -2026,7 +2032,7 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
      * Night 2, SECURITY-AUDIT.md N2-M3: a message whose sealed "to" / "g" names a different conversation than the one the
      * server filed it under does not open (it was moved by the server); one with neither (an older app) opens as before.
      */
-    private suspend fun openIn(env: Envelope?, senderId: String, recipientId: String?, groupId: String?): Opened {
+    private suspend fun openIn(env: Envelope?, senderId: String, recipientId: String?, groupId: String?, messageId: Long): Opened {
         val o = runCatching { e2ee.open(env, senderId) }.getOrDefault(Opened.Failed)
         if (o !is Opened.Ok) return o
         val p = o.plain
@@ -2034,16 +2040,14 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
             android.util.Log.w("HeyE2ee", "A message was filed under a conversation it was not written for; it was not opened.")
             return Opened.Failed
         }
-        // Per sending device (SealedContext.contextlessIsTampered): once it seals a context it always does, so a
-        // context-less message from it, sealed after its first one with context, had the context stripped.
-        val dev = env?.fromDev
-        if (dev != null) {
-            val first = runCatching { keyStore.firstContextAt(dev) }.getOrNull()
-            if (p.to != null || p.g != null) {
-                val next = SealedContext.firstWithContext(first, p.sentAt)
-                if (next != first) runCatching { keyStore.recordContextAt(dev, next) }
-            } else if (SealedContext.contextlessIsTampered(p.sentAt, first)) {
-                android.util.Log.w("HeyE2ee", "A message came without the chat context its sending device always seals; it was not opened.")
+        // Night 3 (SEC3, S6): the context is required now, so SealedContext.matches above already refused a message
+        // with neither "to" nor "g"; the night-2 per-device rule for context-less messages has nothing left to decide.
+        // Night 3 (SEC3, S7): the same envelope again under another message id is a replay by the server — after
+        // "Clear chat", outside the loaded page, or a view-once photo shown again. It does not open (crypto/NonceLedger).
+        if (env != null) {
+            val messageKey = if (groupId != null) "g:$messageId" else "m:$messageId"
+            if (runCatching { keyStore.isReplay(env.fromDev, env.n, messageKey) }.getOrDefault(false)) {
+                android.util.Log.w("HeyE2ee", "A message the server sent again under another id was not opened (replay).")
                 return Opened.Failed
             }
         }
@@ -2161,6 +2165,16 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
     fun lineVerified(userId: String): Boolean = !isSelf(userId) && lines[userId]?.verified == true
     fun lineReissued(userId: String): Boolean = !isSelf(userId) && lines[userId]?.reissued == true
     fun dismissReissued(userId: String) { keyStore.clearReissued(userId); refreshLine(userId) }
+
+    /**
+     * Night 3 (SEC3, S4): sending to [userId] is held because their verified line's key changed. True until the person
+     * taps "Accept new key" ([acceptNewKey]) or verifies the line again in person. Request to the UI owner: show it on
+     * the re-issued pill in Chat.kt / Line.kt with an "Accept new key" button.
+     */
+    fun lineHeld(userId: String): Boolean = !isSelf(userId) && lines[userId]?.held == true
+
+    /** Night 3 (SEC3, S4): "Accept new key": messages to [userId] are sealed to the new key from now on (not sealed). */
+    fun acceptNewKey(userId: String) { keyStore.acceptNewKey(userId); refreshLine(userId) }
 
     /** The pair alias of my line with [userId], computed on this phone (§1.3); null until both identity keys are known. */
     fun pairAlias(userId: String): String? {
@@ -2498,26 +2512,58 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
     /** §4.2: the phone approves the link, then certifies the browser's key with the account identity key. */
     fun approveLink(code: String) = launchSafe {
         ensureDevice()
-        val d = api.approveLink(code)
+        // Night 3 (SEC3, S1): the browser may put a hash of its own key after '#' (LinkRules). The server never sees it,
+        // so when it is there the key the server hands back must match it. Only the part before '#' goes to the server.
+        val (secret, binding) = LinkRules.split(code)
+        val d = api.approveLink(secret)
         val k = d.keys
         if (k == null) {
             refreshDevices()
             showToast("${d.name} is linked but can't read messages. Reload Hey for web and link it again.")
             return@launchSafe
         }
-        certifyDevice(k.deviceId, k.signPk)
+        if (binding != null && !LinkRules.bindingMatches(binding, linkKeyHash(k.signPk))) {
+            refreshDevices()
+            throw ApiError("This browser's key doesn't match its QR code. Don't link it: remove it in Linked devices.")
+        }
+        certifyDevice(k.deviceId, k.signPk, d.kind)
         showToast("${d.name} is linked")
     }
 
-    /** After a reinstall the browsers' certs are void: Linked devices offers "Confirm", which certifies them again. */
-    fun confirmDevice(d: Device) = launchSafe {
+    /**
+     * After a reinstall the browsers' certs are void: Linked devices offers "Confirm". Night 3 (SEC3, S2): a row in that
+     * list comes from the server, and one tap used to certify whatever key it carried — even one filed as this
+     * account's own phone. Confirm now needs the browser's QR scanned with the camera ([confirmDeviceScanned]); from
+     * the list alone it only says so. Request to the UI owner: route Confirm to the scanner.
+     */
+    fun confirmDevice(d: Device) {
+        showToast("Open Hey for web on ${d.name} and scan the QR code it shows to confirm it.")
+    }
+
+    /** Night 3 (SEC3, S2): Confirm for [d], with the QR code read from the browser's screen by the camera. */
+    fun confirmDeviceScanned(d: Device, code: String) = launchSafe {
         ensureDevice()
-        certifyDevice(d.id, d.signPk ?: throw ApiError("${d.name} was linked without keys. Remove it and link it again."))
+        val signPk = d.signPk ?: throw ApiError("${d.name} was linked without keys. Remove it and link it again.")
+        val (_, binding) = LinkRules.split(code)
+        if (!LinkRules.bindingMatches(binding, linkKeyHash(signPk))) {
+            throw ApiError("That QR code isn't from ${d.name}, or this Hey for web is too old to confirm. Remove it and link it again.")
+        }
+        certifyDevice(d.id, signPk, d.kind)
         showToast("${d.name} can read new messages")
     }
 
-    private suspend fun certifyDevice(deviceId: String, signPkB64: String) {
+    /** Night 3 (SEC3, S1/S2): b64url(H20("HeyLink/v1" || sign_pk)) — what a browser shows after '#' in its link QR. */
+    private fun linkKeyHash(signPkB64: String): String {
+        val pk = HeyCrypto.unb64(signPkB64)?.takeIf { it.size == 32 } ?: return ""
+        return HeyCrypto.b64(crypto.hash20(HeyCrypto.concat(HeyCrypto.utf8(LinkRules.DOMAIN), pk)))
+    }
+
+    private suspend fun certifyDevice(deviceId: String, signPkB64: String, kind: String?) {
         val mine = keyStore.identity() ?: throw ApiError("This phone's keys aren't ready yet. Try again.")
+        // Night 3 (SEC3, S2): never this phone's own slot, never a "phone" — only a linked browser gets a certificate.
+        if (!LinkRules.mayCertify(deviceId, kind, keyStore.owner ?: me?.id)) {
+            throw ApiError("Hey won't confirm that device: the server listed it as this phone. Don't trust it, and remove it.")
+        }
         val pk = HeyCrypto.unb64(signPkB64)?.takeIf { it.size == 32 } ?: throw ApiError("That device's key isn't valid. Link it again.")
         api.certify(deviceId, HeyCrypto.b64(crypto.makeCert(mine.sk, deviceId, pk)))
         me?.id?.let { e2ee.bundles.invalidate(it) }
@@ -2526,6 +2572,9 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
 
     fun revokeDevice(d: Device) = launchSafe {
         api.revokeDevice(d.id)
+        // Night 3 (SEC3, S5): remembered here, so my own messages skip it even if the server keeps listing it.
+        runCatching { keyStore.recordRevoked(d.id, d.signPk?.let { HeyCrypto.unb64(it) }?.let { HeyCrypto.b64(it) }) }
+        me?.id?.let { e2ee.bundles.invalidate(it) }
         refreshDevices()
         showToast("${d.name} signed out")
     }
@@ -2548,7 +2597,10 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun loadGroup(groupId: String) = launchSafe {
-        groupMembers[groupId] = api.groupMembers(groupId)
+        groupMembers[groupId] = api.groupMembers(groupId).also { m ->
+            // Night 3 (SEC3, S10): what group info SHOWS is what later sends are compared with.
+            runCatching { keyStore.recordShownMembers(groupId, m.map { it.id }.toSet()) }
+        }
         val g = api.group(groupId)
         groups = if (groups.any { it.id == g.id }) groups.map { if (it.id == g.id) g else it }
         else groups.map { c -> if (c.groups.any { it.id == g.id }) c.copy(groups = c.groups.map { if (it.id == g.id) g else it }) else c }
@@ -2575,7 +2627,9 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun addGroupMembers(groupId: String, ids: List<String>) = launchSafe {
-        groupMembers[groupId] = api.addGroupMembers(groupId, ids)
+        groupMembers[groupId] = api.addGroupMembers(groupId, ids).also { m ->
+            runCatching { keyStore.recordShownMembers(groupId, m.map { it.id }.toSet()) } // added by me: known (S10)
+        }
         refreshGroups()
         showToast("Added")
     }
@@ -2650,8 +2704,26 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
         while (true) {
             // Night 2, N2-M5: sealed only for the members this phone shows — the list is fetched fresh, kept for the
             // group info screen, and any key the server lists for someone else gets no copy.
-            val members = api.groupMembers(groupId).also { groupMembers[groupId] = it }.map { it.id }.toSet()
-            val targets: List<VerifiedBundle> = e2ee.groupBundles(groupId, members)
+            val list = api.groupMembers(groupId).also { groupMembers[groupId] = it }
+            val members = list.map { it.id }.toSet()
+            // Night 3 (SEC3, S10): someone in this answer that this phone has never shown for the group — a server can
+            // add a reader to ONE answer and nowhere else. Say so in the chat (written by this phone, not the server) and
+            // hold this send once; the next one goes to them, now that they are on record and announced.
+            val newcomers = GroupNewcomers.newcomers(members, keyStore.shownMembers(groupId), me?.id)
+            keyStore.recordShownMembers(groupId, members)
+            if (newcomers.isNotEmpty()) {
+                val names = list.filter { it.id in newcomers }.map { it.name.ifBlank { "Someone" } }
+                addNotice("g:$groupId", GroupNewcomers.notice(names), danger = true)
+                throw ApiError(GroupNewcomers.HELD)
+            }
+            // Night 3 (SEC3, S4): members whose verified line has a changed key get nothing until it is accepted.
+            val all: List<VerifiedBundle> = e2ee.groupBundles(groupId, members)
+            val held = all.filter { it.userId != me?.id && keyStore.line(it.userId)?.held == true }
+            held.forEach { b ->
+                refreshLine(b.userId)
+                addNotice("g:$groupId", "Not sent to ${list.firstOrNull { it.id == b.userId }?.name ?: "a member"}: their security key changed. Accept it on their line first.", danger = true)
+            }
+            val targets: List<VerifiedBundle> = all - held.toSet()
             val envelopes = withContext(Dispatchers.Default) { e2ee.sealAll(plain, targets) }
             try {
                 val m = api.sendGroupMessage(groupId, GroupMessageIn(kind, attachmentId, envelopes, deliverAt, clientId = attempt.clientId))
@@ -3491,7 +3563,7 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
         for (o in api.scheduled()) {
             // sealed by me: the copy for this phone opens with my own keys
             val key = (if (o.groupId != null) "g:" else "m:") + o.id
-            val plain = opened[key] ?: openIn(o.envelope, my, recipientId = o.to, groupId = o.groupId).also { opened[key] = it }
+            val plain = opened[key] ?: openIn(o.envelope, my, recipientId = o.to, groupId = o.groupId, messageId = o.id).also { opened[key] = it }
             val preview = previewText(plain, o.kind)
             val gid = o.groupId
             val to = o.to

@@ -38,6 +38,7 @@ import androidx.compose.material.icons.outlined.Badge
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Face
+import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.HourglassEmpty
 import androidx.compose.material.icons.outlined.PriorityHigh
 import androidx.compose.material.icons.outlined.Warning
@@ -202,22 +203,27 @@ private fun ConsentScreen(busy: Boolean, problem: String?, onBack: () -> Unit, o
             }
             OnbHero("Before we check your face")
             ConsentPoint(
+                Icons.Outlined.Face,
                 "What Hey collects",
                 "A few photos of your face while you follow the prompts on screen. In the next step, a photo of your ID.",
             )
             ConsentPoint(
+                Icons.Outlined.Delete,
                 "Photos are deleted after the check",
                 "Your face photos and ID photos are deleted as soon as the check is done. Only if a person at Hey has to look at your ID, its photos are kept encrypted for up to 7 days, then deleted.",
             )
             ConsentPoint(
+                Icons.Outlined.Lock,
                 "An encrypted face template is kept",
                 "It is a set of numbers that describes your face, not a photo. Hey uses it to check that it's you again, for example when you sign in on a new phone.",
             )
             ConsentPoint(
+                Icons.Outlined.Badge,
                 "What else is kept",
                 "The name on your ID, the type of ID, its country and expiry, and the result. Never your ID number.",
             )
             ConsentPoint(
+                Icons.Outlined.Check,
                 "Deleted with your account",
                 "When you delete your account, the face template and everything above are deleted too.",
             )
@@ -233,18 +239,29 @@ private fun ConsentScreen(busy: Boolean, problem: String?, onBack: () -> Unit, o
             verticalArrangement = Arrangement.spacedBy(8.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            HeyButton(if (busy) "One moment…" else "I agree", onClick = onAgree, enabled = !busy, modifier = Modifier.fillMaxWidth())
+            // Night 3 (AU1's HeyButton loading): the label stays "I agree" while it is recorded; a spinner shows it's working.
+            HeyButton("I agree", onClick = onAgree, loading = busy, modifier = Modifier.fillMaxWidth())
             HeyButton("Not now", onClick = onNotNow, variant = Variant.GHOST, enabled = !busy, modifier = Modifier.fillMaxWidth())
             Footnote("By tapping I agree, you allow Hey to use your face data to verify your identity.")
         }
     }
 }
 
+/**
+ * One promise on the consent page. Night 3: with a small icon in a Ground circle, so the five points can be scanned
+ * by their titles before reading — the page is long, and every word of it is checked (docs/trust/CLAIMS-CHECK.md),
+ * so it got easier to read rather than shorter. The icon is decoration for TalkBack.
+ */
 @Composable
-private fun ConsentPoint(title: String, body: String) {
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        T(title, size = HeyType.Body, weight = FontWeight.SemiBold, color = HeyColors.Ink)
-        T(body, size = 15.sp, color = HeyColors.Slate, lineHeight = 21.sp)
+private fun ConsentPoint(icon: ImageVector, title: String, body: String) {
+    Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+        Box(Modifier.size(36.dp).clip(CircleShape).background(HeyColors.Ground), contentAlignment = Alignment.Center) {
+            Icon(icon, contentDescription = null, tint = HeyColors.Ink, modifier = Modifier.size(20.dp))
+        }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            T(title, Modifier.semantics { heading() }, size = HeyType.Body, weight = FontWeight.SemiBold, color = HeyColors.Ink)
+            T(body, size = 15.sp, color = HeyColors.Slate, lineHeight = 21.sp)
+        }
     }
 }
 
@@ -674,7 +691,7 @@ fun FaceVerifyFlow(
             buttons = {
                 when {
                     camera.granted && !cameraFailed ->
-                        HeyButton(if (busy) "Starting…" else "Start", onClick = { start() }, enabled = !busy, modifier = Modifier.fillMaxWidth())
+                        HeyButton("Start", onClick = { start() }, loading = busy, modifier = Modifier.fillMaxWidth())
                     camera.denied || cameraFailed -> Footnote(
                         if (cameraFailed) "The camera isn't available on this phone right now."
                         else "Hey needs the camera for this. Allow it in the phone's Settings → Apps → Hey → Permissions.",
@@ -687,6 +704,12 @@ fun FaceVerifyFlow(
             Box(Modifier.size(width = 216.dp, height = 284.dp).clip(OvalShape).background(HeyColors.Ground), contentAlignment = Alignment.Center) {
                 Icon(Icons.Outlined.Face, contentDescription = null, tint = HeyColors.SlateLight, modifier = Modifier.size(96.dp))
             }
+            // Night 3 (as on iPhone): what makes the check pass, said before it starts rather than after it fails.
+            Spacer(Modifier.height(16.dp))
+            T(
+                "Good light, no hat or sunglasses.",
+                size = HeyType.Secondary, color = HeyColors.Slate, align = TextAlign.Center, lineHeight = 20.sp,
+            )
         }
 
         FacePhase.CHALLENGE -> FacePage(
@@ -732,7 +755,7 @@ fun FaceVerifyFlow(
             toast = vm.toast,
             step = step,
             buttons = {
-                if (canRetry) HeyButton(if (busy) "Starting…" else "Try again", onClick = { start() }, enabled = !busy, modifier = Modifier.fillMaxWidth())
+                if (canRetry) HeyButton("Try again", onClick = { start() }, loading = busy, modifier = Modifier.fillMaxWidth())
                 HeyButton(laterLabel, onClick = onLater, variant = Variant.GHOST, enabled = !busy, modifier = Modifier.fillMaxWidth())
             },
         ) {
@@ -1510,7 +1533,8 @@ private fun IdCamera(title: String, onBack: () -> Unit, onShot: (ByteArray) -> U
                     hint == SharpnessGate.Hint.DARK -> "More light needed"
                     hint == SharpnessGate.Hint.HOLD_STILL -> "Hold still"
                     hint == SharpnessGate.Hint.BLURRY -> "Move until the text is sharp"
-                    else -> "Fit the whole card inside the frame. Only what's in the frame is kept; the photo is taken by itself when it's sharp."
+                    // Night 3: the instruction first, then the two facts (what is kept; no button needed), each short.
+                    else -> "Fit the whole card inside the frame. Only what's inside is kept, and the photo takes itself when it's sharp."
                 },
                 Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite },
                 size = 14.sp, color = HeyColors.OnDarkMuted, align = TextAlign.Center,

@@ -226,20 +226,9 @@ private fun buildField(preset: CipherPreset, densityFactor: Float, w: Int, h: In
 
 @Composable
 private fun StreamField(modifier: Modifier, preset: CipherPreset, densityFactor: Float) {
-    val context = LocalContext.current
-    // Night 2 (ACCESSIBILITY.md A12): "Remove animations" is followed while the field is on screen. It was read once,
-    // so turning it on mid-session left the streams moving until the screen was rebuilt. A ContentObserver on the
-    // system setting re-reads it the moment it changes, and the field switches to StillStreams.
-    var still by remember { mutableStateOf(animationsRemoved(context)) }
-    DisposableEffect(context) {
-        val resolver = context.contentResolver
-        val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
-            override fun onChange(selfChange: Boolean) { still = animationsRemoved(context) }
-        }
-        resolver.registerContentObserver(Settings.Global.getUriFor(Settings.Global.ANIMATOR_DURATION_SCALE), false, observer)
-        still = animationsRemoved(context) // in case it changed between the first read and the registration
-        onDispose { resolver.unregisterContentObserver(observer) }
-    }
+    // Night 2 (ACCESSIBILITY.md A12): "Remove animations" is followed while the field is on screen, and switches the
+    // field to StillStreams the moment it changes (see [rememberAnimationsRemoved]).
+    val still = rememberAnimationsRemoved()
     // One seed per field instance: a resize rebuilds the same streams at the new scale instead of reshuffling.
     val seed = remember { Random.nextInt() }
     val density = LocalDensity.current
@@ -255,6 +244,30 @@ private fun StreamField(modifier: Modifier, preset: CipherPreset, densityFactor:
             Edges(field)
         }
     }
+}
+
+/**
+ * True while the system "Remove animations" setting is on (animator duration scale 0), followed live.
+ *
+ * Night 2 (ACCESSIBILITY.md A12): it was read once, so turning it on mid-session left things moving until the screen
+ * was rebuilt. A ContentObserver on the system setting re-reads it the moment it changes.
+ * Night 3: public, so every moving part of the app (screen transitions, press scaling, skeleton pulses, toasts)
+ * asks the same question the same way. Anything that loops or slides must check it; a plain cross-fade need not.
+ */
+@Composable
+fun rememberAnimationsRemoved(): Boolean {
+    val context = LocalContext.current
+    var still by remember { mutableStateOf(animationsRemoved(context)) }
+    DisposableEffect(context) {
+        val resolver = context.contentResolver
+        val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean) { still = animationsRemoved(context) }
+        }
+        resolver.registerContentObserver(Settings.Global.getUriFor(Settings.Global.ANIMATOR_DURATION_SCALE), false, observer)
+        still = animationsRemoved(context) // in case it changed between the first read and the registration
+        onDispose { resolver.unregisterContentObserver(observer) }
+    }
+    return still
 }
 
 /** The system "Remove animations" setting (animator duration scale 0). */

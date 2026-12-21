@@ -65,7 +65,6 @@ import co.peacehaven.hey.net.parseTime
 import co.peacehaven.hey.scheduleLabel
 import co.peacehaven.hey.security.DecoyApp
 import co.peacehaven.hey.ui.ConfirmDialog
-import co.peacehaven.hey.ui.Divider
 import co.peacehaven.hey.ui.EmptyState
 import co.peacehaven.hey.ui.HeyButton
 import co.peacehaven.hey.ui.HeySheet
@@ -132,7 +131,17 @@ fun SosScreen(vm: HeyViewModel) {
             } else {
                 Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())) {
                     val on = sos.afterSeconds > 0
-                    Column(Modifier.fillMaxWidth().padding(horizontal = HeySpace.Gutter, vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    // Night 3: the state in a card at the top (red-tinted while a wipe is armed), so "is it on?" is
+                    // answered before anything else on the page.
+                    Column(
+                        Modifier
+                            .padding(horizontal = HeySpace.Gutter, vertical = 16.dp)
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(if (on) HeyColors.DangerBg else HeyColors.Ground)
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
                         T(if (on) "On · after ${periodLabel(sos.afterSeconds)} without sending a message" else "Off", size = HeyType.Body, weight = FontWeight.SemiBold, color = if (on) HeyColors.Danger else HeyColors.Ink)
                         T(
                             if (on) "If you don't send a message for ${periodLabel(sos.afterSeconds)}, Hey deletes your chats everywhere and signs out every device. " +
@@ -171,9 +180,14 @@ fun SosScreen(vm: HeyViewModel) {
                             "Your account, profile and connections stay. It can't be undone.",
                         Modifier.padding(horizontal = HeySpace.Gutter), size = HeyType.Secondary, color = HeyColors.Ink, lineHeight = 21.sp,
                     )
-                    Spacer(Modifier.height(16.dp))
-                    Divider(Modifier.fillMaxWidth())
-                    SettingsRow(Icons.Outlined.DeleteForever, "Wipe everything now", onClick = { wipeDialog = true }, danger = true)
+                    // Set apart at the bottom (a band, not a hairline), like Sign out / Delete account in Settings.
+                    Spacer(Modifier.height(24.dp))
+                    Box(Modifier.fillMaxWidth().height(8.dp).background(HeyColors.Ground))
+                    Spacer(Modifier.height(8.dp))
+                    SettingsRow(
+                        Icons.Outlined.DeleteForever, "Wipe everything now", onClick = { wipeDialog = true }, danger = true,
+                        subtitle = "Asks for WIPE and your PIN first",
+                    )
                     Spacer(Modifier.navigationBarsPadding().height(24.dp))
                 }
             }
@@ -464,7 +478,8 @@ fun NotificationSettingRow(vm: HeyViewModel) {
     SettingsRow(
         Icons.Outlined.VisibilityOff, "Notification previews",
         onClick = { open = true },
-        subtitle = if (vm.notifyMode == HeyViewModel.NOTIFY_SENDER) "Sender only" else "Hidden",
+        // Night 3: say what each choice shows, not just its name ("Hidden" — what is?).
+        subtitle = if (vm.notifyMode == HeyViewModel.NOTIFY_SENDER) "Sender only · never the message text" else "Hidden · pop-ups say only “New message”",
     )
     if (open) {
         HeySheet(onDismiss = { open = false }) {
@@ -492,7 +507,7 @@ fun VoiceMaskSettingRow(vm: HeyViewModel) {
     SettingsRow(
         Icons.Outlined.TheaterComedy, "Voice mask",
         onClick = { open = true },
-        subtitle = vm.voiceStyle.label,
+        subtitle = "${vm.voiceStyle.label} · for voice notes and calls",
     )
     if (open) {
         MaskSheet(

@@ -23,6 +23,7 @@ import androidx.compose.material3.SelectableDates
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -61,8 +62,14 @@ internal fun DobField(
     note: String = "Must match your ID",
     error: String? = null,
     enabled: Boolean = true,
+    /**
+     * Night 3: raise this to open the picker from outside — the profile step does it from the username field's
+     * "Next" key, so the keyboard hands over straight to the date instead of stopping on a field it can't type in.
+     */
+    openRequests: Int = 0,
 ) {
     var open by remember { mutableStateOf(false) }
+    LaunchedEffect(openRequests) { if (openRequests > 0 && enabled) open = true }
 
     Box(modifier.fillMaxWidth()) {
         OutlinedTextField(

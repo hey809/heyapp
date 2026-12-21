@@ -5,7 +5,6 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
-import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -24,16 +23,21 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.ChatBubble
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.People
+import androidx.compose.material.icons.outlined.AccountCircle
 import androidx.compose.material.icons.outlined.Call
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
+import androidx.compose.material.icons.outlined.Devices
 import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.People
+import androidx.compose.material.icons.outlined.QrCode2
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.DropdownMenu
@@ -115,11 +119,11 @@ import androidx.compose.runtime.LaunchedEffect
 
 // ---- motion: tabs and screens glide, they never jump --------------------------------------------------
 
-/** One duration for every navigation move. */
-private const val NAV_MS = 280
+/** One duration for every navigation move (shared with the rest of the app: [HeyMotion]). */
+private const val NAV_MS = HeyMotion.Nav
 
 /** Settles like water: fast start, long soft landing. */
-private val Water = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
+private val Water = HeyMotion.Water
 
 /** Position of a tab in the bottom bar (Chats · Groups · People · Calls), so slides follow the bar, not the enum. */
 private fun navIndex(tab: Tab): Int = when (tab) {
@@ -274,12 +278,14 @@ private fun AppContent(vm: HeyViewModel) {
     // scrolled (likewise Groups, People and Calls). The lists' scroll states are saveable; this holder keeps them
     // while the tabs are off screen. Only the tabs: pushed screens start fresh each time, as they did.
     val saved = rememberSaveableStateHolder()
+    // Night 3: "Remove animations" means no slides between screens — the new one is simply there.
+    val still = rememberAnimationsRemoved()
     AnimatedContent(
         targetState = top,
         modifier = Modifier.fillMaxSize(),
         transitionSpec = {
             // A view-once photo never lingers in a fade: it appears and disappears at once.
-            if (initialState is Screen.ViewOnce || targetState is Screen.ViewOnce) {
+            if (still || initialState is Screen.ViewOnce || targetState is Screen.ViewOnce) {
                 EnterTransition.None togetherWith ExitTransition.None
             } else if (nav.forward) {
                 pushTransform()
@@ -346,6 +352,7 @@ private fun Tabs(vm: HeyViewModel) {
     val slidePx = with(LocalDensity.current) { 40.dp.roundToPx() }
     // Saved inside AppContent's "tabs" entry, so it outlives a pushed screen too.
     val saved = rememberSaveableStateHolder()
+    val still = rememberAnimationsRemoved()
     Column(Modifier.fillMaxSize().background(HeyColors.Surface)) {
         // The navigation bar below already sits above the system bar, so the tab content (FAB included)
         // must not add the system navigation inset a second time.
@@ -358,7 +365,10 @@ private fun Tabs(vm: HeyViewModel) {
             AnimatedContent(
                 targetState = vm.tab,
                 modifier = Modifier.fillMaxSize(),
-                transitionSpec = { tabTransform(forward = navIndex(targetState) > navIndex(initialState), offsetPx = slidePx) },
+                transitionSpec = {
+                    if (still) EnterTransition.None togetherWith ExitTransition.None
+                    else tabTransform(forward = navIndex(targetState) > navIndex(initialState), offsetPx = slidePx)
+                },
                 label = "tab",
             ) { tab ->
                 // Each tab keeps its own scroll position when you switch away and back (see AppContent).
@@ -458,18 +468,21 @@ fun MainMenuButton(vm: HeyViewModel) {
     Box {
         IconBtn(Icons.Outlined.MoreVert, "More options", { open = true }, tint = HeyColors.Surface) // on the Ink bar
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-            MainMenuItem("My profile") { open = false; vm.open(Screen.Me) }
-            MainMenuItem("Invite code & QR") { open = false; vm.refreshAlias(); vm.open(Screen.MyCode) }
-            MainMenuItem("Linked devices") { open = false; vm.refreshDevices(); vm.open(Screen.LinkedDevices) }
-            MainMenuItem("Settings") { open = false; vm.open(Screen.Settings) }
+            // Night 3: each item has its icon (the same ones Settings uses), so the menu is scanned, not read.
+            MainMenuItem("My profile", Icons.Outlined.AccountCircle) { open = false; vm.open(Screen.Me) }
+            MainMenuItem("Invite code & QR", Icons.Outlined.QrCode2) { open = false; vm.refreshAlias(); vm.open(Screen.MyCode) }
+            MainMenuItem("Linked devices", Icons.Outlined.Devices) { open = false; vm.refreshDevices(); vm.open(Screen.LinkedDevices) }
+            MainMenuItem("Settings", Icons.Outlined.Settings) { open = false; vm.open(Screen.Settings) }
         }
     }
 }
 
 @Composable
-private fun MainMenuItem(label: String, onClick: () -> Unit) {
+private fun MainMenuItem(label: String, icon: ImageVector, onClick: () -> Unit) {
     DropdownMenuItem(
-        text = { T(label, size = 15.sp, color = HeyColors.Ink) },
+        text = { T(label, size = 15.sp, color = HeyColors.Ink, maxLines = 1) },
         onClick = onClick,
+        leadingIcon = { Icon(icon, contentDescription = null, tint = HeyColors.Slate) },
+        modifier = Modifier.widthIn(min = 200.dp),
     )
 }

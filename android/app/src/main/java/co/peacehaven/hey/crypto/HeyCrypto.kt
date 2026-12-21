@@ -84,6 +84,11 @@ data class Plain(
      */
     val to: String? = null,
     val g: String? = null,
+    /**
+     * Night 3 (SEC3, SEC2 S9): padding — only '.' characters, so the sealed JSON reaches a size bucket (crypto/Padding).
+     * Ignored by every reader; never shown.
+     */
+    val p: String? = null,
 ) {
     val isText: Boolean get() = t == "text"
     val isFile: Boolean get() = t == "file"

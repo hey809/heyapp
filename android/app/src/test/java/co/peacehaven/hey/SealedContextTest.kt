@@ -28,9 +28,17 @@ class SealedContextTest {
     }
 
     @Test
-    fun `a message from an older app, with neither field, is accepted anywhere`() {
-        assertTrue(SealedContext.matches(to = null, g = null, recipientId = "bob", groupId = null))
-        assertTrue(SealedContext.matches(to = null, g = null, recipientId = null, groupId = "family"))
+    fun `night 3 S6 - a message with neither field opens nowhere (the context is required)`() {
+        // Repro of SEC2 S6: Alice's context-less 1:1 "yes, I agree", moved by the server into a group, used to open.
+        assertFalse(SealedContext.matches(to = null, g = null, recipientId = "bob", groupId = null))
+        assertFalse(SealedContext.matches(to = null, g = null, recipientId = null, groupId = "family"))
+    }
+
+    @Test
+    fun `night 3 S6 - both fields, or the wrong one for the kind of chat, never open`() {
+        assertFalse(SealedContext.matches(to = "bob", g = "family", recipientId = "bob", groupId = null))
+        assertFalse(SealedContext.matches(to = "bob", g = "family", recipientId = null, groupId = "family"))
+        assertFalse(SealedContext.matches(to = null, g = "family", recipientId = "bob", groupId = null))
     }
 
     // ---- per sending device: once it seals a context, a message without one is stripped ---------------------------

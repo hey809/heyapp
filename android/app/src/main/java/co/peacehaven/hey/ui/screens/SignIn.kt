@@ -33,6 +33,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -52,16 +53,16 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -80,6 +81,8 @@ import co.peacehaven.hey.net.Terms
 import co.peacehaven.hey.ui.CipherField
 import co.peacehaven.hey.ui.CipherPreset
 import co.peacehaven.hey.ui.HeyButton
+import co.peacehaven.hey.ui.HeyHaptic
+import co.peacehaven.hey.ui.rememberHaptics
 import co.peacehaven.hey.ui.IconBtn
 import co.peacehaven.hey.ui.Logo
 import co.peacehaven.hey.ui.StatusBarIcons
@@ -189,22 +192,85 @@ object Onboarding {
         val i = position(stage) ?: return null
         return SIGNUP_STEPS.size - i - 1
     }
+
+    /**
+     * Night 3: the same count as [stepLabel], as numbers for the little progress bar beside it — (this step, of how
+     * many), 1-based, within its own run (the three required steps, or the two optional checks). Null exactly when
+     * [stepLabel] is null, so the bar and the words can never disagree.
+     */
+    /**
+     * Night 3 (the iPhone's ProfileBasicsView.stillNeeded): what still keeps the profile step's Continue greyed out,
+     * in words — "date of birth", "full name and username", "full name, username and date of birth". Null before
+     * anything has been filled in (an empty form needs no telling off) and when nothing is missing.
+     */
+    fun stillNeeded(name: String, username: String, dob: LocalDate?, busy: Boolean = false): String? {
+        val touched = name.isNotEmpty() || username.isNotEmpty() || dob != null
+        if (!touched || busy) return null
+        val missing = buildList {
+            if (name.isBlank()) add("full name")
+            if (username.length < 3) add("username")
+            if (dob == null) add("date of birth")
+        }
+        return when (missing.size) {
+            0 -> null
+            1 -> missing[0]
+            else -> missing.dropLast(1).joinToString(", ") + " and " + missing.last()
+        }
+    }
+
+    fun progress(stage: Stage, intent: AuthIntent?): Pair<Int, Int>? {
+        if (intent != AuthIntent.SIGNUP) return null
+        val i = position(stage) ?: return null
+        return if (i < REQUIRED_STEPS) (i + 1) to REQUIRED_STEPS
+        else (i - REQUIRED_STEPS + 1) to (SIGNUP_STEPS.size - REQUIRED_STEPS)
+    }
 }
 
 /**
  * "Step 3 of 3" above the headline of an onboarding screen. Draws nothing at all when the number of steps is not
  * known (logging in), rather than guessing — see [Onboarding].
+ *
+ * Night 3: with a short segmented bar under the words (one segment per step, done ones filled), so how far along
+ * the person is reads at a glance, not only by reading. The bar is decoration for TalkBack: the words say it.
  */
 @Composable
 private fun StepLine(stage: Stage, intent: AuthIntent?, onDark: Boolean = false) {
     val label = Onboarding.stepLabel(stage, intent) ?: return
-    T(
-        label,
-        size = HeyType.Caption,
-        weight = FontWeight.SemiBold,
-        color = if (onDark) HeyColors.OnDarkMuted else HeyColors.Slate,
-        letterSpacing = 0.4.sp,
-    )
+    val (at, of) = Onboarding.progress(stage, intent) ?: return
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        T(
+            label,
+            size = HeyType.Caption,
+            weight = FontWeight.SemiBold,
+            color = if (onDark) HeyColors.OnDarkMuted else HeyColors.Slate,
+            letterSpacing = 0.4.sp,
+        )
+        StepBar(at, of, onDark)
+    }
+}
+
+/** [of] short rounded segments, the first [at] filled (Cobalt on white, white on Ink); the rest are a quiet track. */
+@Composable
+private fun StepBar(at: Int, of: Int, onDark: Boolean) {
+    Row(Modifier.clearAndSetSemantics { }, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        repeat(of) { i ->
+            val done = i < at
+            Box(
+                Modifier
+                    .width(24.dp)
+                    .height(4.dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(
+                        when {
+                            onDark && done -> HeyColors.White
+                            onDark -> HeyColors.Navy700
+                            done -> HeyColors.Cobalt
+                            else -> HeyColors.Line
+                        }
+                    )
+            )
+        }
+    }
 }
 
 // ---- small private building blocks ----------------------------------------------------------
@@ -233,6 +299,23 @@ internal fun FieldError(text: String?) {
         text, Modifier.semantics { liveRegion = LiveRegionMode.Polite },
         size = HeyType.Secondary, weight = FontWeight.Medium, color = HeyColors.Danger, lineHeight = 19.sp,
     )
+}
+
+/**
+ * Night 3 (the iPhone's PrivacyNote): one short privacy fact with a small icon, where it helps someone trust the step
+ * they're on. Read as one sentence by TalkBack; the icon is decoration.
+ */
+@Composable
+internal fun PrivacyNote(icon: androidx.compose.ui.graphics.vector.ImageVector, text: String, onDark: Boolean = false) {
+    val tint = if (onDark) HeyColors.OnDarkMuted else HeyColors.Slate
+    Row(
+        Modifier.fillMaxWidth().semantics(mergeDescendants = true) { },
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(14.dp))
+        T(text, Modifier.weight(1f), size = HeyType.Secondary, color = tint, lineHeight = 19.sp)
+    }
 }
 
 /** A cobalt text action with a 48 dp touch target. */
@@ -353,6 +436,8 @@ fun WelcomeScreen(vm: HeyViewModel) {
                         ServerRow(server, onChange = { showServerField = true; vm.invalidateServer() })
                     }
                     FieldError(vm.error)
+                    // Night 3 (as on iPhone): one plain fact that builds trust, where the empty space was.
+                    PrivacyNote(Icons.Outlined.Lock, "Your chats are end-to-end encrypted.")
                 }
 
                 Column(
@@ -568,10 +653,12 @@ fun PhoneScreen(vm: HeyViewModel) {
                         )
                     }
                     Toast(vm.toast)
+                    // Night 3 (AU1's HeyButton loading): "Continue" stays while the code is sent; a spinner shows it's working.
                     HeyButton(
-                        if (busy) "Sending code…" else "Continue",
+                        "Continue",
                         onClick = { submit() },
-                        enabled = Terms.canContinue(accepted = vm.termsAccepted, busy = busy, ready = ready),
+                        enabled = Terms.canContinue(accepted = vm.termsAccepted, busy = false, ready = ready),
+                        loading = busy,
                         modifier = Modifier.fillMaxWidth(),
                     )
                     if (!imeVisible) Footnote("Your number is never shown to anyone.")
@@ -755,15 +842,49 @@ private fun CountryPickerSheet(
 // ---- 2. verify code (can be skipped for now) ------------------------------------------------------
 
 private const val CODE_LENGTH = 6
+private const val RESEND_SECONDS = 30
+
+/**
+ * The view model's answer to a code the server refused ("Wrong code", HeyViewModel.verify). Night 3, as on iPhone
+ * (VerifyCodeView.isWrongCode): only THIS error wipes the boxes and shakes them. A dropped connection or a rate limit
+ * used to wipe a right code too, so it had to be typed again; now Verify simply sends the same digits again.
+ */
+internal fun isWrongCode(error: String?): Boolean = error != null && error.startsWith("Wrong code")
+
+/** What the error line says. The view model says only "Wrong code"; the iPhone adds what to do about it. */
+private fun codeErrorText(error: String?): String? = when {
+    error == null -> null
+    error == "Wrong code" -> "Wrong code. Check the SMS and try again."
+    else -> error
+}
+
+/**
+ * Night 3: a short sideways shake (a wrong code, a wrong PIN) — the iPhone's steps, 14 → 0 dp in 55 ms hops.
+ * Driven by [trigger]: every new value plays it once. Plain state and delay, nothing that needs an animation library.
+ */
+@Composable
+internal fun shakeOffset(trigger: Int): androidx.compose.ui.unit.Dp {
+    var x by remember { mutableIntStateOf(0) }
+    LaunchedEffect(trigger) {
+        if (trigger == 0) return@LaunchedEffect
+        for (step in intArrayOf(14, -11, 8, -5, 2, 0)) { x = step; delay(55) }
+    }
+    return x.dp
+}
 
 @Composable
 fun VerifyScreen(vm: HeyViewModel) {
     StatusBarIcons(darkIcons = true)
     var code by remember { mutableStateOf("") }
-    var seconds by remember { mutableIntStateOf(30) }
+    var seconds by remember { mutableIntStateOf(RESEND_SECONDS) }
+    /** The code last sent to the server: the same six digits are never sent twice (auto-submit, Done, Verify, Fill in). */
+    var sent by remember { mutableStateOf<String?>(null) }
+    /** Night 3: "New code sent" under the boxes after Resend (it used to change nothing visible but the timer). */
+    var resent by remember { mutableStateOf(false) }
+    var shakes by remember { mutableIntStateOf(0) }
     val focus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
-    val haptics = LocalHapticFeedback.current
+    val haptics = rememberHaptics()
     val busy = vm.busy
     val demo = vm.demoCode
     val error = vm.error
@@ -776,12 +897,32 @@ fun VerifyScreen(vm: HeyViewModel) {
     LaunchedEffect(seconds) {
         if (seconds > 0) { delay(1000); seconds -= 1 }
     }
-    LaunchedEffect(error) { if (error != null) code = "" }
+    LaunchedEffect(error) {
+        if (error == null) return@LaunchedEffect
+        sent = null
+        resent = false
+        if (isWrongCode(error)) {
+            code = ""
+            haptics.perform(HeyHaptic.Reject)
+            shakes++
+        }
+        runCatching { focus.requestFocus() }
+    }
 
     fun verify(value: String) {
-        if (vm.busy || value.length < CODE_LENGTH) return
-        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+        if (vm.busy || value.length < CODE_LENGTH || value == sent) return
+        sent = value
         vm.verify(value)
+    }
+
+    fun resend() {
+        if (vm.busy) return
+        seconds = RESEND_SECONDS
+        code = ""
+        sent = null
+        resent = true
+        vm.startSignIn()
+        runCatching { focus.requestFocus() }
     }
 
     fun backToPhone() {
@@ -793,6 +934,8 @@ fun VerifyScreen(vm: HeyViewModel) {
         val p = vm.phone.filter { it.isDigit() }
         "${vm.countryCode} " + if (p.length > 5) p.substring(0, 5) + " " + p.substring(5) else p
     }
+    // A code that is all there but didn't go through (offline, server busy): the button says what it will do.
+    val retry = error != null && !isWrongCode(error) && code.length == CODE_LENGTH
 
     Column(Modifier.fillMaxSize().background(HeyColors.Surface).navigationBarsPadding().imePadding()) {
         BackRow(onBack = { backToPhone() }, label = "Back to phone number")
@@ -800,55 +943,64 @@ fun VerifyScreen(vm: HeyViewModel) {
         Column(
             Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp),
         ) {
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(4.dp))
             StepLine(vm.stage, vm.authIntent)
-            Spacer(Modifier.height(4.dp))
+            Spacer(Modifier.height(6.dp))
             OnbHero("Enter the code")
-            Spacer(Modifier.height(4.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 T("Sent to $shownPhone", Modifier.weight(1f, fill = false), size = 15.sp, color = HeyColors.Slate, maxLines = 1)
                 TextLink("Edit", onClick = { backToPhone() })
             }
-            Spacer(Modifier.height(20.dp))
+            Spacer(Modifier.height(12.dp))
 
             BasicTextField(
                 value = code,
                 onValueChange = { v ->
+                    // A pasted "Your Hey code is 123456" keeps just the digits.
                     val d = v.filter { it.isDigit() }.take(CODE_LENGTH)
                     code = d
                     vm.error = null
                     if (d.length == CODE_LENGTH) verify(d)
                 },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword, imeAction = ImeAction.Done),
+                // Night 3: Number, not NumberPassword — the keyboard's "code from Messages" suggestion and autofill
+                // services skip password fields, and these digits are one-time and on screen anyway.
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
                 keyboardActions = KeyboardActions(onDone = { verify(code) }),
                 singleLine = true,
                 modifier = Modifier
                     .fillMaxWidth()
+                    .offset(x = shakeOffset(shakes))
                     .focusRequester(focus)
-                    .semantics { contentDescription = "Six-digit code" },
-                decorationBox = { _ -> CodeBoxes(code, active = !busy, error = error != null) },
+                    .semantics {
+                        contentDescription = "Six-digit code"
+                        stateDescription = if (code.isEmpty()) "Empty" else code.toList().joinToString(" ")
+                    },
+                decorationBox = { _ -> CodeBoxes(code, active = !busy, error = isWrongCode(error)) },
             )
 
-            Spacer(Modifier.height(12.dp))
-            FieldError(error)
+            Spacer(Modifier.height(10.dp))
+            FieldError(codeErrorText(error))
+            if (resent && error == null && !busy) {
+                Box(Modifier.padding(top = 6.dp).semantics { liveRegion = LiveRegionMode.Polite }) {
+                    PrivacyNote(Icons.Outlined.Check, "New code sent. It can take a minute to arrive.")
+                }
+            }
 
             if (seconds > 0) {
-                T(
-                    "Resend code in 0:${seconds.toString().padStart(2, '0')}",
-                    Modifier.heightIn(min = 48.dp).padding(top = 14.dp),
-                    size = 15.sp, color = HeyColors.Slate,
-                )
+                Box(Modifier.heightIn(min = 48.dp), contentAlignment = Alignment.CenterStart) {
+                    T("Resend code in 0:${seconds.toString().padStart(2, '0')}", size = 15.sp, color = HeyColors.Slate)
+                }
             } else {
                 TextLink(
                     "Resend code",
-                    onClick = { seconds = 30; code = ""; vm.startSignIn() },
+                    onClick = { resend() },
                     modifier = Modifier.offset(x = (-6).dp),
                     enabled = !busy,
                 )
             }
 
             if (demo != null) {
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(8.dp))
                 Row(
                     Modifier
                         .fillMaxWidth()
@@ -874,9 +1026,10 @@ fun VerifyScreen(vm: HeyViewModel) {
         ) {
             Toast(vm.toast)
             HeyButton(
-                if (busy) "Verifying…" else "Verify",
+                if (retry) "Try again" else "Verify",
                 onClick = { verify(code) },
-                enabled = code.length == CODE_LENGTH && !busy,
+                enabled = code.length == CODE_LENGTH,
+                loading = busy,
                 modifier = Modifier.fillMaxWidth(),
             )
             if (demo != null) {
@@ -928,22 +1081,30 @@ fun UsernameScreen(vm: HeyViewModel) {
     var headline by remember { mutableStateOf(me?.headline ?: "") }
     var dob by remember { mutableStateOf(Dob.parse(me?.dob)) }
     var check by remember { mutableStateOf<Pair<Boolean, String?>?>(null) }
+    /** Night 3 (as on iPhone): an availability question is out — the hint says "Checking @name…" meanwhile. */
+    var checking by remember { mutableStateOf(false) }
+    /** Raised by the username field's Next key: opens the date picker (DobField.openRequests). */
+    var dobAsk by remember { mutableIntStateOf(0) }
     val keyboard = LocalSoftwareKeyboardController.current
+    val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     val busy = vm.busy
 
     LaunchedEffect(username) {
         check = null
         val u = username.trim().lowercase()
-        if (u.length < 3) return@LaunchedEffect
+        if (u.length < 3) { checking = false; return@LaunchedEffect }
+        checking = true
         delay(400)
         check = vm.checkUsername(u)
+        checking = false
     }
     LaunchedEffect(Unit) { vm.error = null }
 
     val result = check
     // 7.1: the date of birth is required (13 or older); the ID check compares it with the ID.
     val dobProblem = if (dob == null) null else Dob.problem(dob, LocalDate.now())
-    val canContinue = !busy && name.isNotBlank() && username.length >= 3 && result?.first != false && dob != null && dobProblem == null
+    val formReady = name.isNotBlank() && username.length >= 3 && result?.first != false && dob != null && dobProblem == null
+    val canContinue = !busy && formReady
 
     fun submit() {
         if (!canContinue) return
@@ -971,7 +1132,8 @@ fun UsernameScreen(vm: HeyViewModel) {
                 textStyle = fieldText,
                 // The ID check compares this with the name printed on the ID, so say that here rather than let the
                 // check fail later for a reason the person cannot see.
-                supportingText = { T("Use the name as it appears on your ID", size = HeyType.Caption, color = HeyColors.Slate) },
+                // Night 3: the iPhone's words — and that the ID check is optional, so this isn't read as a demand.
+                supportingText = { T("As it's written on your ID — the optional ID check compares them", size = HeyType.Caption, color = HeyColors.Slate) },
                 shape = RoundedCornerShape(14.dp),
                 colors = heyFieldColors(),
                 keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words, imeAction = ImeAction.Next),
@@ -988,6 +1150,7 @@ fun UsernameScreen(vm: HeyViewModel) {
                 supportingText = {
                     when {
                         username.length in 1..2 -> T("At least 3 characters", size = HeyType.Caption, color = HeyColors.Slate)
+                        result == null && checking -> T("Checking @$username…", size = HeyType.Caption, color = HeyColors.Slate)
                         result == null -> T("Letters, numbers, dots and underscores", size = HeyType.Caption, color = HeyColors.Slate)
                         result.first -> T("@$username is available", size = HeyType.Caption, weight = FontWeight.Medium, color = HeyColors.Success)
                         else -> T(result.second ?: "Not available", size = HeyType.Caption, weight = FontWeight.Medium, color = HeyColors.Danger)
@@ -997,11 +1160,20 @@ fun UsernameScreen(vm: HeyViewModel) {
                 shape = RoundedCornerShape(14.dp),
                 colors = heyFieldColors(),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii, imeAction = ImeAction.Next),
+                // Night 3: Next goes on to the date of birth — the keyboard closes and the picker opens — instead of
+                // focusing a field nothing can be typed into, with the keyboard still up over the form.
+                keyboardActions = KeyboardActions(onNext = {
+                    keyboard?.hide()
+                    if (dob == null) dobAsk++
+                }),
                 modifier = Modifier.fillMaxWidth(),
             )
             DobField(
+                openRequests = dobAsk,
                 value = dob,
                 onChange = { dob = it; vm.error = null; keyboard?.hide() },
+                // Night 3 (as on iPhone): who sees it, before what it's for — a date of birth is a lot to ask for.
+                note = "Only you can see this. If you verify, it must match your ID.",
                 error = dobProblem,
                 enabled = !busy,
             )
@@ -1029,12 +1201,22 @@ fun UsernameScreen(vm: HeyViewModel) {
         ) {
             Toast(vm.toast)
             HeyButton(
-                if (busy) "Saving…" else "Continue",
+                "Continue",
                 onClick = { submit() },
-                enabled = canContinue,
+                enabled = formReady,
+                loading = busy,
                 modifier = Modifier.fillMaxWidth(),
             )
-            Footnote("You can add a photo, bio and work details later.")
+            // Night 3 (as on iPhone): a greyed-out Continue said nothing about why. Once something has been filled
+            // in, this line names what is still missing; before that, and when nothing is, the usual note. It steps
+            // aside while typing, so the field being typed in keeps the room.
+            if (!imeVisible) {
+                val needed = Onboarding.stillNeeded(name, username, dob, busy)
+                Footnote(
+                    if (needed != null) "Still needed: $needed" else "You can add a photo, bio and work details later.",
+                    Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                )
+            }
         }
     }
 }

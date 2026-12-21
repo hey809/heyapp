@@ -23,6 +23,9 @@ class KeyStore(context: Context, private val crypto: HeyCrypto) {
 
     private val prefs: SharedPreferences = open(context)
 
+    /** Night 3 (SEC3, S7): the replay ledger's file, in the app's private files (nonces are not secret). */
+    private val ledgerFile = java.io.File(context.applicationContext.filesDir, "hey.nonces")
+
     private val json = Json { ignoreUnknownKeys = true }
 
     /** A contact's line as this phone sees it. [pk] = their account identity key (base64url). */
@@ -36,6 +39,16 @@ class KeyStore(context: Context, private val crypto: HeyCrypto) {
         val reissued: Boolean = false,
         /** Earlier identity keys (newest first, max 3): their old messages still open after a re-issue. */
         val previous: List<String> = emptyList(),
+        /**
+         * Night 3 (SEC3, SEC2 S3): when this phone saw each [previous] key replaced (key → unix ms). A message that opens
+         * only with an earlier key must have been sealed before that moment (PreviousKeys).
+         */
+        @SerialName("retired_at") val retiredAt: Map<String, Long> = emptyMap(),
+        /**
+         * Night 3 (SEC3, SEC2 S4): this line was VERIFIED and its key then changed. Nothing is sealed to this contact
+         * until the person accepts the new key ([acceptNewKey]) or verifies the line again in person (KeyHold).
+         */
+        val held: Boolean = false,
     )
 
     /** What a fresh look at someone's key did to their line. */
@@ -84,6 +97,7 @@ class KeyStore(context: Context, private val crypto: HeyCrypto) {
         idxCache = null
         openedCache = null // the clear() above took the previous account's view-once record with its keys
         contextCache.clear()
+        forgetLedger()
         return true
     }
 
@@ -169,7 +183,15 @@ class KeyStore(context: Context, private val crypto: HeyCrypto) {
             return Seen.FIRST
         }
         if (known.pk == pk) return Seen.SAME
-        save(userId, Line(pk = pk, firstSeen = now, reissued = true, previous = (listOf(known.pk) + known.previous).distinct().take(3)))
+        // S3: the moment each earlier key stopped being the one in use, as this phone saw it (KeyChange).
+        val (previous, retired) = KeyChange.previousAfter(known.pk, known.previous, known.retiredAt, known.firstSeen, pk, now)
+        save(
+            userId,
+            Line(
+                pk = pk, firstSeen = now, reissued = true, previous = previous, retiredAt = retired,
+                held = KeyHold.heldAfterChange(wasVerified = known.verified, wasHeld = known.held),
+            ),
+        )
         return Seen.CHANGED
     }
 
@@ -181,8 +203,89 @@ class KeyStore(context: Context, private val crypto: HeyCrypto) {
     fun markVerified(userId: String, pk: String, proof: SealProof, now: Long = System.currentTimeMillis()): Boolean {
         val known = line(userId)
         if (SealRule.decide(proof, known?.pk, pk) != SealDecision.SEAL) return false
-        save(userId, (known ?: Line(pk = pk, firstSeen = now)).copy(verified = true, verifiedAt = now, reissued = false))
+        // Night 3 (SEC3, S3/S4): an in-person seal vouches for THIS key only. Earlier keys are forgotten (a fake key the
+        // server slipped in before can't keep writing into the sealed line) and a hold is lifted.
+        save(
+            userId,
+            (known ?: Line(pk = pk, firstSeen = now)).copy(
+                verified = true, verifiedAt = now, reissued = false, previous = emptyList(), retiredAt = emptyMap(), held = false,
+            ),
+        )
         return true
+    }
+
+    /** Night 3 (SEC3, S4): the person tapped "Accept new key": sending to this contact resumes. The seal stays off. */
+    fun acceptNewKey(userId: String) {
+        val known = line(userId) ?: return
+        if (known.held || known.reissued) save(userId, known.copy(held = false, reissued = false))
+    }
+
+    // ---- Night 3 (SEC3, S5): my devices removed on this phone -----------------------------------------------------
+
+    /** "deviceId|signPk" of every device this account removed here (RevokedDevices). */
+    fun revokedDevices(): Set<String> = prefs.getStringSet(REVOKED, emptySet()).orEmpty().toSet()
+
+    @Synchronized
+    fun recordRevoked(deviceId: String, signPk: String?) {
+        if (signPk.isNullOrBlank()) return
+        prefs.edit().putStringSet(REVOKED, revokedDevices() + RevokedDevices.entry(deviceId, signPk)).commit()
+    }
+
+    // ---- Night 3 (SEC3, SEC2 "prekey rollback"): the highest prekey id seen per device key --------------------------
+
+    /** Refuses a prekey older than one already seen for this device key; remembers a newer one (PrekeyRollback). */
+    @Synchronized
+    fun acceptPrekey(deviceId: String, signPkB64: String, spkId: Int): Boolean {
+        val k = SPK_SEEN + PrekeyRollback.key(deviceId, signPkB64)
+        val seen = prefs.getInt(k, -1).takeIf { it >= 0 }
+        if (!PrekeyRollback.accepts(seen, spkId)) return false
+        if (seen == null || spkId > seen) prefs.edit().putInt(k, spkId).apply()
+        return true
+    }
+
+    // ---- Night 3 (SEC3, S10): the members this phone last SHOWED for each group -----------------------------------
+
+    fun shownMembers(groupId: String): Set<String>? =
+        prefs.getString(SHOWN + groupId, null)?.split(',')?.filter { it.isNotEmpty() }?.toSet()
+
+    fun recordShownMembers(groupId: String, ids: Set<String>) {
+        prefs.edit().putString(SHOWN + groupId, ids.sorted().joinToString(",")).apply()
+    }
+
+    // ---- Night 3 (SEC3, S7): envelopes already opened ------------------------------------------------------------
+
+    private var ledger: NonceLedger? = null
+
+    private fun ledger(): NonceLedger = ledger ?: NonceLedger(
+        loaded = runCatching { ledgerFile.readLines().mapNotNull { NonceLedger.parse(it) } }.getOrDefault(emptyList()),
+    ).also { ledger = it }
+
+    /**
+     * Is the envelope [fromDev]/[nonce] arriving as [messageKey] ("m:<id>" / "g:<id>") a replay of one this phone already
+     * opened as a DIFFERENT message? New envelopes are appended to the ledger file (compacted when it doubles).
+     */
+    @Synchronized
+    fun isReplay(fromDev: String, nonce: String, messageKey: String): Boolean {
+        val l = ledger()
+        val key = NonceLedger.key(fromDev, nonce)
+        return when (l.check(key, messageKey)) {
+            NonceLedger.Verdict.REPLAY -> true
+            NonceLedger.Verdict.SAME_MESSAGE -> false
+            NonceLedger.Verdict.NEW -> {
+                runCatching {
+                    ledgerFile.appendText(NonceLedger.format(key, messageKey) + "\n")
+                    if (ledgerFile.length() > 2L * NonceLedger.CAP * 40) {
+                        ledgerFile.writeText(l.entries().joinToString("") { NonceLedger.format(it.first, it.second) + "\n" })
+                    }
+                }
+                false
+            }
+        }
+    }
+
+    private fun forgetLedger() {
+        ledger = null
+        runCatching { ledgerFile.delete() }
     }
 
     /** Forget the alert without verifying (the person dismissed the pill). The seal stays off. */
@@ -201,6 +304,7 @@ class KeyStore(context: Context, private val crypto: HeyCrypto) {
         idxCache = null
         openedCache = null
         contextCache.clear()
+        forgetLedger()
     }
 
     // ---- view-once photos this account has opened on this phone (net/ViewOnceRecord.kt) ------------------------------
@@ -251,6 +355,9 @@ class KeyStore(context: Context, private val crypto: HeyCrypto) {
 
     companion object {
         private const val CONTEXT = "ctx:"
+        private const val REVOKED = "revoked_devices"
+        private const val SHOWN = "shown_members:"
+        private const val SPK_SEEN = "spk_seen:"
         private const val FILE = "hey.keys"
         private const val OWNER = "owner"
         private const val SIGN_PK = "sign_pk"

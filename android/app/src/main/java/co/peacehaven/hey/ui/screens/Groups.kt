@@ -140,7 +140,9 @@ import co.peacehaven.hey.ui.Divider
 import co.peacehaven.hey.ui.EmptyState
 import co.peacehaven.hey.ui.Fab
 import co.peacehaven.hey.ui.HeyButton
+import co.peacehaven.hey.ui.HeyHaptic
 import co.peacehaven.hey.ui.HeySheet
+import co.peacehaven.hey.ui.LoadingState
 import co.peacehaven.hey.ui.FollowEndWhileKeyboardOpens
 import co.peacehaven.hey.ui.IconBtn
 import co.peacehaven.hey.ui.ListBottomPadding
@@ -251,7 +253,14 @@ private fun GroupMeta(g: Group, muted: Boolean) {
     }
 }
 
-/** A rounded text field on Ground (same family as SearchField and the chat composer). */
+/**
+ * A rounded text field on Ground (same family as SearchField and the chat composer).
+ *
+ * Night 3: the whole rounded box is the field (BasicTextField's decorationBox) — before, only the 22 dp text line
+ * inside it took a tap, so a tap on the box's padding did nothing. Once something is typed the placeholder moves up
+ * into a small label ("Group name" over "CI group"), so a filled form still says what each box is.
+ * [maxLength] > 0 shows "n/max" under the box once the text is within 20 characters of the limit (it was cut silently).
+ */
 @Composable
 private fun GroupField(
     value: String,
@@ -260,26 +269,43 @@ private fun GroupField(
     singleLine: Boolean,
     capitalization: KeyboardCapitalization,
     modifier: Modifier = Modifier,
+    maxLength: Int = 0,
 ) {
-    Box(
-        modifier
-            .fillMaxWidth()
-            .heightIn(min = 52.dp)
-            .clip(RoundedCornerShape(14.dp))
-            .background(HeyColors.Ground)
-            .padding(horizontal = 16.dp, vertical = 15.dp),
-    ) {
-        if (value.isEmpty()) T(placeholder, size = HeyType.Body, color = HeyColors.Slate, maxLines = 1) // Slate on Ground: 5.41:1 (SlateLight was 4.34:1, A6)
+    Column(modifier.fillMaxWidth()) {
         BasicTextField(
             value = value,
-            onValueChange = onChange,
-            modifier = Modifier.fillMaxWidth().semantics { contentDescription = placeholder },
+            onValueChange = { onChange(if (maxLength > 0) it.take(maxLength) else it) },
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 52.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(HeyColors.Ground)
+                .semantics { contentDescription = placeholder },
             textStyle = InputText,
             keyboardOptions = KeyboardOptions(capitalization = capitalization),
             singleLine = singleLine,
             maxLines = if (singleLine) 1 else 5,
             cursorBrush = SolidColor(HeyColors.Cobalt),
+            decorationBox = { inner ->
+                Column(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = if (value.isEmpty()) 15.dp else 8.dp),
+                ) {
+                    // The label is decoration: the field already carries [placeholder] as its name (A11y: not twice).
+                    if (value.isNotEmpty()) T(placeholder, Modifier.clearAndSetSemantics {}, size = 12.sp, weight = FontWeight.Medium, color = HeyColors.Slate, maxLines = 1)
+                    Box(Modifier.fillMaxWidth()) {
+                        if (value.isEmpty()) T(placeholder, Modifier.clearAndSetSemantics {}, size = HeyType.Body, color = HeyColors.Slate, maxLines = 1) // Slate on Ground: 5.41:1 (SlateLight was 4.34:1, A6)
+                        inner()
+                    }
+                }
+            },
         )
+        if (maxLength > 0 && value.length >= maxLength - 20) {
+            T(
+                "${value.length}/$maxLength",
+                Modifier.fillMaxWidth().padding(top = 4.dp, end = 4.dp),
+                size = HeyType.Caption, color = if (value.length >= maxLength) HeyColors.Danger else HeyColors.Slate, align = TextAlign.End,
+            )
+        }
     }
 }
 
@@ -340,6 +366,7 @@ fun GroupsScreen(vm: HeyViewModel) {
     val plain = groups.filter { !it.isCommunity && it.id !in childIds }
     var contextFor by remember { mutableStateOf<Group?>(null) }
     var newSheet by remember { mutableStateOf(false) }
+    val listState = rememberLazyListState()
 
     fun openGroup(g: Group) {
         if (g.isMember) vm.open(Screen.GroupChat(g.id)) else vm.open(Screen.GroupInfo(g.id))
@@ -354,11 +381,12 @@ fun GroupsScreen(vm: HeyViewModel) {
                     actionLabel = "New group", onAction = { vm.open(Screen.CreateGroup(null, false)) },
                 )
             } else {
-                LazyColumn(Modifier.fillMaxSize(), contentPadding = ListBottomPadding) {
+                LazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = ListBottomPadding) {
                     communities.forEachIndexed { index, c ->
                         if (index > 0) item(key = "band:${c.id}") { Spacer(Modifier.fillMaxWidth().height(8.dp).background(HeyColors.Ground)) }
                         item(key = "c:${c.id}") {
                             ListRow(
+                                modifier = Modifier.animateItem(),
                                 title = { RowTitle(c.name) },
                                 subtitle = { RowSubtitle("Community · ${membersText(c.memberCount)}") },
                                 leading = { GroupAvatar(vm, c, HeySpace.ListAvatar) },
@@ -370,7 +398,7 @@ fun GroupsScreen(vm: HeyViewModel) {
                         items(c.groups, key = { "g:${it.id}" }) { child ->
                             // 64 + the row's own 16 dp gutter = 80 dp: the 40 dp avatar lines up under the community's name.
                             ListRow(
-                                modifier = Modifier.padding(start = 64.dp),
+                                modifier = Modifier.animateItem().padding(start = 64.dp),
                                 title = { RowTitle(child.name) },
                                 subtitle = {
                                     if (child.isMember) RowSubtitle(previewOf(vm, child.lastMessage, myId))
@@ -393,6 +421,7 @@ fun GroupsScreen(vm: HeyViewModel) {
                     }
                     items(plain, key = { "p:${it.id}" }) { g ->
                         ListRow(
+                            modifier = Modifier.animateItem(),
                             title = { RowTitle(g.name) },
                             subtitle = {
                                 if (g.isMember) RowSubtitle(previewOf(vm, g.lastMessage, myId))
@@ -407,7 +436,8 @@ fun GroupsScreen(vm: HeyViewModel) {
                 }
             }
         }
-        Fab(Icons.Outlined.GroupAdd, "New group", { newSheet = true }, Modifier.align(Alignment.BottomEnd))
+        // Night 3 (AU1's extended FAB): the words as well as the icon, folded to the icon once the list scrolls.
+        Fab(Icons.Outlined.GroupAdd, "New group", { newSheet = true }, Modifier.align(Alignment.BottomEnd), text = "New group", expanded = listState.firstVisibleItemIndex == 0)
     }
 
     val ctx = contextFor
@@ -428,8 +458,9 @@ fun GroupsScreen(vm: HeyViewModel) {
 
     if (newSheet) {
         HeySheet(onDismiss = { newSheet = false }) {
-            SettingsRow(Icons.Outlined.GroupAdd, "New group", onClick = { newSheet = false; vm.open(Screen.CreateGroup(null, false)) })
-            SettingsRow(Icons.Outlined.Campaign, "New community", onClick = { newSheet = false; vm.open(Screen.CreateGroup(null, true)) })
+            // Night 3: what each one is, in the iPhone's words (GroupsTab.swift) — "community" means nothing to a first-timer.
+            SettingsRow(Icons.Outlined.GroupAdd, "New group", subtitle = "Chat with a few people", onClick = { newSheet = false; vm.open(Screen.CreateGroup(null, false)) })
+            SettingsRow(Icons.Outlined.Campaign, "New community", subtitle = "Groups and announcements under one name", onClick = { newSheet = false; vm.open(Screen.CreateGroup(null, true)) })
         }
     }
 }
@@ -476,8 +507,8 @@ fun CreateGroupScreen(vm: HeyViewModel, parentId: String?, community: Boolean) {
                         Modifier.fillMaxWidth().padding(horizontal = HeySpace.Gutter, vertical = 8.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        GroupField(name, { name = it.take(100) }, if (community) "Community name" else "Group name", singleLine = true, capitalization = KeyboardCapitalization.Words)
-                        GroupField(description, { description = it.take(1000) }, "Description (optional)", singleLine = false, capitalization = KeyboardCapitalization.Sentences)
+                        GroupField(name, { name = it }, if (community) "Community name" else "Group name", singleLine = true, capitalization = KeyboardCapitalization.Words, maxLength = 100)
+                        GroupField(description, { description = it }, "Description (optional)", singleLine = false, capitalization = KeyboardCapitalization.Sentences, maxLength = 1000)
                     }
                 }
                 item(key = "header") { SectionHeader("Add members · ${chosen.size} selected") }
@@ -535,7 +566,8 @@ fun CreateGroupScreen(vm: HeyViewModel, parentId: String?, community: Boolean) {
                 }
                 if (people.isEmpty()) {
                     item(key = "none") {
-                        T("Connect with people first to add them.", Modifier.padding(horizontal = HeySpace.Gutter, vertical = 12.dp), size = HeyType.Secondary, color = HeyColors.Slate)
+                        // Same words as iPhone (GroupScreens.swift).
+                        T("Connect with people first, then add them here.", Modifier.padding(horizontal = HeySpace.Gutter, vertical = 12.dp), size = HeyType.Secondary, color = HeyColors.Slate)
                     }
                 } else if (shown.isEmpty()) {
                     item(key = "nomatch") {
@@ -545,7 +577,7 @@ fun CreateGroupScreen(vm: HeyViewModel, parentId: String?, community: Boolean) {
                 item(key = "end") { Spacer(Modifier.height(16.dp)) }
             }
             Divider(Modifier.fillMaxWidth())
-            Box(
+            Column(
                 Modifier
                     .fillMaxWidth()
                     .background(HeyColors.Surface)
@@ -553,8 +585,21 @@ fun CreateGroupScreen(vm: HeyViewModel, parentId: String?, community: Boolean) {
                     .imePadding()
                     .padding(horizontal = HeySpace.Gutter, vertical = 12.dp),
             ) {
+                // Night 3: a greyed-out button with no reason given left a first-timer stuck — say what is missing,
+                // and that members are not (members can be added later from the group's info).
+                val hint = when {
+                    saving -> null
+                    name.isBlank() -> if (community) "Give the community a name to create it." else "Give the group a name to create it."
+                    chosen.isEmpty() && parentId == null -> "You can add members later."
+                    else -> null
+                }
+                if (hint != null) {
+                    T(hint, Modifier.fillMaxWidth().padding(bottom = 8.dp), size = HeyType.Caption, color = HeyColors.Slate, align = TextAlign.Center)
+                }
+                // Night 3: AU1's busy state — the spinner shows it's working and the label stays "Create group"
+                // (CI finds it; it used to turn into "Creating…").
                 HeyButton(
-                    if (saving) "Creating…" else if (community) "Create community" else "Create group",
+                    if (community) "Create community" else "Create group",
                     onClick = {
                         saving = true
                         vm.createGroup(name, description, community, parentId, chosen.toList()) { g ->
@@ -563,12 +608,14 @@ fun CreateGroupScreen(vm: HeyViewModel, parentId: String?, community: Boolean) {
                             vm.open(Screen.GroupChat(g.id))
                         }
                     },
-                    enabled = !saving && name.isNotBlank(),
+                    enabled = name.isNotBlank(),
+                    loading = saving,
+                    haptic = HeyHaptic.Confirm,
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
         }
-        Toast(vm.toast, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().imePadding().padding(bottom = 88.dp))
+        Toast(vm.toast, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().imePadding().padding(bottom = 112.dp)) // clear of the hint line + button
     }
 }
 
@@ -615,7 +662,7 @@ fun GroupInfoScreen(vm: HeyViewModel, groupId: String) {
                 },
             )
             if (g == null) {
-                T("Loading…", Modifier.fillMaxWidth().padding(top = 48.dp), size = HeyType.Secondary, color = HeyColors.Slate, align = TextAlign.Center)
+                LoadingState(modifier = Modifier.padding(top = HeySpace.Xxxl))
             } else {
                 val sorted = members.sortedWith(compareBy<GroupMember>({ it.id != myId }, { it.role != "admin" }, { it.name.lowercase() }))
                 val count = if (members.isEmpty()) g.memberCount else members.size
@@ -634,7 +681,8 @@ fun GroupInfoScreen(vm: HeyViewModel, groupId: String) {
                                         .align(Alignment.TopStart)
                                         .clip(RoundedCornerShape(27.dp))
                                         .clickable(enabled = g.isAdmin, role = Role.Button, onClick = changePhoto)
-                                        .semantics { if (g.isAdmin) contentDescription = "Change group photo" },
+                                        // TalkBack stops on the worded button under the name instead (one stop, A10).
+                                        .clearAndSetSemantics {},
                                 ) { GroupAvatar(vm, g, 96.dp) }
                                 if (g.isAdmin) {
                                     // Decoration only (ACCESSIBILITY.md A10). It was a second, unnamed 26 dp button doing
@@ -657,6 +705,30 @@ fun GroupInfoScreen(vm: HeyViewModel, groupId: String) {
                             Spacer(Modifier.height(6.dp))
                             T(g.name, size = HeyType.Hero, weight = FontWeight.Bold, family = Display, color = HeyColors.Ink, align = TextAlign.Center, maxLines = 2, lineHeight = 32.sp, letterSpacing = (-0.3).sp) // 32 sp: a two-line name overlapped at the inherited 24 sp
                             T("${kindLabel(g)} · ${membersText(count)}", size = HeyType.Secondary, color = HeyColors.Slate)
+                            if (g.isAdmin) {
+                                // Night 3: the photo could only be changed by guessing that the avatar is a button (a
+                                // 26 dp camera badge was the only hint). Now it says so, in words, with a 48 dp target.
+                                Row(
+                                    Modifier
+                                        .heightIn(min = 48.dp)
+                                        .clip(RoundedCornerShape(24.dp))
+                                        .clickable(role = Role.Button, onClick = changePhoto)
+                                        .padding(horizontal = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Icon(Icons.Outlined.CameraAlt, contentDescription = null, tint = HeyColors.Cobalt, modifier = Modifier.size(18.dp))
+                                    T(
+                                        when {
+                                            g.hasAvatar && g.isCommunity -> "Change community photo"
+                                            g.hasAvatar -> "Change group photo"
+                                            g.isCommunity -> "Add community photo"
+                                            else -> "Add group photo"
+                                        },
+                                        size = HeyType.Secondary, weight = FontWeight.SemiBold, color = HeyColors.Cobalt, maxLines = 1,
+                                    )
+                                }
+                            }
                             if (g.description.isNotBlank()) {
                                 T(g.description, Modifier.padding(top = 4.dp), size = HeyType.Body, color = HeyColors.Ink, align = TextAlign.Center, lineHeight = 22.sp)
                             }
@@ -671,16 +743,19 @@ fun GroupInfoScreen(vm: HeyViewModel, groupId: String) {
                                 modifier = Modifier.fillMaxWidth().padding(horizontal = HeySpace.Gutter, vertical = 8.dp),
                             )
                         } else {
+                            // Night 3: equal shares of the width instead of 3 × 96 dp + gaps = 304 dp, which is more
+                            // than the 288 dp a 320 dp phone has here — the third action (Mute) was squeezed.
                             Row(
                                 Modifier.fillMaxWidth().padding(horizontal = HeySpace.Gutter, vertical = 4.dp),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
                             ) {
-                                SheetAction(Icons.Outlined.ChatBubbleOutline, if (g.isCommunity) "Announcements" else "Message", HeyColors.Cobalt, { openChat() }, Modifier.width(96.dp))
-                                if (g.isAdmin) SheetAction(Icons.Outlined.PersonAdd, "Add members", HeyColors.Cobalt, { toAdd.clear(); addOpen = true }, Modifier.width(96.dp))
+                                val share = Modifier.weight(1f).widthIn(max = 112.dp)
+                                SheetAction(Icons.Outlined.ChatBubbleOutline, if (g.isCommunity) "Announcements" else "Message", HeyColors.Cobalt, { openChat() }, share)
+                                if (g.isAdmin) SheetAction(Icons.Outlined.PersonAdd, "Add members", HeyColors.Cobalt, { toAdd.clear(); addOpen = true }, share)
                                 SheetAction(
                                     if (isMuted) Icons.Outlined.Notifications else Icons.Outlined.NotificationsOff,
                                     if (isMuted) "Unmute" else "Mute",
-                                    HeyColors.Cobalt, { vm.toggleMute(groupId) }, Modifier.width(96.dp),
+                                    HeyColors.Cobalt, { vm.toggleMute(groupId) }, share,
                                 )
                             }
                         }
@@ -747,8 +822,8 @@ fun GroupInfoScreen(vm: HeyViewModel, groupId: String) {
                             verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
                             T(if (g.isCommunity) "Edit community" else "Edit group", size = HeyType.Headline, weight = FontWeight.SemiBold, color = HeyColors.Ink)
-                            GroupField(editName, { editName = it.take(100) }, "Name", singleLine = true, capitalization = KeyboardCapitalization.Words)
-                            GroupField(editDescription, { editDescription = it.take(1000) }, "Description (optional)", singleLine = false, capitalization = KeyboardCapitalization.Sentences)
+                            GroupField(editName, { editName = it }, "Name", singleLine = true, capitalization = KeyboardCapitalization.Words, maxLength = 100)
+                            GroupField(editDescription, { editDescription = it }, "Description (optional)", singleLine = false, capitalization = KeyboardCapitalization.Sentences, maxLength = 1000)
                             HeyButton(
                                 "Save",
                                 onClick = { vm.editGroup(groupId, editName, editDescription); editOpen = false },
@@ -792,6 +867,11 @@ fun GroupInfoScreen(vm: HeyViewModel, groupId: String) {
                 if (ms != null) {
                     HeySheet(onDismiss = { memberSheet = null }) {
                         SheetTitle(ms.name) { AvatarImage(ms.id, ms.name, ms.hasAvatar, { vm.avatar(it) }, 40.dp) }
+                        // Night 3: a one-to-one message straight from the member list, when you're connected — before,
+                        // it was View profile ▸ Message (two screens) to reply to someone privately.
+                        if (vm.isConnected(ms.id) && !vm.isSelf(ms.id)) {
+                            SettingsRow(Icons.Outlined.ChatBubbleOutline, "Message ${firstOf(ms.name)}", onClick = { memberSheet = null; vm.open(Screen.Chat(ms.id)) })
+                        }
                         SettingsRow(Icons.Outlined.Person, "View profile", onClick = { memberSheet = null; vm.open(Screen.Profile(ms.id)) })
                         if (g.isAdmin && ms.role != "admin") {
                             SettingsRow(Icons.Outlined.AdminPanelSettings, "Make admin", onClick = { memberSheet = null; vm.makeGroupAdmin(groupId, ms.id) })
@@ -1319,10 +1399,13 @@ private fun GroupMessageRow(
         }
     }
 
+    // Night 3: the same shape as the 1:1 chat (Chat.kt bubbleShape, AU3) — inside a run from one person the sender's
+    // side is 6 dp where bubbles meet, 4 dp on the last (the tail), so a run reads as one block from one person.
     val corner = 18.dp
-    val tail = if (lastOfRun) 4.dp else corner
-    val shape = if (mine) RoundedCornerShape(topStart = corner, topEnd = corner, bottomEnd = tail, bottomStart = corner)
-    else RoundedCornerShape(topStart = corner, topEnd = corner, bottomEnd = corner, bottomStart = tail)
+    val top = if (firstOfRun) corner else 6.dp
+    val tail = if (lastOfRun) 4.dp else 6.dp
+    val shape = if (mine) RoundedCornerShape(topStart = corner, topEnd = top, bottomEnd = tail, bottomStart = corner)
+    else RoundedCornerShape(topStart = top, topEnd = corner, bottomEnd = corner, bottomStart = tail)
     val bg = if (mine) HeyColors.Ink else HeyColors.Surface
     val fg = if (mine) Color.White else HeyColors.Ink
     val subtle = if (mine) Color.White.copy(alpha = 0.7f) else HeyColors.Slate
@@ -1348,7 +1431,7 @@ private fun GroupMessageRow(
         }
         Box(
             Modifier
-                .widthIn(max = 290.dp)
+                .widthIn(max = 300.dp) // Chat.kt MaxBubble
                 .clip(shape)
                 .background(bg)
                 .then(
