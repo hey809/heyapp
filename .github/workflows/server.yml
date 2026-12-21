@@ -19,6 +19,7 @@ on:
     paths:
       - 'server/**'
       - 'tools/**'
+      - 'deploy/**'          # N3-I21: tests in server/tests pin deploy/ (compose, Caddyfile, scripts), and the deploy-config job checks it
       - 'ios/HeyTests/Resources/PROTOCOL-vectors.json'
       - 'android/app/src/sharedTest/resources/PROTOCOL-vectors.json'
       - '.github/workflows/server.yml'
@@ -26,6 +27,7 @@ on:
     paths:
       - 'server/**'
       - 'tools/**'
+      - 'deploy/**'          # N3-I21: tests in server/tests pin deploy/ (compose, Caddyfile, scripts), and the deploy-config job checks it
       - 'ios/HeyTests/Resources/PROTOCOL-vectors.json'
       - 'android/app/src/sharedTest/resources/PROTOCOL-vectors.json'
       - '.github/workflows/server.yml'
@@ -186,3 +188,49 @@ jobs:
             cat vectors.log
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+
+  deploy-config:
+    # deploy/check-config.sh (DO4): every compose profile renders (`docker compose config`, no daemon work, no image pulls),
+    # only db/hey/caddy run without a profile, shellcheck on the scripts, monitoring YAML parses. Uses a throwaway copy of
+    # deploy/ with fake values; reads no secret. Docker Compose and shellcheck ship with the ubuntu-latest image.
+    name: deploy/ configuration
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: .
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: deploy/check-config.sh
+        run: |
+          docker compose version
+          shellcheck --version | head -2
+          bash deploy/check-config.sh
+
+  lock-fresh:
+    # N3-I8: server/Dockerfile installs requirements.lock with --require-hashes. This fails when requirements.txt or
+    # requirements-scale.txt changed and the lock was not regenerated. It recompiles ONTO a copy of the lock, so uv keeps
+    # every existing pin: a new upstream release alone never fails this, only a lock that no longer matches the inputs.
+    name: requirements.lock matches requirements*.txt
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.12'
+      - name: Recompile and compare
+        run: |
+          set -euo pipefail
+          if [ ! -f requirements.lock ]; then echo "no server/requirements.lock; nothing to check"; exit 0; fi
+          pip install -q 'uv==0.11.32'
+          t=$(mktemp -d)
+          cp requirements.lock "$t/lock.txt"
+          uv pip compile requirements.txt requirements-scale.txt --universal --python-version 3.11 \
+            --generate-hashes --no-header -q -o "$t/lock.txt"
+          if diff <(grep -v '^#' requirements.lock) <(grep -v '^#' "$t/lock.txt"); then
+            echo "requirements.lock is up to date"
+          else
+            echo "::error::server/requirements.lock is stale: regenerate it with the command in its header (lines above: < lock, > fresh)"
+            exit 1
+          fi

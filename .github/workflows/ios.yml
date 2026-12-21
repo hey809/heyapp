@@ -420,6 +420,9 @@ jobs:
     runs-on: macos-15
     needs: compile-and-test
     if: github.event_name == 'workflow_dispatch' && inputs.testflight
+    # N3-I17: the Apple/ASC secrets belong in this GitHub Environment (Settings ▸ Environments ▸ testflight: required
+    # reviewer = the owner, deployment branches = main). Until they are moved there, repository secrets still apply.
+    environment: testflight
     timeout-minutes: 90
 
     defaults:
