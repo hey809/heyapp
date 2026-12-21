@@ -10,6 +10,10 @@ for testing, but an App Store app needs one address that never changes, always o
   server and Caddy in one `docker compose up`, secrets generated on the server, nightly backups with a restore drill,
   log rotation, one-command upgrade and rollback. Thirteen numbered steps from a fresh Ubuntu 24.04 to
   `https://hey.<your-domain>`. Option B below is the same thing by hand, without containers.
+  Night 3 added operations: health-gated **rolling upgrades** (no downtime; a release that never gets healthy is
+  removed and the old one keeps serving), `/metrics` + `/api/live` + `/api/ready`, an optional Prometheus / Grafana /
+  Alertmanager stack with alerts for down, 5xx, latency, disk, backup age and certificate expiry, per-route request
+  size limits in Caddy, and replicas behind Redis. Incidents, with exact commands: [`docs/RUNBOOK.md`](RUNBOOK.md).
 
 > **Hey for web, until it is rebuilt:** the web client in `server/web` (built output only) still sends its sign-in
 > token in the WebSocket URL (`?token=`) and polls the device link with `GET /api/devices/link/<code>`, so both the
@@ -301,9 +305,12 @@ so deleted files disappear from it at the next run.
 30 3 * * * postgres pg_dump -F c -f /var/backups/hey/hey-$(date +\%F).dump hey && find /var/backups/hey -name 'hey-*.dump' -mtime +14 -delete
 45 3 * * * root rsync -a --delete /opt/hey/server/data/attachments/ /var/backups/hey/attachments/
 ```
-Copy the backups off the machine (another disk / encrypted storage). **Test a restore** once:
-`pg_restore -U postgres -d hey_restore --clean --create hey-YYYY-MM-DD.dump`, point a test server's `DATABASE_URL` at
-it, copy the attachments back into `data\attachments`.
+Copy the backups off the machine (another disk / encrypted storage). **Test a restore** once, into a scratch
+database created first (never with `--clean --create`: those make pg_restore drop and re-create the database named
+INSIDE the dump — the live `hey` — and restore over it; N3-I2):
+`createdb -U postgres hey_restore && pg_restore -U postgres -d hey_restore --no-owner --exit-on-error hey-YYYY-MM-DD.dump`,
+point a test server's `DATABASE_URL` at `hey_restore`, copy the attachments into the test server's `data\attachments`,
+then `dropdb -U postgres hey_restore`. On the Docker deploy, `deploy/restore.sh --drill <dump>` does exactly this.
 
 Also back up, separately and once: `.env` (the `SECRET_KEY`), the APNs `.p8` key and the tunnel's `<ID>.json`.
 
@@ -389,4 +396,9 @@ Also back up, separately and once: `.env` (the `SECRET_KEY`), the APNs `.p8` key
       "Before real users" done (thresholds re-measured on consented data).
 - [ ] v7.2: `ADMIN_PASSWORD` is long and private, `/admin` opens over HTTPS and signs you in, `HEY_ENV=production` is
       set (the session cookie is then `Secure`), and `/admin` is 404 on a server where you did not set the password.
-      Cloudflare Access (or an IP allowlist) in front of `/admin` if you can manage it.
+      Cloudflare Access (or an IP allowlist) in front of `/admin` if you can manage it. Docker: since night 3 the
+      allowlist fails closed — `/admin` is 404 for everyone until `ADMIN_ALLOW_IPS` in `deploy/.env` names your
+      address(es).
+- [ ] Night 3 operations (docs/RUNBOOK.md): an outside check on `https://<address>/api/health` (the monitoring
+      profile's blackbox probe, or any uptime service), alerts reaching a person, `/metrics` answering 404 from the
+      internet, and the on-call person has read the runbook once.

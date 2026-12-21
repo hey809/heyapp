@@ -3,11 +3,13 @@ import json
 import logging
 import time
 from collections import deque
+from contextlib import asynccontextmanager
 
 import anyio
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
+from .. import scale
 from ..db import SessionLocal, utcnow
 from ..models import User
 from ..realtime import hub
@@ -17,7 +19,25 @@ from ..world import EMOTES, _coord, world
 from .calls import relay_signal
 from .groups import _member
 
-router = APIRouter()
+try:  # night 3 (SEC1): an IPv6 client counted by its /64, as the HTTP limits count it
+    from ..security import client_key
+except ImportError:  # security.py without it: single addresses, as before
+    def client_key(host: str | None) -> str:
+        return host or "unknown"
+
+
+@asynccontextmanager
+async def _lifespan(_app):
+    """Night 3 (docs/SCALING.md): with REDIS_URL set, this worker joins the others; without it, nothing happens.
+    On the socket router, so it runs inside the app's own lifespan wherever this router is included."""
+    await hub.start()
+    try:
+        yield
+    finally:
+        await hub.stop()
+
+
+router = APIRouter(lifespan=_lifespan)
 log = logging.getLogger("hey.world")
 
 # v8.0: events per socket per window (count, seconds). Each `typing` costs two queries and a send to someone else;
@@ -91,9 +111,12 @@ AUTH_MESSAGE_SECONDS = 5
 AUTH_FRAME_MAX = 8192  # an auth frame is a type and a JWT; anything bigger is not one
 # N2-W3: sockets accepted but not yet authenticated (waiting for the first frame). Capped per client address and in
 # total so a loop of bare connections can't pin memory and file descriptors; beyond the cap the handshake is refused
-# with 4429. In-memory, per process, like the hub.
+# with 4429. The total is per process (it protects this process's memory and file descriptors). Night 3: with several
+# workers (REDIS_URL) the per-address cap is ALSO counted across all of them, so spreading the loop over workers
+# gains nothing; a slot a crashed worker never released frees itself after PENDING_STALE_SECONDS.
 PENDING_PER_ADDRESS = 20
 PENDING_TOTAL = 500
+PENDING_STALE_SECONDS = 60.0  # far longer than a pending socket lives (AUTH_MESSAGE_SECONDS)
 _pending: dict[str, int] = {}
 
 
@@ -155,15 +178,24 @@ async def websocket(ws: WebSocket, token: str = ""):
     token = token or proto_token
     by_message = not token
     if by_message:
-        addr = ws.client.host if ws.client else "unknown"
+        # Night 3: an IPv6 client is its /64 — it can pick any of 2^64 addresses, so single ones let it past the cap
+        addr = client_key(ws.client.host if ws.client else None)
         if not _pending_take(addr):
             await ws.close(code=4429)  # before accept: the handshake is refused
+            return
+        slot = await scale.take_slot(f"wsp:{addr}", PENDING_PER_ADDRESS, PENDING_STALE_SECONDS)  # None: one process
+        if slot is False:
+            _pending_release(addr)
+            await ws.close(code=4429)
             return
         try:
             await ws.accept(subprotocol=subprotocol)
             token = await _first_frame_token(ws)
         finally:
             _pending_release(addr)
+            if slot:
+                with anyio.CancelScope(shield=True):
+                    await scale.release_slot(f"wsp:{addr}", slot)
         if not token:
             await ws.close(code=4401)
             return
@@ -228,14 +260,33 @@ async def websocket(ws: WebSocket, token: str = ""):
         # Shielded: when the socket's task is cancelled (client gone mid-receive, server shutdown) the cleanup must
         # still run, or the user would stay "online" and in their Fun Rooms.
         with anyio.CancelScope(shield=True):
-            if await hub.remove(user_id, ws):
+            offline = await hub.remove(user_id, ws)  # no socket left on ANY worker
+            if not hub.sockets.get(user_id):  # none left on this one: out of this worker's Fun Rooms
                 await _leave_all_rooms(user_id)
-                async with SessionLocal() as session:
-                    u = await session.get(User, user_id)
-                    if u:
-                        u.last_seen = utcnow()
-                        await session.commit()
-                    vis = u.last_seen_visibility if u else "everyone"
-                    if vis != "nobody":
-                        ids = await contact_ids(session, user_id)
-                        await hub.send_many(ids, {"type": "presence", "user": user_id, "online": False})
+            if offline:
+                await _went_offline(user_id)
+
+
+async def _went_offline(user_id: str) -> None:
+    """The user's last socket closed: last seen, and "offline" to their contacts (unless they hide last seen)."""
+    async with SessionLocal() as session:
+        u = await session.get(User, user_id)
+        if u:
+            u.last_seen = utcnow()
+            await session.commit()
+        vis = u.last_seen_visibility if u else "everyone"
+        if vis != "nobody":
+            ids = await contact_ids(session, user_id)
+            await hub.send_many(ids, {"type": "presence", "user": user_id, "online": False})
+
+
+async def _gone_with_their_worker(user_ids: list[str]) -> None:
+    """Night 3: a worker died with these users' only sockets — nobody ran the cleanup above for them."""
+    for uid in user_ids:
+        try:
+            await _went_offline(uid)
+        except Exception:  # noqa: BLE001
+            log.exception("offline cleanup for a user of a dead worker failed")
+
+
+hub.on_gone = _gone_with_their_worker

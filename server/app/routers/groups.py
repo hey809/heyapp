@@ -1,6 +1,7 @@
 """Groups and communities (WhatsApp-style). A community is a group of groups: members of the community
 see its groups and can join them; the community itself also has an announcement chat."""
 
+import hashlib
 from collections.abc import Callable
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, UploadFile, status
@@ -13,9 +14,9 @@ from .. import push
 from ..db import as_utc, get_session, utcnow
 from ..e2ee import active_devices, bundles_for, check_envelopes
 from ..lifecycle import announce_pin, check_deliver_at, deliver_group, delete_blobs, expiry, hard_delete_group
-from ..models import Attachment, Device, Envelope, Group, GroupMember, GroupMessage, User
+from ..models import Attachment, Device, Envelope, Group, GroupMember, GroupMessage, Meta, User
 from ..realtime import hub
-from ..schemas import INT32_MAX, BundleOut, GroupIn, GroupMemberOut, GroupMessageIn, GroupMessageOut, GroupOut, GroupPatch, MembersIn, PinOut, WorldUserOut
+from ..schemas import INT32_MAX, BundleOut, clean_text, GroupIn, GroupMemberOut, GroupMessageIn, GroupMessageOut, GroupOut, GroupPatch, MembersIn, PinOut, WorldUserOut
 from ..security import current_device, current_user, sending_device
 from ..services import _visible as privacy_visible, contact_ids, envelope_out, envelopes_for_device, is_connected, touch_sent
 from ..world import world
@@ -169,6 +170,51 @@ async def _evict_from_room(group_id: str, user_id: str) -> None:
         await hub.send_many(world.user_ids(group_id), {"type": "world_leave", "group_id": group_id, "user_id": user_id})
 
 
+# ---- Night 3 (N3-3): a removal sticks ---------------------------------------------------------------------------
+# Anyone in a community may join its groups (POST /{id}/join), so an admin's removal of a troll was undone by one
+# tap. A removal is now remembered until an admin adds the person back; leaving on your own is not a removal.
+# Kept in `meta` (key = a hash of group and person, no ids in clear) until the models get a table of their own;
+# see the night-3 report. A stale row (group or account deleted since) only ever refuses a /join nobody can make.
+REMOVED_TEXT = "An admin removed you from this group. Ask an admin to add you again."
+
+
+def _removal_key(group_id: str, user_id: str) -> str:
+    return "gremoved:" + hashlib.sha256(f"{group_id}:{user_id}".encode()).hexdigest()[:48]
+
+
+async def _remember_removal(session: AsyncSession, group_id: str, user_id: str) -> None:
+    key = _removal_key(group_id, user_id)
+    if await session.get(Meta, key) is None:
+        session.add(Meta(key=key, value=""))
+
+
+async def _forget_removal(session: AsyncSession, group_id: str, user_id: str) -> None:
+    row = await session.get(Meta, _removal_key(group_id, user_id))
+    if row is not None:
+        await session.delete(row)
+
+
+async def _was_removed(session: AsyncSession, group_id: str, user_id: str) -> bool:
+    return await session.get(Meta, _removal_key(group_id, user_id)) is not None
+
+
+async def _drop_member(session: AsyncSession, g: Group, m: GroupMember) -> bool:
+    """Takes `m` out of `g`, keeping the rules leave_group keeps: an empty group is deleted, and a group left
+    without an admin gets its longest-standing member as admin. Returns False when the group is gone."""
+    await session.delete(m)
+    await session.flush()
+    left = await _member_ids(session, g.id)
+    if not left:
+        await session.delete(g)
+        return False
+    admin = (await session.execute(select(GroupMember).where(GroupMember.group_id == g.id, GroupMember.role == "admin"))).scalars().first()
+    if not admin:
+        oldest = (await session.execute(select(GroupMember).where(GroupMember.group_id == g.id).order_by(GroupMember.joined_at))).scalars().first()
+        if oldest:
+            oldest.role = "admin"
+    return True
+
+
 # ---- list / create ------------------------------------------------------------------------------
 
 @router.get("", response_model=list[GroupOut])
@@ -316,6 +362,7 @@ async def add_members(group_id: str, body: MembersIn, me: User = Depends(current
     names = []
     for u in new_users:
         session.add(GroupMember(group_id=group_id, user_id=u.id))
+        await _forget_removal(session, group_id, u.id)  # N3-3: an admin adding them back undoes the removal
         names.append(u.name)
     if names:
         await _system(session, group_id, f"{me.name} added {', '.join(names)}")
@@ -331,6 +378,8 @@ async def join_group(group_id: str, me: User = Depends(current_user), device: De
     if not g or not g.parent_id or not await _member(session, g.parent_id, me.id):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Group not found.")
     if not await _member(session, group_id, me.id):
+        if await _was_removed(session, group_id, me.id):  # N3-3
+            raise HTTPException(status.HTTP_403_FORBIDDEN, REMOVED_TEXT)
         await _room_for(session, g, 1)  # v8.0: the PROTOCOL.md §2 cap
         session.add(GroupMember(group_id=group_id, user_id=me.id))
         await _system(session, group_id, f"{me.name} joined")
@@ -369,12 +418,34 @@ async def remove_member(group_id: str, user_id: str, me: User = Depends(current_
     m = await _member(session, group_id, user_id)
     if not m or user_id == me.id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Member not found.")
+    if user_id == g.created_by:
+        # N3-10: the creator "stays an admin" (dismiss_admin) — and so stays in the group. Removing them was the
+        # way round that rule: a promoted admin took the group over, and the creator of an ordinary group had no
+        # way back in.
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "The person who created the group can't be removed.")
     u = await session.get(User, user_id)
+    name = u.name if u else "a member"
     await session.delete(m)
-    await _system(session, group_id, f"{me.name} removed {u.name if u else 'a member'}")
+    await _remember_removal(session, group_id, user_id)  # N3-3
+    await _system(session, group_id, f"{me.name} removed {name}")
+    # N3-4: out of a community means out of its groups too. Before, the person stayed in every one of them —
+    # reading and posting — while the community's member list no longer showed them to its admins.
+    touched: list[str] = []
+    if g.kind == "community":
+        rows = await session.execute(
+            select(Group, GroupMember).join(GroupMember, GroupMember.group_id == Group.id)
+            .where(Group.parent_id == group_id, GroupMember.user_id == user_id)
+        )
+        for child, cm in rows.all():
+            if await _drop_member(session, child, cm):
+                await _system(session, child.id, f"{name} was removed from the community")
+                touched.append(child.id)
     await session.commit()
     await _evict_from_room(group_id, user_id)
     await _broadcast(session, group_id, {"type": "groups_changed"})
+    for child_id in touched:
+        await _evict_from_room(child_id, user_id)
+        await _broadcast(session, child_id, {"type": "groups_changed"})
     await hub.send(user_id, {"type": "groups_changed"})
     return {"ok": True}
 
@@ -569,7 +640,7 @@ async def upload_group_file(group_id: str, file: UploadFile, kind: str = Query(d
     if not data:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "The file is empty.")
     await guard_upload(session, me.id, len(data))  # v8.0
-    att = Attachment(owner_id=me.id, recipient_id=me.id, size=len(data), content_type=content_type, filename=(file.filename or "").replace("\x00", "")[:200], duration_ms=max(0, duration_ms), purpose="group", group_id=group_id)
+    att = Attachment(owner_id=me.id, recipient_id=me.id, size=len(data), content_type=content_type, filename=clean_text(file.filename or "")[:200], duration_ms=max(0, duration_ms), purpose="group", group_id=group_id)
     session.add(att)
     await session.flush()
     blob_path(att.id).write_bytes(data)

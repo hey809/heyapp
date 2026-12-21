@@ -25,10 +25,34 @@
 }
 
 {$HEY_DOMAIN} {
-	# Larger than the server's own limit (MAX_UPLOAD_MB, 60 MB by default), so a too-big file reaches the server
-	# and gets its friendly "Files can be up to 60 MB." instead of a bare 413 from Caddy. Raise both together.
-	request_body {
+	# Request body limits, per route (N3-I1): the server reads and parses a whole body before it checks the token, so
+	# one anonymous 32 MiB JSON cost ~220 MB of its 1500 MB. Each limit sits just above the server's own, so a
+	# too-big file still reaches the server and gets its friendly sentence ("Files can be up to 60 MB.") instead of a
+	# bare 413. The matchers do not overlap; everything not listed gets 1 MiB.
+	#   chat files       server MAX_UPLOAD_MB (60)                            -> CADDY_MAX_BODY (70MiB); raise both together
+	#   photos           10 MB (auth.py _store_photo, groups.py avatar)       -> 11MiB
+	#   verification     16 face frames x 600 KB, ID photos 3 MB each         -> 16MiB
+	#   messages         500 envelopes; ordinary ones are a few KB each       -> 16MiB
+	#   everything else  profile edits, keys, calls, reports: kilobytes       -> 1MiB
+	@body_files path /api/attachments /api/attachments/* /api/groups/*/attachments
+	request_body @body_files {
 		max_size {$CADDY_MAX_BODY}
+	}
+	@body_photos path /api/me/avatar /api/me/id-photo /api/groups/*/avatar
+	request_body @body_photos {
+		max_size 11MiB
+	}
+	@body_verify path /api/verify /api/verify/*
+	request_body @body_verify {
+		max_size 16MiB
+	}
+	@body_messages path /api/messages /api/groups/*/messages
+	request_body @body_messages {
+		max_size 16MiB
+	}
+	@body_other not path /api/attachments /api/attachments/* /api/groups/*/attachments /api/me/avatar /api/me/id-photo /api/groups/*/avatar /api/verify /api/verify/* /api/messages /api/groups/*/messages
+	request_body @body_other {
+		max_size 1MiB
 	}
 
 	header {
@@ -36,6 +60,13 @@
 		X-Content-Type-Options "nosniff"
 		Referrer-Policy "no-referrer"
 		-Server
+		# Hey for web keeps its keys and sign-in token in this origin's storage (N3-I5). `?` = only when the server did
+		# not set one: /admin keeps its own stricter policy (app/routers/admin.py). 'wasm-unsafe-eval' is for the face
+		# model (onnxruntime-web); blob: workers/images/media are its worker and decrypted photos and calls; inline
+		# styles are React style attributes and the legal pages' <style>. No script from anywhere but this origin.
+		?Content-Security-Policy "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; font-src 'self'; connect-src 'self' wss://{$HEY_DOMAIN}; worker-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+		?X-Frame-Options "DENY"
+		?Permissions-Policy "camera=(self), microphone=(self), geolocation=(self), payment=(), usb=(), interest-cohort=()"
 	}
 
 	# The operator review site shows photographs of identity documents. Second lock after ADMIN_PASSWORD:
@@ -48,12 +79,41 @@
 		respond 404
 	}
 
+	# Night 3: not for the internet (N3-I6). The Prometheus endpoint is for the private network only (Prometheus
+	# scrapes hey:8000 directly; the server's own token check is the second lock). The API docs load scripts from a
+	# CDN on this origin, where Hey for web keeps its keys: developers read them on a local server instead.
+	@internal path /metrics /metrics/* /docs /docs/* /redoc /redoc/* /openapi.json
+	handle @internal {
+		respond 404
+	}
+
 	handle {
 		# Caddy replaces any X-Forwarded-For a client sends with the real address, and sets X-Forwarded-Proto.
 		# The server trusts those headers from Caddy's fixed address only (FORWARDED_ALLOW_IPS in compose).
 		# Every other request header goes through untouched — including the WebSocket upgrade and
 		# Sec-WebSocket-Protocol ("hey.v1, hey.token.<jwt>"), and the server's "hey.v1" answer comes back as is.
-		reverse_proxy hey:8000 {
+		reverse_proxy {
+			# Every replica of the server: Docker's DNS answers one address per running `hey` container, re-read every
+			# 2 s. One replica is the normal case; during `upgrade.sh` the old and the new one overlap for a moment.
+			dynamic a hey 8000 {
+				refresh 2s
+				# IPv4 only: the server trusts forwarding headers from Caddy's fixed IPv4 address alone (compose).
+				versions ipv4
+			}
+			# A replica that is starting (not listening yet) or stopping refuses the connection: try another one for
+			# up to 10 s instead of answering 502. A connection that could not be made is retried whatever the method
+			# (nothing reached the server); other failures are retried for GET only (Caddy's default).
+			lb_policy least_conn
+			lb_try_duration 10s
+			lb_try_interval 250ms
+			# Passive health: a replica that fails 3 requests in 10 s is left alone for those 10 s.
+			fail_duration 10s
+			max_fails 3
+			transport http {
+				# Shorter than the server's keep-alive (75 s, --timeout-keep-alive in server/Dockerfile), so Caddy never
+				# reuses a connection the server is just closing (a source of rare 502s).
+				keepalive 60s
+			}
 			# Keep open WebSockets (chat events, calls) alive for 5 minutes across a Caddy reload.
 			stream_close_delay 5m
 		}

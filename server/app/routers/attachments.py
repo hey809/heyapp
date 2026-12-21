@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..config import settings
 from ..db import get_session
 from ..models import Attachment, Message, User
-from ..schemas import INT32_MAX
+from ..schemas import INT32_MAX, clean_text  # N3-13: file names lose bidi / invisible characters
 from ..security import UserRateLimiter, current_user
 from ..services import KIND_PERMISSION, require_allowed
 
@@ -126,7 +126,7 @@ async def upload(
     await guard_upload(session, me.id, len(data))  # v8.0
     att = Attachment(
         owner_id=me.id, recipient_id=to, size=len(data), content_type=ENCRYPTED,
-        filename=(file.filename or "").replace("\x00", "")[:200], duration_ms=max(0, duration_ms), purpose="message",
+        filename=clean_text(file.filename or "")[:200], duration_ms=max(0, duration_ms), purpose="message",
     )
     session.add(att)
     await session.flush()

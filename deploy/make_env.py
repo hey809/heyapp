@@ -39,7 +39,26 @@ def generated(domain: str, email: str) -> dict[str, str]:
         "REVIEW_CODE": code,
         "REVIEW_PHONE_2": "+10000000002",
         "REVIEW_CODE_2": code,
+        # night 3 (docs/RUNBOOK.md): monitoring and the optional Redis, generated so they are never left empty
+        "GRAFANA_ADMIN_PASSWORD": secrets.token_urlsafe(18),
+        "REDIS_PASSWORD": secrets.token_hex(24),
     }
+
+
+def write_metrics_token(secrets_dir: Path) -> bool:
+    """deploy/secrets/metrics-token: the /metrics scrape token, never printed. root:10001 0440 when run as root (the
+    server, uid 10001, and Prometheus, group 10001, can read it); otherwise 0400 and RUNBOOK says how to fix it.
+    Returns False when a token is already there (it is kept)."""
+    path = secrets_dir / "metrics-token"
+    if path.exists():
+        return False
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o400)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(secrets.token_urlsafe(36) + "\n")
+    if hasattr(os, "geteuid") and os.geteuid() == 0:
+        os.chown(path, 0, 10001)
+        os.chmod(path, 0o440)
+    return True
 
 
 def render(template: str, values: dict[str, str]) -> str:
@@ -81,8 +100,15 @@ def main(argv: list[str] | None = None) -> int:
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         f.write(text)
 
+    token_note = ""
+    if args.out == str(HERE / ".env") and (HERE / "secrets").is_dir() and write_metrics_token(HERE / "secrets"):
+        token_note = ", secrets/metrics-token"
+        if not (hasattr(os, "geteuid") and os.geteuid() == 0):
+            print("Not root: run `sudo chown 0:10001 secrets/metrics-token && sudo chmod 440 secrets/metrics-token`")
+            print("so the server can read its /metrics token (or run monitoring/setup.sh with sudo).")
     print(f"Wrote {out} (readable by you only). Secrets generated: POSTGRES_PASSWORD, SECRET_KEY, VERIFY_KEY,")
-    print("ADMIN_PASSWORD, reviewer accounts. Keep a copy of this file somewhere safe and OFF this server —")
+    print(f"ADMIN_PASSWORD, GRAFANA_ADMIN_PASSWORD, REDIS_PASSWORD{token_note}, reviewer accounts.")
+    print("Keep a copy of this file somewhere safe and OFF this server —")
     print("without VERIFY_KEY a restored backup cannot open anyone's face template.")
     todo = blanks(text)
     if todo:

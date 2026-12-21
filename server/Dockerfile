@@ -18,8 +18,17 @@ FROM ${PYTHON_IMAGE} AS deps
 ENV PIP_NO_CACHE_DIR=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1
 RUN python -m venv /opt/venv
-COPY requirements.txt /tmp/requirements.txt
-RUN /opt/venv/bin/pip install --only-binary=:all: -r /tmp/requirements.txt
+# requirements-scale.txt (optional, docs/SCALING.md): the Redis client the server needs only with REDIS_URL set.
+# requirements.lock (optional, N3-I8): the whole dependency closure pinned with sha256 hashes. When it is there it
+# is what gets installed, with --require-hashes, so a package changed on PyPI after the lock was made fails the build
+# instead of landing on the production host. The globs copy whichever exist; a tree with neither builds as before.
+COPY requirements*.txt requirements*.lock /tmp/
+RUN if [ -f /tmp/requirements.lock ]; then \
+      /opt/venv/bin/pip install --only-binary=:all: --require-hashes --no-deps -r /tmp/requirements.lock; \
+    else \
+      /opt/venv/bin/pip install --only-binary=:all: -r /tmp/requirements.txt \
+      && if [ -f /tmp/requirements-scale.txt ]; then /opt/venv/bin/pip install --only-binary=:all: -r /tmp/requirements-scale.txt; fi; \
+    fi
 
 # ---- 2. the runtime image ------------------------------------------------------------------------------------------
 FROM ${PYTHON_IMAGE}
@@ -59,13 +68,19 @@ EXPOSE 8000
 VOLUME ["/data"]
 
 # /api/health asks the database (3 s limit) and answers 503 when it is down; urlopen raises on 503, so the check
-# fails. start-period covers the first start, when the tables are created.
+# fails. start-period covers the first start, when the tables are created. This is the gate deploy/upgrade.sh waits
+# on before it lets a new image take over. (/api/live and /api/ready from app/metrics.py are the finer-grained pair;
+# the check stays on /api/health because it exists in every version an upgrade or rollback can land on.)
 HEALTHCHECK --interval=30s --timeout=6s --start-period=60s --retries=3 \
   CMD ["python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=5).status == 200 else 1)"]
 
-# ONE process, never --workers: live events, call signalling and rate limits are held in memory (docs/DEPLOY.md).
+# ONE process per container, never --workers: without REDIS_URL, live events, call signalling and rate limits are
+# held in memory (docs/DEPLOY.md). To run more, add replicas with REDIS_URL set (HEY_REPLICAS, docs/SCALING.md).
 # --proxy-headers: trust X-Forwarded-For/-Proto from FORWARDED_ALLOW_IPS only (compose sets it to Caddy's fixed
 # address), so rate limits see each phone's real IP and /admin knows the request came over HTTPS.
 # --log-level warning: no access log — it would hold every user's IP address and request paths.
 # --ws-max-size 1048576: a WebSocket frame over 1 MiB is refused (security W3); uvicorn's default is 16 MiB.
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers", "--log-level", "warning", "--ws-max-size", "1048576", "--timeout-graceful-shutdown", "20"]
+# --timeout-graceful-shutdown 20: on SIGTERM, finish what is in flight for up to 20 s (compose gives it 30 s).
+# --timeout-keep-alive 75: longer than Caddy's 60 s upstream keep-alive (deploy/Caddyfile), so the server never closes
+#   an idle connection that Caddy is about to reuse; uvicorn's default of 5 s made that race possible.
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers", "--log-level", "warning", "--ws-max-size", "1048576", "--timeout-graceful-shutdown", "20", "--timeout-keep-alive", "75"]

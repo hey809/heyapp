@@ -187,7 +187,9 @@ class Message(Base):
     __tablename__ = "messages"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    sender_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    # Night 3: no single-column index on sender_id — ix_messages_pair (sender_id, recipient_id, id) and
+    # ix_messages_sender_client both lead with it (app/db.py _NEW_INDEXES / _REDUNDANT_INDEXES).
+    sender_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
     recipient_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
     kind: Mapped[str] = mapped_column(String(16))  # text | image | viewonce | file | audio | video | call
     text: Mapped[str | None] = mapped_column(Text, nullable=True)  # always NULL since v5 (end-to-end encrypted)
@@ -295,8 +297,9 @@ class Envelope(Base):
     __tablename__ = "envelopes"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    message_id: Mapped[int | None] = mapped_column(ForeignKey("messages.id", ondelete="CASCADE"), nullable=True, index=True)
-    group_message_id: Mapped[int | None] = mapped_column(ForeignKey("group_messages.id", ondelete="CASCADE"), nullable=True, index=True)
+    # Night 3: indexed as (message_id, device_id) and (group_message_id, device_id) — app/db.py _NEW_INDEXES.
+    message_id: Mapped[int | None] = mapped_column(ForeignKey("messages.id", ondelete="CASCADE"), nullable=True)
+    group_message_id: Mapped[int | None] = mapped_column(ForeignKey("group_messages.id", ondelete="CASCADE"), nullable=True)
     device_id: Mapped[str] = mapped_column(String(32), index=True)  # the recipient device
     from_device_id: Mapped[str] = mapped_column(String(32))  # the sending device
     eph: Mapped[str] = mapped_column(Text)  # sender's ephemeral X25519 public key
@@ -350,7 +353,7 @@ class GroupMessage(Base):
     __tablename__ = "group_messages"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    group_id: Mapped[str] = mapped_column(ForeignKey("groups.id", ondelete="CASCADE"), index=True)
+    group_id: Mapped[str] = mapped_column(ForeignKey("groups.id", ondelete="CASCADE"))  # night 3: ix_group_messages_group_id_id (group_id, id)
     sender_id: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     kind: Mapped[str] = mapped_column(String(16))  # text | image | file | audio | video | system
     text: Mapped[str | None] = mapped_column(Text, nullable=True)  # only for kind == "system" (server-made, no user content)

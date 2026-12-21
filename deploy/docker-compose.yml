@@ -2,12 +2,22 @@
 #
 #   cd /opt/hey/deploy && docker compose up -d --build
 #
+# Optional parts, each behind a compose profile (nothing extra runs unless you name the profile):
+#   --profile monitoring   Prometheus + Alertmanager + Grafana + node-exporter + blackbox-exporter (deploy/monitoring/,
+#                          docs/RUNBOOK.md "Monitoring"). First run deploy/monitoring/setup.sh once.
+#   --profile scale        Redis, for HEY_REPLICAS > 1 (docs/SCALING.md). Without REDIS_URL in .env the server is
+#                          one process with its state in memory, and upgrade.sh refuses HEY_REPLICAS > 1.
+#   --profile pgbouncer    PgBouncer in front of PostgreSQL (only worth it with many replicas; RUNBOOK "Scaling").
+# Put the profiles you use in .env as COMPOSE_PROFILES=monitoring,scale so every plain `docker compose …` (backup.sh,
+# upgrade.sh, a reboot) includes them.
+#
 # Every secret comes from deploy/.env (made by `python3 make_env.py`, never committed — deploy/.gitignore).
-# Only Caddy publishes ports (80, 443). The server's 8000 and PostgreSQL's 5432 are reachable only inside the
-# Docker networks below: Docker publishes ports past ufw, so never add a `ports:` line to `db` or `hey`.
+# Only Caddy publishes ports to the internet (80, 443). The monitoring UIs publish on 127.0.0.1 only (reach them
+# with an SSH tunnel). The server's 8000, PostgreSQL's 5432 and Redis's 6379 are reachable only inside the Docker
+# networks below: Docker publishes ports past ufw, so never add a public `ports:` line to anything but caddy.
 #
 # Images: postgres is pinned to major 16 (a data directory cannot move between majors without pg_upgrade), caddy to
-# major 2. deploy/README.md "Pinning images" shows how to pin each to a digest.
+# major 2, the monitoring images to a minor release. deploy/README.md "Pinning images" shows how to pin a digest.
 
 name: hey
 
@@ -17,6 +27,11 @@ x-logging: &logging
   options:
     max-size: "10m"
     max-file: "5"
+
+x-hardening: &hardening
+  security_opt: ["no-new-privileges:true"]
+  restart: unless-stopped
+  logging: *logging
 
 services:
   db:
@@ -28,6 +43,9 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in deploy/.env (python3 make_env.py does)}
       # md5 is gone from new installs; make sure the password is stored as SCRAM.
       POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256"
+    # max_connections covers HEY_REPLICAS x (pool 5 + overflow 10) with room for backups and psql; raise it together
+    # with HEY_REPLICAS (RUNBOOK "Scaling"), or put PgBouncer in front.
+    command: ["postgres", "-c", "max_connections=${PG_MAX_CONNECTIONS:-100}"]
     volumes:
       - pg-data:/var/lib/postgresql/data
     networks: [backend]
@@ -37,6 +55,10 @@ services:
       interval: 10s
       timeout: 5s
       retries: 10
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: ${DB_MEM_LIMIT:-1g}
+    pids_limit: 300
+    stop_grace_period: 60s     # a clean checkpoint on shutdown instead of crash recovery at the next start
     logging: *logging
 
   hey:
@@ -48,11 +70,13 @@ services:
     depends_on:
       db:
         condition: service_healthy
-    # The server's own settings (SECRET_KEY, VERIFY_KEY, TWILIO_*, LEGAL_*, REVIEW_*, ADMIN_PASSWORD, …).
+    # The server's own settings (SECRET_KEY, VERIFY_KEY, TWILIO_*, LEGAL_*, REVIEW_*, ADMIN_PASSWORD, METRICS_TOKEN_FILE,
+    # REDIS_URL, LOG_FORMAT, …).
     env_file: [.env]
     # These are derived from the values above and win over anything of the same name in .env.
     environment:
-      DATABASE_URL: postgresql+asyncpg://hey:${POSTGRES_PASSWORD}@db:5432/hey
+      # DB_HOST=pgbouncer (and DB_PORT=6432) sends the server through PgBouncer (--profile pgbouncer).
+      DATABASE_URL: postgresql+asyncpg://hey:${POSTGRES_PASSWORD}@${DB_HOST:-db}:${DB_PORT:-5432}/hey
       DATA_DIR: /data
       MODELS_DIR: /app/models
       PUBLIC_URL: https://${HEY_DOMAIN:?Set HEY_DOMAIN in deploy/.env}
@@ -67,8 +91,17 @@ services:
     networks: [frontend, backend]
     security_opt: ["no-new-privileges:true"]
     cap_drop: [ALL]
+    # One replica unless .env says otherwise. More than one needs REDIS_URL (live events, rate limits and the
+    # sweeper's lease are shared through Redis; docs/SCALING.md); upgrade.sh checks.
+    deploy:
+      replicas: ${HEY_REPLICAS:-1}
     # The face models want about 1 GB the first time a check runs (server/README.md).
-    mem_limit: 1500m
+    mem_limit: ${HEY_MEM_LIMIT:-1500m}
+    cpus: ${HEY_CPUS:-0}       # 0 = no limit
+    pids_limit: 512
+    # uvicorn finishes in-flight requests for up to 20 s on SIGTERM (--timeout-graceful-shutdown in the Dockerfile).
+    # Docker's default 10 s would SIGKILL it half way: every upgrade would cut requests and sockets mid-answer.
+    stop_grace_period: 30s
     logging: *logging
 
   caddy:
@@ -83,7 +116,9 @@ services:
       HEY_DOMAIN: ${HEY_DOMAIN}
       ACME_EMAIL: ${ACME_EMAIL:?Set ACME_EMAIL in deploy/.env — Let's Encrypt writes to it about certificates}
       CADDY_MAX_BODY: ${CADDY_MAX_BODY:-70MiB}
-      ADMIN_ALLOW_IPS: ${ADMIN_ALLOW_IPS:-0.0.0.0/0 ::/0}
+      # Fails closed (N3-I3): unset means /admin answers 404 to everyone (no real client is 127.0.0.1 here). Set your
+      # own address(es) in .env, e.g. ADMIN_ALLOW_IPS=203.0.113.4/32 2001:db8::4/128, then `docker compose up -d caddy`.
+      ADMIN_ALLOW_IPS: ${ADMIN_ALLOW_IPS:-127.0.0.1/32}
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy-data:/data          # certificates and the ACME account: keep it, or Let's Encrypt rate-limits you
@@ -91,18 +126,204 @@ services:
     networks:
       frontend:
         ipv4_address: 172.30.250.10
+    # Capabilities are left as they are on purpose: Caddy binds 80/443 and manages its certificate store as root
+    # in this image, and a change here can't be tested without the image (docs/RUNBOOK.md, "Hardening backlog").
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 512m
+    pids_limit: 300
     logging: *logging
+
+  # ---- --profile scale ------------------------------------------------------------------------------------------
+  # Shared state for several server replicas: pub/sub between workers, rate-limit counters, the sweeper's lease.
+  # Nothing in it needs to survive a restart (the hub re-announces its sockets on reconnect), so no persistence:
+  # no dump file can ever hold anything. Password-protected even on the private network.
+  redis:
+    image: redis:7.4-alpine
+    profiles: [scale]
+    # The image's own non-root user (uid 999), set here because a `sh -c` command skips the entrypoint's drop from
+    # root. An empty REDIS_PASSWORD refuses to start rather than run an open Redis.
+    user: "999:999"
+    command:
+      - sh
+      - -c
+      - >-
+        [ -n "$$REDIS_PASSWORD" ] || { echo "Set REDIS_PASSWORD in deploy/.env (make_env.py writes one)" >&2; exit 1; };
+        exec redis-server --requirepass "$$REDIS_PASSWORD" --save "" --appendonly no
+        --maxmemory 128mb --maxmemory-policy noeviction --protected-mode yes
+        --rename-command FLUSHALL "" --rename-command FLUSHDB "" --rename-command CONFIG "" --rename-command DEBUG ""
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+    networks: [backend]
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$REDIS_PASSWORD\" redis-cli ping | grep -q PONG"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    <<: *hardening
+    cap_drop: [ALL]
+    mem_limit: 192m
+    pids_limit: 100
+    read_only: true
+    tmpfs: ["/data:mode=1777,size=16m"]
+
+  # ---- --profile pgbouncer --------------------------------------------------------------------------------------
+  # Transaction pooling, so many replicas share a few PostgreSQL connections. asyncpg's prepared statements need
+  # PgBouncer >= 1.21 with max_prepared_statements (set below). Switch the server over with DB_HOST=pgbouncer and
+  # DB_PORT=6432 in .env, then `docker compose up -d` (RUNBOOK "Scaling").
+  pgbouncer:
+    image: edoburu/pgbouncer:v1.24.1-p1
+    profiles: [pgbouncer]
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DB_HOST: db
+      DB_PORT: "5432"
+      DB_USER: hey
+      DB_PASSWORD: ${POSTGRES_PASSWORD}
+      DB_NAME: hey
+      AUTH_TYPE: scram-sha-256
+      POOL_MODE: transaction
+      MAX_PREPARED_STATEMENTS: "200"
+      MAX_CLIENT_CONN: "1000"
+      DEFAULT_POOL_SIZE: "${PGBOUNCER_POOL_SIZE:-20}"
+      LISTEN_PORT: "6432"
+    networks: [backend]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 6432 -U hey -d hey"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    <<: *hardening
+    cap_drop: [ALL]
+    mem_limit: 128m
+    pids_limit: 100
+
+  # ---- --profile monitoring -------------------------------------------------------------------------------------
+  # deploy/monitoring/setup.sh writes the files these read (the scrape token, the probe target, the alert webhook).
+  prometheus:
+    image: prom/prometheus:v3.5.0
+    profiles: [monitoring]
+    # uid nobody, group 10001: reads deploy/secrets/metrics-token (root/10001, mode 0440) and nothing else there.
+    user: "65534:10001"
+    command:
+      - --config.file=/etc/hey-monitoring/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=${PROMETHEUS_RETENTION:-15d}
+      - --storage.tsdb.retention.size=${PROMETHEUS_RETENTION_SIZE:-2GB}
+      - --web.listen-address=:9090
+    # The folder, not single files: `git pull` replaces files (new inodes) and a single-file mount would keep
+    # showing the old one. Reload after a change: docker compose kill -s HUP prometheus
+    volumes:
+      - ./monitoring:/etc/hey-monitoring:ro
+      - ./secrets/metrics-token:/etc/prometheus/metrics-token:ro
+      - prometheus-data:/prometheus
+    # backend: scrapes every hey replica on its private address. monitoring: reaches the exporters and Alertmanager.
+    networks: [backend, monitoring]
+    ports: ["127.0.0.1:9090:9090"]
+    <<: *hardening
+    cap_drop: [ALL]
+    read_only: true
+    mem_limit: 512m
+    pids_limit: 200
+
+  alertmanager:
+    image: prom/alertmanager:v0.28.1
+    profiles: [monitoring]
+    user: "65534:10001"
+    command:
+      - --config.file=/etc/hey-monitoring/alertmanager.yml
+      - --storage.path=/alertmanager
+      - --cluster.listen-address=
+    volumes:
+      - ./monitoring:/etc/hey-monitoring:ro
+      - ./secrets/alert-webhook-url:/etc/alertmanager/webhook-url:ro
+      - alertmanager-data:/alertmanager
+    networks: [monitoring]
+    ports: ["127.0.0.1:9093:9093"]
+    <<: *hardening
+    cap_drop: [ALL]
+    read_only: true
+    mem_limit: 128m
+    pids_limit: 100
+
+  grafana:
+    image: grafana/grafana-oss:12.1.0
+    profiles: [monitoring]
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+      GF_SERVER_ROOT_URL: http://127.0.0.1:3000/
+    volumes:
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    networks: [monitoring]
+    ports: ["127.0.0.1:3000:3000"]
+    <<: *hardening
+    cap_drop: [ALL]
+    mem_limit: 256m
+    pids_limit: 200
+
+  node-exporter:
+    image: prom/node-exporter:v1.9.1
+    profiles: [monitoring]
+    command:
+      - --path.rootfs=/host
+      - --collector.textfile.directory=/textfile
+      - --collector.filesystem.mount-points-exclude=^/(dev|proc|sys|run|var/lib/docker/.+|var/lib/containerd/.+)($$|/)
+    pid: host
+    volumes:
+      - /:/host:ro,rslave
+      # backup.sh writes hey_backup.prom here (timestamps and sizes only).
+      - ${HEY_TEXTFILE_DIR:-/var/lib/node_exporter/textfile_collector}:/textfile:ro
+    networks: [monitoring]
+    <<: *hardening
+    cap_drop: [ALL]
+    read_only: true
+    mem_limit: 64m
+    pids_limit: 50
+
+  blackbox:
+    image: prom/blackbox-exporter:v0.27.0
+    profiles: [monitoring]
+    command: ["--config.file=/etc/hey-monitoring/blackbox.yml"]
+    volumes:
+      - ./monitoring:/etc/hey-monitoring:ro
+    # From the outside in: DNS, the certificate, Caddy and the server, the way a phone sees them.
+    networks: [monitoring]
+    <<: *hardening
+    cap_drop: [ALL]
+    read_only: true
+    mem_limit: 64m
+    pids_limit: 50
 
 volumes:
   pg-data:       # the database
   hey-data:      # attachments/ (photos, files) and verify/ (sealed ID images awaiting review, 7 days at most)
   caddy-data:
   caddy-config:
+  prometheus-data:
+  alertmanager-data:
+  grafana-data:
 
 networks:
+  # IPv6 on the published network (N3-I4): without it Docker relays every IPv6 client through docker-proxy, so they
+  # all reach Caddy as the gateway's IPv4 address and share ONE rate-limit bucket and the /admin allowlist entry.
+  # With it, Docker NATs IPv6 and keeps the client's address (needs ip6tables, on by default since Docker 27).
+  # Changing this on an existing install needs one `docker compose down && docker compose up -d` (upgrade.sh says so).
   frontend:
+    enable_ipv6: true
     ipam:
       config:
         - subnet: 172.30.250.0/24
+        - subnet: fd4e:6579:3a30::/64
   backend:
-    internal: true   # PostgreSQL has no route to the internet and none from it
+    internal: true   # PostgreSQL (and Redis) have no route to the internet and none from it
+  monitoring:        # Alertmanager must reach the webhook; blackbox probes the public address

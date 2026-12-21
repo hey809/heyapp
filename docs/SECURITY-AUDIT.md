@@ -836,3 +836,216 @@ including `exc_text` (or use a redacting `Formatter`). Extend the pattern to `"t
 | N2-W3 unauthenticated sockets held open | **Fixed** — ≤ 20 pending per address, ≤ 500 total (4429), 5 s auth window, first frame ≤ 8 KB; uvicorn `--ws-max-size 1048576` in every start command; test un-xfailed. |
 | N2-W4 redaction gaps | **Fixed** — filter on the handlers (child loggers covered), traceback text redacted, `"token": …` and `hey.token.<jwt>` forms covered (`test_log_redaction_n2.py`). |
 | First-audit M3 secrets in URLs | **Partly** — both apps now send the socket token as a subprotocol (CI shows `/api/ws` accepted with no query); the server still accepts `?token=` and `GET /link/{id}` for Hey for web until it is rebuilt. |
+
+---
+
+# Night 3 — 22 Dec
+
+Five security testers worked tonight: SEC1 (server), SEC2 (protocol against a hostile server), SEC3 (Android),
+SEC4 (iPhone) and SEC5 (deployment and supply chain; SEC5 also edited this section). Each finding has an ID, a
+severity and a status:
+- **Fixed** — the change is in the tree with a test that reproduced the problem first.
+- **Open** — not fixed; a strict-xfail test pins it where a test was possible.
+
+A fix makes its strict-xfail test fail, so whoever lands the fix deletes the marker. That happened tonight to
+N3-I1–I7 and I10.
+
+**Status as of 03:15 IST:** every "Fixed" below is in the working tree, and the lead commits it. Android's
+HeyViewModel, MainActivity and notification classes have not been compiled yet, so CI is their first build. iOS
+items that depend on real Face ID, file-protection and pasteboard behaviour need the Xcode CI run.
+
+### Summary
+| | High | Medium | Low |
+|---|---|---|---|
+| Fixed tonight | N3-I1, N3-I2, N3-i1 | N3-1, 2, 3, 4, 15; I3, I4, I5, I6 (proxy), I7 (opt-in), I10, I1b; A1, A2; i2–i7 | the rest of SEC1's list, A3–A7, i8, I19 |
+| Open | N3-C1, C2, C3 (hostile server: link and device certification, old keys); call-signalling MITM (disclosed) | C4, C5, C10; I8, I9, I11, I16; block evasion; iOS PIN KDF; Android WebRTC age and call IP exposure | see the tables |
+
+The biggest remaining risk is a **malicious or compromised server** (C1–C3, C5, C10): the apps trust device lists
+and link keys that the server hands them. SEC2's tool shows each attack and checks each fix. These need app and
+protocol changes on both platforms, and they are the first work for night 4.
+
+## Deployment and supply chain (SEC5)
+
+Scope: `deploy/` (compose, Caddyfile, Dockerfile, make_env.py, backup/restore/upgrade, cron, logrotate, monitoring),
+`docs/DEPLOY.md`, `deploy/README.md`, `.github/workflows/`, and the Python, Gradle and Swift dependency pins.
+Tests: `server/tests/test_infra_n3_deploy.py`, `test_infra_n3_supply_chain.py`, `test_infra_n3_body_limits.py`.
+These run without Docker, but the suite runs only when `server/**` changes (N3-I21).
+
+### High
+
+**N3-I1. One anonymous request could OOM-kill the server.** *(verified — measured, tests)* FastAPI reads and parses
+the whole body before dependencies like `current_user` run, and Caddy allowed 70 MiB on every route. An anonymous
+32 MiB JSON array sent to `/api/messages` raised peak RSS by ~220 MB before the 401, against a container
+`mem_limit` of 1500m. An anonymous multipart upload was spooled to /tmp in full before its 401.
+**Fixed** in two layers:
+- Caddy now has a `request_body` limit per route: 1 MiB by default; 11/16 MiB for photos, verification and
+  messages; `CADDY_MAX_BODY` for files.
+- `app/bodyguard.py` (SEC1) answers 401 when a request has no bearer token, and 413 when a request is over the
+  route's ceiling, before reading any of the body.
+
+The body-limit tests now pass (no longer xfail).
+**N3-I1b (Medium).** At first BodyGuard checked only the token's shape, so `Bearer a.b.c` still bought a
+16 MiB body read. **Fixed** (SEC1): BodyGuard now verifies the HS256 signature and `exp`;
+`test_a_made_up_token_does_not_buy_a_full_body_read` passes.
+
+**N3-I2. The documented "test a restore" replaced the live database.** *(verified — reproduced on PostgreSQL 16)*
+`docs/DEPLOY.md` said `pg_restore -d hey_restore --clean --create <dump>`. With `--create`, `-d` is used only to
+DROP and re-CREATE the database named *inside the dump* — the live `hey` — and the dump is restored into it.
+Everything written since the dump is lost. Repro: the live database had 5 rows; after the command it had the dump's
+2, and the scratch database stayed empty.
+**Fixed:** DEPLOY.md now creates a scratch database and restores without `--clean/--create`, and warns against
+them. `restore.sh --drill` was already correct. A test bans that flag pair from every documented pg_restore.
+
+### Medium
+
+| ID | Finding | Status |
+|---|---|---|
+| N3-I3 | `/admin` (ID photographs) was open to every address by default (`ADMIN_ALLOW_IPS` defaulted to `0.0.0.0/0 ::/0`). | **Fixed** — the allowlist now fails closed: nobody gets in until `.env` names the operator's address. Test. |
+| N3-I4 | All IPv6 clients reached Caddy through docker-proxy as `172.30.250.1`. They shared one bucket for sign-in, admin-login and pending-socket limits, and an IPv6 operator could never match the allowlist. | **Fixed** — `enable_ipv6` with a ULA /64 on the published network; Caddy talks to the server over IPv4 only. Existing installs need one `down && up` (upgrade.sh says so). Test. Not reproduced here: no Docker daemon. |
+| N3-I5 | Hey for web keeps `hey.keys` and `hey.web.token` in localStorage, but it and the legal pages had no CSP, no frame-ancestors and no Permissions-Policy. | **Fixed** — Caddy sends default `?Content-Security-Policy` (`script-src 'self' 'wasm-unsafe-eval'`, `frame-ancestors 'none'`…), `X-Frame-Options` and `Permissions-Policy`; `/admin` keeps its own stricter CSP. Test. Checked in headless Chrome: the web client's first screen ran under the exact Caddyfile headers with no CSP violation (scripts, styles, fonts, manifest). Not exercised: the face-model worker/wasm and calls. Cosmetic: Chrome rejects `interest-cohort` in Permissions-Policy; use `browsing-topics=()`. |
+| N3-I6 | `/docs` and `/redoc` were public and loaded `swagger-ui-dist@5` / `redoc@2` (floating majors, no SRI) from cdn.jsdelivr.net on Hey's own origin, where the web client keeps its keys. | **Fixed at the proxy** — Caddy answers 404 for `/docs*`, `/redoc*`, `/openapi.json` and `/metrics*`. Still open in the app (Low): turn off `docs_url`/`redoc_url`/`openapi_url` when `HEY_ENV=production`; development keeps them (test_two_phones). |
+| N3-I7 | Backups were plaintext, and the README's off-site advice was plain `rsync -a`. | **Fixed (opt-in)** — with `BACKUP_AGE_RECIPIENT`, backup.sh writes `offsite/` encrypted with `age` and prunes it to `BACKUP_DAYS`; the README ships only that folder. Remaining: `ready` should warn while no recipient is set. |
+| N3-I8 | 33 of the image's 58 Python packages are transitive and unpinned, and no package is hash-checked. upgrade.sh builds the image as root on the production host. | **Open** — DO3 + server owner: commit `requirements.lock` (`uv pip compile --universal --generate-hashes`; it resolves and downloads with `--require-hashes`) and install it with `--require-hashes` in the Dockerfile. Strict xfail. |
+| N3-I9 | Upgrades deploy whatever is on `main` of a public repository. No signed tag or commit is checked. | **Open** — DO4: `git verify-tag` / `REQUIRE_SIGNED=1` in upgrade.sh. |
+| N3-I10 | `restore.sh --live` dropped the live database before it knew the dump would restore; backup.sh checks only the TOC. | **Fixed** — it restores into a new database while the old one keeps serving, swaps by rename, and keeps the old database. Test. Remaining (Low): a sha256 next to each dump. |
+| N3-I11 | Hey for web (it holds E2EE keys) ships as a minified bundle with no source in the repository: it cannot be reviewed or rebuilt reproducibly. | **Open** — web owner / lead. |
+| N3-I16 | No guard on total disk use. Accounts may store 5 GB each, and the backup mirror on the same disk doubles usage, so ~4–8 SMS-verified accounts fill the recommended 40 GB disk, and PostgreSQL stops. | **Open** — server owner: refuse uploads (507) below a free-space floor. Monitoring now alerts on disk (detection only). |
+
+### Low
+
+| ID | Finding | Status |
+|---|---|---|
+| N3-I12 | The app connects to PostgreSQL as a superuser, so a SQL injection reaches `COPY … TO PROGRAM`. | Open (DO4: a NOSUPERUSER app role made in initdb). |
+| N3-I13 | Container privileges. | Mostly fixed: no-new-privileges, pids and memory limits on db and caddy; Prometheus, Alertmanager, the exporters and Redis are read-only with capabilities dropped. Open: caddy's capabilities, `read_only` for hey, and Prometheus sitting on both `backend` and the egress network. |
+| N3-I14 | Gradle: no `distributionSha256Sum`, no `verification-metadata.xml`. | Open (DO3 / Android). Strict xfail. |
+| N3-I15 | Swift packages pinned to movable tags: swift-sodium 0.11.0 = `cfd195c7…db00`, WebRTC 157.0.0 = `c6cde72c…0720`. | Open (iOS owner: `revision:`). Strict xfail. |
+| N3-I17 | Release secrets are repository secrets, not GitHub Environment secrets with reviewers. | Open (DO3). |
+| N3-I18 | DEPLOY.md path B: `.env` and dumps are created under the default umask (world-readable); `PGPASSWORD` sits in BACKUP.bat; the `/admin` snippet never uses its allowlist matcher. | Open (DO4). |
+| N3-I19 | Per-address limits counted each single IPv6 address. | **Fixed** (SEC1 N3-8) — `security.client_key` counts IPv6 per /64. |
+| N3-I20 | No `read_body` timeout in Caddy; no per-user cap on authenticated sockets; `signal` frames have no budget. | Open (DO4 / server owner). By reading the code only. |
+| N3-I21 | server.yml does not run on a `deploy/**`-only change. | Open (DO3). Strict xfail. |
+| N3-I22 | A rolling upgrade without Redis runs two processes for a few seconds: rate limits restart from zero, and two 1500m containers on a 4 GB VPS can OOM. | Open (documentation). |
+| N3-I24 | Medium→Low | docs/RUNBOOK.md §6 "Key compromise": the server-compromise row says "no server key opens a chat". But a hostile server can certify its own device key or list extra devices (N3-C1, C2, C5), so after an intrusion users must be told to check Linked devices and re-verify contacts in person. There is also no row for Caddy's TLS key and ACME account (the caddy-data volume): revoke and re-issue. Minor: a SECRET_KEY rotation also ends pending identity recoveries and /admin sessions. | Open (DO4). Strict xfail. |
+| N3-I23 | `START-SERVER.bat` binds uvicorn to `0.0.0.0` (plain HTTP to the LAN); `SETUP.bat` downloads cloudflared "latest" with no checksum. | Open (server owner). |
+| — | Grafana: if `setup.sh` is skipped, `GRAFANA_ADMIN_PASSWORD` is empty and Grafana falls back to admin/admin (loopback only). | Open (DO4: `${GRAFANA_ADMIN_PASSWORD:?}`). |
+
+### Checked and sound (SEC5)
+- **Ports:** only Caddy publishes; the monitoring UIs listen on 127.0.0.1; PostgreSQL and Redis are on an internal
+  network, behind SCRAM or a password.
+- **Images and repository:** no secret in the image (allow-list `COPY` plus `.dockerignore`), in the tracked tree or
+  in any of the 94 commits.
+- **make_env.py:** `O_EXCL`, mode 0600, prints no secret, refuses to overwrite. upgrade.sh keeps `.env` at 0600.
+- **Logs:** Caddy drops the request from error logs; there is no access log anywhere.
+- **Forwarding headers:** `FORWARDED_ALLOW_IPS` is Caddy's address only; no `trusted_proxies`.
+- **/metrics:** needs a token, and Caddy answers 404 for it.
+- **GitHub Actions:**
+  - every action is pinned to a 40-hex SHA;
+  - no `pull_request_target`, `workflow_run` or `issue_comment` triggers;
+  - `contents: read` everywhere;
+  - secrets only in jobs gated on `workflow_dispatch`;
+  - no artifact downloads;
+  - no `${{ github.event… }}` inside `run:`;
+  - caches from fork PRs are scoped to the PR ref.
+- **Caddy CVE-2026-77281** (fixed in 2.11.4) needs `{http.request.body}`, a rewrite with `?`, or `file_server hide`.
+  This Caddyfile uses none of them.
+
+## Server (SEC1)
+
+Method: live attacks against a throwaway server, a test for each finding, then the fix, then the attack scripts run
+again. Tests: `server/tests/test_sec_n3_server.py`, `test_sec_n3_bodyguard.py`. Also re-checked tonight and still
+holding: the IDOR sweep over ~40 endpoints that take an id, mass assignment, view-once after "opened", JWT
+algorithm pinning, /admin CSRF and session revocation, the link resolver's SSRF rules.
+
+| ID | Sev. | Finding | Status |
+|---|---|---|---|
+| N3-1 | Med–High | A linked browser could approve further device links, and the second device outlived revoking the first. | **Fixed** — only a phone may approve (403). |
+| N3-2 | Medium | JSON nested 5,000 deep (10 KB, no sign-in, no rate limit on `/link/status`) gave a 500 plus a ~2,500-line traceback per request. | **Fixed** — iterative scan, 32 levels max → 422. |
+| N3-3 | Medium | Someone removed from a community group could re-join it with one tap. | **Fixed** — the removal is remembered (interim `meta` rows; a proper table is requested). |
+| N3-4 | Medium | Someone removed from a community could still read and post in all its groups. | **Fixed** — removal cascades to its groups. |
+| N3-15 | Medium | One SIM could hold two accounts via a trunk 0 (`+91 0…`): ban, block and limit evasion. | **Fixed** — trunk 0 dropped for listed countries. |
+| N3-5 | Low–Med | Bidi and invisible characters in names, bios, group and device names (look-alike names). | **Fixed** — cleaned; a name with nothing visible → 422. |
+| N3-8 | Low–Med | Per-address limits counted single IPv6 addresses (same as N3-I19). | **Fixed** — /64. Open: the pending-socket cap in ws.py should use `client_key` too (DO2). |
+| N3-11 | Low–Med | A non-ASCII code to the review number gave a 500 (other numbers 400): an oracle that finds the review account. | **Fixed** — bytes compare. |
+| N3-12 | Low–Med | A device-less sign-in token lived 30 days (N2-V2's second half). | **Fixed** — 24 h. |
+| N3-6 | Low | The profile website accepted `javascript:`, `data:`, `hey://` and `file:`. | **Fixed** — http(s) or a bare host only. |
+| N3-7 | Low | Sign-in codes compared with `!=` (first-audit L4). | **Fixed** — constant time. |
+| N3-9 | Low | /admin login ran PBKDF2 on the event loop (froze every socket). | **Fixed** — thread pool. |
+| N3-10 | Low | A promoted admin could remove the group's creator. | **Fixed** — 400. |
+| N3-13 | Low | RLO in attachment file names (`invoice‮fdp.exe`). | **Fixed** — cleaned. |
+| N3-14 | Low | Staff-looking usernames (`hey.support`, `a.d.m.i.n`) were free. | **Fixed** — reserved. |
+| — | Medium | Block evasion: the blocked person deletes the account and signs up again on the same number. | **Open** — needs a retention decision (keyed hash of the phone) and privacy-policy wording. |
+| — | Low–Med | No registration lock: whoever gets the SMS code can take the identity. | **Open** — product decision. |
+| — | Low | No per-account limit on message volume or storage; any community member can create groups in it; a linked browser can sign out all devices or delete the account; the `/auth/start` intent oracle (bounded per /64); view-once is client-enforced (by design). | **Open.** |
+| — | Info | `RedactSecrets` blanks `record.args`, so uvicorn's access formatter crashes on every redacted line (log noise, nothing leaks). | **Open** (errors.py owner). |
+
+## Protocol against a hostile server (SEC2)
+
+Review only. `server/tools/crypto_n3_attacks.py` plays the hostile operator in front of an honest server, and the
+phones in it follow the Android and iOS rules line by line. Each scenario runs twice: under today's rules it shows
+EXPLOITED, under the proposed rules BLOCKED. `server/tests/test_crypto_n3_attacks.py` runs the same scenarios
+in-process (25 passed, 1 xfailed, on both databases). Android and iOS behave the same on every item.
+
+| ID | Sev. | Finding | Status |
+|---|---|---|---|
+| N3-C1 | High | Linking a browser certifies whatever key the server returns in `/link/approve`. The QR does not bind the browser's key, so the server reads Alice's chats and writes as her; contacts' lines stay sealed and nobody is alerted. | **Open.** Fix: put `#H20("HeyLink/v1"‖web.sign_pk)` in the QR and check it before certifying; ask "Link {name}?" (Android, iOS, web client). |
+| N3-C2 | High | "Confirm" on a device row the server lists can certify a key into the phone's own slot (`device_id == user id`). One tap; Bob sees no key change. | **Open.** Fix: refuse own id and `kind=phone`; confirming requires scanning the browser's QR. |
+| N3-C3 | High | Previous identity keys open messages forever, even after an in-person seal, so a key planted once keeps working. | **Open.** Fix: record `retiredAt` per previous key, accept a previous-key message only if its sealed `sent_at` is earlier, and clear `previous` on `markVerified`. |
+| N3-C4 | Medium | When a verified line's key changes, the message being sent is sealed to the new key. | **Open.** Fix: hold the line until the user taps "Accept new key". |
+| N3-C5 | Medium | Removing a browser is enforced only by the server: certs never expire, and contacts keep encrypting to the removed device. | **Open.** Fixes: client side, remember removed devices (closes your own side only); protocol v2, a device list signed by the phone; server, clear `cert` on revoke (`test_removed_device_loses_its_cert`, strict xfail). |
+| N3-C10 | Medium | The N2-M5 hidden-member fix can be bypassed by a "flash" member who is in one `/members` answer only. | **Open.** Fix: hold a send to someone new and show "X was added"; signed membership for the full fix. |
+| N3-C6 | Low | A message with no sealed context can still be moved between chats. | **Open.** Fix: require `to`/`g` now (pre-launch flag day; PROTOCOL.md §2.1). |
+| N3-C7 | Low | Replays come back after "Clear chat", outside the loaded page, and for view-once. | **Open.** Fix: a persistent seen-set of `from_dev|n`. |
+| N3-C9 | Low | The exact plaintext length is visible to the server. | **Open.** Fix: pad to size buckets (`"p"` field). |
+| — | Low | Prekey rollback is accepted; group `system` lines are free text from the server; the disappearing timer and delete-for-everyone are enforced only by the server; KCI (by design); QR-jacking of `link/start`. | **Open** (by reading the code). |
+| — | High (disclosed) | **Call signalling MITM.** SDP and DTLS fingerprints are relayed unauthenticated, so the server can sit in the middle of call media (also SEC3 and SEC4). | **Open**, protocol work. Already disclosed ("no safety number for calls"). Fix: seal offer and answer, or sign `a=fingerprint` with the identity key. |
+
+Checked and sound: nonces and ephemeral keys are fresh per envelope (libsodium); the AD binds both devices; a
+spoofed sender fails; re-filing a message that has a context fails; the attachment hash is checked before
+decrypting; cert and prekey signatures use separate domains; there is no plaintext downgrade; the test vectors are
+unchanged.
+
+## Android app (SEC3)
+
+All fixes are in the Android working tree. 207 JVM unit tests pass (26 new: `PinVaultTest`, `SecurityN3Test`).
+`HeyViewModel.kt`, `MainActivity.kt` and the notification classes have **not been compiled yet: CI is their first
+build**, so treat these as fixed pending a green CI run.
+
+| ID | Sev. | Finding | Status |
+|---|---|---|---|
+| N3-A1 | Medium | The PIN salt, hash and miss counter were in plain prefs: a copy of the app folder brute-forced the PIN in seconds, and editing the file reset the miss counter (N2-L4). | **Fixed** — EncryptedSharedPreferences backed by Keystore (`PinVault`), moved on first start, fails closed. |
+| N3-A2 | Medium | A fingerprint enrolled later by a thief (who knows the screen PIN) opened Hey. | **Fixed** — `BiometricKey` (invalidated by new enrolment); the PIN is needed once. |
+| N3-A3 | Low–Med | Other apps could drive the exported MainActivity with `decline_call` / `open_chat` extras. | **Fixed** — per-install secret in every Hey PendingIntent (`Tap.PROOF`). |
+| N3-A4 | Low–Med | Confused deputy: an answer to the implicit CROP intent could make Hey upload its own decrypted files. | **Fixed** — `UriGuard` accepts only another app's `content://`. UI request: drop the implicit CROP. |
+| N3-A5 | Low–Med | The session token was in plain prefs. | **Fixed** — `SessionVault` (encrypted). |
+| N3-A6 | Low | The relock timer was defeated by setting the clock back. | **Fixed** — monotonic clock. |
+| N3-A7 | Low | Decrypted media survived sign-out; lock-screen notifications showed names; the clipboard was not marked sensitive. | **Fixed** (the clipboard helper still has to be adopted by the UI). |
+| — | Medium | ICE exposes your IP to callers; stream-webrtc-android 1.3.10 is on Chromium M125 (2024). | **Open** (evaluate relay-only for unverified callers; evaluate the LiveKit WebRTC build). |
+| — | Low | libsodium 1.0.20 CVE-2025-69277 (function not reachable); security-crypto alpha06; FLAG_SECURE gaps (group info, calls, ID camera); tapjacking on API ≤ 30; task affinity on API ≤ 28; FCM call push carries the caller's name; minify off. | **Open** (requests in SEC3's report). |
+
+## iPhone app (SEC4)
+
+All fixes are in the iOS working tree. The Linux harness type-checks 52 files and runs 128 tests with 0 failures
+(13 new in `SecurityNight3Tests`). The KeyStore bug was reproduced against HEAD (5 failures there). Face ID
+enrolment state, `UIPasteboard` and file protection are stubbed on Linux, so they are confirmed only by a real
+Xcode CI run.
+
+| ID | Sev. | Finding | Status |
+|---|---|---|---|
+| N3-i1 | High | A Face ID enrolment added by a thief opened Hey. | **Fixed** — `evaluatedPolicyDomainState` must match the state recorded at the last PIN entry. |
+| N3-i2 | Medium | Setting the clock back kept Hey unlocked. | **Fixed** — max(wall clock, uptime); a reboot locks. |
+| N3-i3 | Medium | The lock was decided late on return: one frame of chats showed, and a link could reach an unlocked model. | **Fixed** — decided on `willEnterForeground`. |
+| N3-i4 | Medium | Decrypted media was protected only "until first unlock" (exposed to AFU extraction). | **Fixed** — `completeUnlessOpen`, existing copies migrated. |
+| N3-i5 | Medium | Disappearing media stayed on disk if it expired while the app was closed. | **Fixed** — expiry index, swept at launch and foreground. |
+| N3-i6 | Medium | Changing the server sent the bearer token to the typed address before checking it. | **Fixed** — tokenless `health(at:)` check. UI request: ask for the PIN first. |
+| N3-i7 | Medium | A KeyStore started before first unlock flagged nothing, and could overwrite the real TOFU table. | **Fixed** — no learning or writes until the Keychain is read. Still open: SEC2's request that `accept()` return no devices while the Keychain is not yet read. |
+| N3-i8 | Low | Release builds accepted http:// servers; an `idx()` race; crash-left temp files; clipboard. | **Fixed** (the clipboard helper still has to be adopted by the UI). |
+| — | Medium | The app PIN is SHA-256×5000 in an `AfterFirstUnlock` Keychain item, so an extracted item is brute-forced offline. | **Open** (Secure Enclave or memory-hard KDF, with Android parity). |
+| — | Low | `hey://` custom scheme can be hijacked (needs universal links); ICE exposes your IP; picker temp files use the default protection class. | **Open.** |
+
+## Not examined tonight
+- The Hey for web source: it is not in the repository (N3-I11). Only the built bundle was read, for the CSP.
+- A real Docker or Caddy run of the new deploy kit: no daemon here, and fetching a Caddy binary was refused by this
+  machine's safety check. Run `deploy/check-config.sh` and README step 9's `caddy validate` on the first VPS.
+- Real-device behaviour of the Android Keystore and BiometricPrompt changes and the iOS Face ID enrolment check:
+  CI and a device test are the proof.
+- Load testing of the WebSocket paths beyond reading the code (N3-I20; DO5 covered capacity, not abuse).

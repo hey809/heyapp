@@ -41,6 +41,25 @@ NO_ACCOUNT = "No Hey account on this number. Create one instead."
 ACCOUNT_EXISTS = "This number already has a Hey account. Log in instead."
 
 
+def _same_code(typed: str, code: str) -> bool:
+    """Night 3 (N3-7): a sign-in code compared in constant time, as bytes. `compare_digest` on two `str`s raises
+    TypeError when either holds a non-ASCII character, so "١٢٣٤٥٦" (Arabic-Indic digits, which some keyboards
+    type) sent to a review number answered 500 instead of "That code is wrong"."""
+    return secrets.compare_digest(typed.strip().encode("utf-8"), code.encode("utf-8"))
+
+
+# Night 3 (N3-14): "hey.support", "hey_admin", "support_" or "a.d.m.i.n" read as Hey's own staff to anyone who gets a
+# request from them. Dots and underscores are ignored when checking, and Hey's name with a staff word is reserved.
+_STAFF_WORDS = ("support", "help", "team", "official", "admin", "security", "safety", "staff", "verify", "verified", "moderator")
+
+
+def _reserved(username: str) -> bool:
+    bare = username.replace(".", "").replace("_", "")
+    if bare in RESERVED or bare in _STAFF_WORDS:
+        return True
+    return bare.startswith("hey") and any(w in bare for w in _STAFF_WORDS)
+
+
 def _clean_username(raw: str) -> str:
     return raw.strip().lstrip("@").lower()
 
@@ -48,7 +67,7 @@ def _clean_username(raw: str) -> str:
 async def _username_problem(session: AsyncSession, username: str, me_id: str | None) -> str | None:
     if not USERNAME_RE.match(username):
         return "3–32 characters: letters, numbers, dots or underscores. It must start with a letter or number."
-    if username in RESERVED:
+    if _reserved(username):
         return "That username is reserved."
     other = (await session.execute(select(User.id).where(User.username == username))).scalar_one_or_none()
     if other and other != me_id:
@@ -153,7 +172,7 @@ async def verify(body: VerifyIn, session: AsyncSession = Depends(get_session)):
     review_code = settings.review_accounts().get(phone)
     if review_code is not None:
         # Review account: check against the fixed code
-        if not secrets.compare_digest(body.code.strip(), review_code):
+        if not _same_code(body.code, review_code):
             raise HTTPException(status.HTTP_400_BAD_REQUEST, "That code is wrong. Check it and try again.")
         # Night 2: a fixed code is a standing key to an account; the operator should see every time it is used.
         log.warning("review account signed in: %s", sms_mod.mask_phone(phone))
@@ -165,7 +184,7 @@ async def verify(body: VerifyIn, session: AsyncSession = Depends(get_session)):
             # Local OTP exists (demo fallback); check it
             if otp.attempts >= 5:
                 raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "Too many wrong codes. Ask for a new one.")
-            if body.code.strip() != otp.code:
+            if not _same_code(body.code, otp.code):  # N3-7 (first audit L4)
                 otp.attempts += 1
                 await session.commit()
                 raise HTTPException(status.HTTP_400_BAD_REQUEST, "That code is wrong. Check it and try again.")
@@ -182,7 +201,7 @@ async def verify(body: VerifyIn, session: AsyncSession = Depends(get_session)):
             raise HTTPException(status.HTTP_400_BAD_REQUEST, "This code has expired. Ask for a new one.")
         if otp.attempts >= 5:
             raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "Too many wrong codes. Ask for a new one.")
-        if body.code.strip() != otp.code:
+        if not _same_code(body.code, otp.code):  # N3-7 (first audit L4)
             otp.attempts += 1
             await session.commit()
             raise HTTPException(status.HTTP_400_BAD_REQUEST, "That code is wrong. Check it and try again.")

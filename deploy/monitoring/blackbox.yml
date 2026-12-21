@@ -1,0 +1,15 @@
+# blackbox-exporter modules (docker compose --profile monitoring).
+modules:
+  # GET https://<HEY_DOMAIN>/api/health: 200 only when DNS, the certificate, Caddy, the server and its database all work.
+  hey_https:
+    prober: http
+    timeout: 10s
+    http:
+      method: GET
+      valid_status_codes: [200]
+      fail_if_not_ssl: true
+      preferred_ip_protocol: ip4
+      ip_protocol_fallback: true
+      follow_redirects: false
+      headers:
+        User-Agent: hey-blackbox

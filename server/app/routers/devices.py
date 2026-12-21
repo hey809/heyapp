@@ -27,7 +27,7 @@ from ..e2ee import check_prekey, device_out
 from ..models import Device, LinkRequest, User
 from ..realtime import hub
 from ..schemas import DeviceOut, LinkApproveIn, LinkApproveOut, LinkKeysOut, LinkPollIn, LinkStartIn, LinkStartOut, LinkStatusOut
-from ..security import auth_limit, create_token, current_device, current_user
+from ..security import Auth, auth_limit, create_token, current_auth, current_device, current_user
 from ..services import me_out
 
 router = APIRouter(prefix="/api/devices", tags=["devices"])
@@ -44,7 +44,8 @@ async def link_start(body: LinkStartIn, session: AsyncSession = Depends(get_sess
     if body.sign_pk is not None:
         check_prekey(body.sign_pk, body.spk_id, body.spk_pk, body.spk_sig)
     req = LinkRequest(
-        secret=secrets.token_urlsafe(32), device_name=body.name.strip()[:80] or "Web", kind=body.kind[:16] or "web",
+        secret=secrets.token_urlsafe(32), device_name=body.name[:80] or "Web",  # name cleaned by the schema (N3-5)
+        kind=body.kind[:16] or "web",
         expires_at=utcnow() + timedelta(minutes=LINK_MINUTES),
         sign_pk=body.sign_pk, spk_id=body.spk_id, spk_pk=body.spk_pk, spk_sig=body.spk_sig,
     )
@@ -90,9 +91,16 @@ async def link_status(link_id: str, session: AsyncSession = Depends(get_session)
 
 
 @router.post("/link/approve", response_model=LinkApproveOut)
-async def link_approve(body: LinkApproveIn, me: User = Depends(current_user), session: AsyncSession = Depends(get_session)):
+async def link_approve(body: LinkApproveIn, auth: Auth = Depends(current_auth), session: AsyncSession = Depends(get_session)):
     """The phone scanned the QR: create the device and hand its token to the waiting link request. The response
-    carries `keys` (device_id, sign_pk) so the phone can make the cert and call POST /api/keys/certify."""
+    carries `keys` (device_id, sign_pk) so the phone can make the cert and call POST /api/keys/certify.
+
+    Night 3 (N3-1): the phone only — the same rule as POST /api/keys/certify. A linked browser's token could approve
+    links too, so whoever stole one (XSS, a shared computer) linked a second device of their own, and that one stayed
+    signed in after the owner revoked the browser they knew about. No web app calls this."""
+    me = auth.user
+    if auth.device is not None and auth.device.kind != "phone":
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Link new devices from your phone.")
     secret = body.code.strip()
     if secret.startswith(QR_PREFIX):
         secret = secret[len(QR_PREFIX):]
@@ -144,7 +152,7 @@ async def revoke_device(device_id: str, me: User = Depends(current_user), sessio
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "That's your phone. Sign out from Settings instead.")
     d.revoked_at = utcnow()
     d.token_version += 1
-    d.active = False
+    d.active, d.cert = False, None  # SEC2 (night 3): a removed device keeps no certificate
     d.push_token = d.voip_token = d.push_platform = None
     await session.commit()
     await hub.send(me.id, {"type": "devices_changed", "revoked": d.id})
@@ -168,7 +176,7 @@ async def logout_device(me: User = Depends(current_user), device: Device | None 
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "This isn't a linked device.")
     device.revoked_at = utcnow()
     device.token_version += 1
-    device.active = False
+    device.active, device.cert = False, None  # SEC2 (night 3)
     device.push_token = device.voip_token = device.push_platform = None
     await session.commit()
     await hub.send(me.id, {"type": "devices_changed"})

@@ -96,7 +96,6 @@ def test_server_hands_the_phone_exactly_the_key_the_browser_sent(client, world):
     assert atk.link_key_hash(atk.unb64u(out["keys"]["sign_pk"])) == atk.link_key_hash(b.keys.sign_pk)
 
 
-@pytest.mark.xfail(reason="SEC2 request to SEC1: clear `cert` when a device is removed (defence in depth for S5)", strict=False)
 def test_removed_device_loses_its_cert(client, world):
     import asyncio
     import os

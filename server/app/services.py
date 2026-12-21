@@ -1,11 +1,13 @@
 import secrets
 
 from fastapi import HTTPException, status
-from sqlalchemy import and_, or_, select
+from dataclasses import dataclass
+
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .db import as_utc, utcnow
-from .models import POLICY_KEYS, Attachment, Block, Connection, ConnPolicy, ConnRequest, Envelope, Message, User
+from .models import POLICY_KEYS, Attachment, Block, Connection, ConnPolicy, ConnRequest, Envelope, Group, GroupMember, GroupMessage, Message, User
 from .realtime import hub
 from .schemas import ContactOut, EnvelopeOut, MeOut, MessageOut, PersonOut, PolicyOut, ProfileOut, VisibilityLevel
 
@@ -389,8 +391,28 @@ async def envelopes_for_device(session: AsyncSession, message_ids: list[int], de
     if not device_id or not message_ids:
         return {}
     col = Envelope.group_message_id if group else Envelope.message_id
-    rows = await session.execute(select(Envelope).where(col.in_(message_ids), Envelope.device_id == device_id))
+    rows = await session.execute(select(Envelope).where(ids_match(session, col, message_ids), Envelope.device_id == device_id))
     return {(e.group_message_id if group else e.message_id): e for e in rows.scalars()}
+
+
+def ids_match(session: AsyncSession, col, ids: list[int]):
+    """`col IN ids`, written for PostgreSQL as `col = ANY(:array)`: ONE bound parameter whatever the length.
+
+    Night 3 (DO1), measured: asyncpg prepares every statement, and after five runs PostgreSQL may switch a prepared
+    statement to a generic plan that no longer sees the values. For `message_id IN ($2 … $301) AND device_id = $1`
+    the generic plan walked ix_envelopes_device_id — every envelope a device ever received — and took 640 ms instead
+    of 2.5 ms; it made the chat list of a person with 300 chats ~0.9 s from its sixth load on. With a single array
+    parameter the generic plan keeps the (message_id, device_id) index (1 ms). It also stops each list length from
+    being a separate prepared statement. SQLite keeps the plain IN list."""
+    from .db import engine  # noqa: PLC0415
+
+    bind = getattr(session, "bind", None) or engine
+    if bind.dialect.name == "postgresql":
+        from sqlalchemy import Integer, any_, bindparam  # noqa: PLC0415
+        from sqlalchemy.dialects.postgresql import ARRAY  # noqa: PLC0415
+
+        return col == any_(bindparam(None, list(ids), type_=ARRAY(Integer)))
+    return col.in_(ids)
 
 
 async def messages_out(session: AsyncSession, rows: list[Message], viewer_id: str, receipts: bool, device_id: str | None = None) -> list[MessageOut]:
@@ -455,3 +477,136 @@ def touch_sent(user: User) -> None:
     """v5.1 SOS: every send (and "I'm here") restarts the emergency-wipe clock."""
     user.last_sent_at = utcnow()
     user.sos_warned_at = None
+
+
+# ---- night 3 (DO1): batched lookups for the chat list and the group list -----------------------------------------
+
+async def latest_direct_ids(session: AsyncSession, me_id: str, partner_ids: list[str]) -> dict[str, int]:
+    """partner id -> id of the newest message of my 1:1 chat with them that I may see (visible_to: a scheduled
+    message only for its sender). "Message yourself" is partner == me.
+
+    Two index probes per partner (ix_messages_pair, newest first) instead of reading every message I ever sent or
+    received and grouping them: on PostgreSQL with 100 000 messages in 300 chats, 370 ms -> about 10 ms. The cost no
+    longer grows with how many messages a person has, only with how many chats."""
+    out: dict[str, int] = {}
+    for part in _chunks(list(dict.fromkeys(partner_ids))):
+        mine = (select(func.max(Message.id)).where(Message.sender_id == me_id, Message.recipient_id == User.id)
+                .correlate(User).scalar_subquery())
+        theirs = (select(func.max(Message.id)).where(Message.sender_id == User.id, Message.recipient_id == me_id,
+                                                     Message.deliver_at.is_(None))
+                  .correlate(User).scalar_subquery())
+        for uid, a, b in (await session.execute(select(User.id, mine, theirs).where(User.id.in_(part)))).all():
+            newest = max((x for x in (a, b) if x is not None), default=None)
+            if newest is not None:
+                out[uid] = newest
+    return out
+
+
+async def latest_direct_messages(session: AsyncSession, me_id: str, partner_ids: list[str]) -> dict[str, Message]:
+    """partner id -> the newest visible Message of that chat (see latest_direct_ids). Two queries in all."""
+    ids = await latest_direct_ids(session, me_id, partner_ids)
+    if not ids:
+        return {}
+    rows: dict[int, Message] = {}
+    for part in _chunks(list(ids.values())):
+        rows.update({m.id: m for m in (await session.execute(select(Message).where(Message.id.in_(part)))).scalars()})
+    return {pid: rows[mid] for pid, mid in ids.items() if mid in rows}
+
+
+async def has_self_chat(session: AsyncSession, me_id: str) -> bool:
+    """Has this person ever sent themselves something ("Message yourself" then appears in the chat list)."""
+    row = await session.execute(select(Message.id).where(Message.sender_id == me_id, Message.recipient_id == me_id).limit(1))
+    return row.first() is not None
+
+
+async def unread_direct_counts(session: AsyncSession, me_id: str) -> dict[str, int]:
+    """sender id -> how many of their messages to me are unread (not deleted, not still scheduled). Served by the
+    partial index ix_messages_unread, which holds only unread rows."""
+    rows = await session.execute(
+        select(Message.sender_id, func.count())
+        .where(Message.recipient_id == me_id, Message.sender_id != me_id, Message.read_at.is_(None),
+               Message.deleted_at.is_(None), Message.deliver_at.is_(None))
+        .group_by(Message.sender_id)
+    )
+    return dict(rows.all())
+
+
+@dataclass
+class GroupSummary:
+    """What a group list row needs besides the group itself, for one viewer."""
+
+    member: GroupMember | None
+    member_count: int
+    last: GroupMessage | None
+    unread: int
+
+
+def group_visible_to(viewer_id: str):
+    """v5.1: a scheduled group message exists only for its sender until it is delivered (as groups.py `_visible`)."""
+    return or_(GroupMessage.deliver_at.is_(None), GroupMessage.sender_id == viewer_id)
+
+
+async def group_summaries(session: AsyncSession, me_id: str, group_ids: list[str]) -> dict[str, GroupSummary]:
+    """group id -> GroupSummary for `me_id`, in five queries however many groups (it was four queries per group,
+    plus three for each group's last message: 411 queries and ~800 ms for someone in 61 groups on PostgreSQL).
+    Same rules as the per-group code: last message and unread count only for a member; unread = delivered, not
+    deleted, not mine, newer than my last_read_id."""
+    ids = list(dict.fromkeys(group_ids))
+    out: dict[str, GroupSummary] = {}
+    if not ids:
+        return out
+    members: dict[str, GroupMember] = {}
+    counts: dict[str, int] = {}
+    last_ids: dict[str, int] = {}
+    unread: dict[str, int] = {}
+    for part in _chunks(ids):
+        members.update({m.group_id: m for m in (await session.execute(
+            select(GroupMember).where(GroupMember.group_id.in_(part), GroupMember.user_id == me_id))).scalars()})
+        counts.update(dict((await session.execute(
+            select(GroupMember.group_id, func.count()).where(GroupMember.group_id.in_(part)).group_by(GroupMember.group_id))).all()))
+        newest = (select(func.max(GroupMessage.id)).where(GroupMessage.group_id == Group.id, group_visible_to(me_id))
+                  .correlate(Group).scalar_subquery())
+        mine = [g for g in part if g in members]
+        if mine:
+            last_ids.update({g: mid for g, mid in (await session.execute(select(Group.id, newest).where(Group.id.in_(mine)))).all()
+                             if mid is not None})
+            unread.update(dict((await session.execute(
+                select(GroupMember.group_id, func.count(GroupMessage.id))
+                .join(GroupMessage, and_(GroupMessage.group_id == GroupMember.group_id, GroupMessage.id > GroupMember.last_read_id))
+                .where(GroupMember.user_id == me_id, GroupMember.group_id.in_(mine),
+                       GroupMessage.sender_id != me_id,  # as before: SQL NULL != x is not true, so system rows don't count
+                       GroupMessage.deleted_at.is_(None), GroupMessage.deliver_at.is_(None))
+                .group_by(GroupMember.group_id))).all()))
+    lasts: dict[int, GroupMessage] = {}
+    for part in _chunks(list(last_ids.values())):
+        lasts.update({m.id: m for m in (await session.execute(select(GroupMessage).where(GroupMessage.id.in_(part)))).scalars()})
+    for g in ids:
+        m = members.get(g)
+        out[g] = GroupSummary(member=m, member_count=counts.get(g, 0),
+                              last=lasts.get(last_ids[g]) if m is not None and g in last_ids else None,
+                              unread=unread.get(g, 0) if m is not None else 0)
+    return out
+
+
+async def page_between(session: AsyncSession, me_id: str, other_id: str, before: int | None, limit: int) -> list[Message]:
+    """One page of a 1:1 chat as I may see it (visible_to), oldest first: the `limit` newest messages with id < before.
+
+    Night 3 (DO1): each direction is its own newest-first walk of ix_messages_pair that stops after `limit` rows, and
+    the two are merged here. The single `(a→b OR b→a) ORDER BY id DESC LIMIT n` query had to fetch EVERY message of
+    the chat and sort them: 74 ms for a 60 000-message chat on PostgreSQL, growing with the chat; this is 3 ms
+    whatever its length."""
+    def side(sender: str, recipient: str):
+        q = select(Message).where(Message.sender_id == sender, Message.recipient_id == recipient)
+        if sender != me_id:
+            q = q.where(Message.deliver_at.is_(None))  # someone else's scheduled message isn't there yet
+        if before:
+            q = q.where(Message.id < before)
+        return q.order_by(Message.id.desc()).limit(limit)
+
+    rows = list((await session.execute(side(me_id, other_id))).scalars())
+    if other_id != me_id:
+        rows += list((await session.execute(side(other_id, me_id))).scalars())
+    rows.sort(key=lambda m: m.id, reverse=True)
+    rows = rows[:limit]
+    rows.reverse()
+    return rows

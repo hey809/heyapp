@@ -498,6 +498,27 @@ def _push() -> list[Check]:
     ]
 
 
+def _metrics_token() -> Check:
+    """Night 3 (DO4): the Prometheus scrape token (app/metrics.py). Off is fine; on with a weak, public or unreadable
+    token is not — /metrics would then be either open to guessing or silently off while the dashboards say "down"."""
+    from . import metrics  # noqa: PLC0415
+
+    name = "Monitoring token (/metrics)"
+    raw = (os.environ.get("METRICS_TOKEN") or "").strip()
+    path = (os.environ.get("METRICS_TOKEN_FILE") or "").strip()
+    if not raw and not path:
+        return Check(name, True, "off — /metrics answers 404 (no METRICS_TOKEN / METRICS_TOKEN_FILE)", level=SHOULD)
+    token = metrics.load_token()
+    fix = ("Write a long random token (deploy/make_env.py --metrics-token makes deploy/secrets/metrics-token) and set "
+           "METRICS_TOKEN_FILE=/run/hey-secrets/metrics-token; the file must be readable by uid 10001 (docs/RUNBOOK.md).")
+    if not token:
+        why = "the token file can't be read" if path and not raw else f"the token is shorter than {metrics.TOKEN_MIN} characters"
+        return Check(name, False, f"/metrics is OFF: {why}", fix=fix, level=SHOULD)
+    if _looks_like_placeholder(token):
+        return Check(name, False, "the token looks copied from documentation", fix=fix, level=SHOULD)
+    return Check(name, True, "on, with a token of a safe length", level=SHOULD)
+
+
 def checks() -> list[Check]:
     """Everything that must be true before a real user or a store reviewer touches this server."""
     out: list[Check] = []
@@ -552,6 +573,7 @@ def checks() -> list[Check]:
     out.extend(_ice())
     out.append(_aadhaar())
     out.append(_running_as_root())
+    out.append(_metrics_token())
 
     out.extend(_push())
     return out

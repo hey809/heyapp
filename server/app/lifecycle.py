@@ -100,7 +100,24 @@ async def purge_unsent_uploads(session: AsyncSession, now: datetime, age: timede
     return len(stale)
 
 
-async def purge_orphan_blobs(session: AsyncSession, now: datetime, grace: timedelta = timedelta(hours=1)) -> int:
+def _old_files(folder, cutoff: float) -> list:
+    """Files in `folder` last modified before `cutoff` (a timestamp). Blocking: called in a worker thread."""
+    import os  # noqa: PLC0415
+
+    from pathlib import Path  # noqa: PLC0415
+
+    out = []
+    with os.scandir(folder) as entries:
+        for entry in entries:
+            try:
+                if entry.is_file(follow_symlinks=False) and entry.stat().st_mtime < cutoff:
+                    out.append(Path(entry.path))
+            except OSError:  # vanished between listing and stat, or unreadable: not ours to worry about
+                continue
+    return out
+
+
+async def purge_orphan_blobs(session: AsyncSession, now: datetime, grace: timedelta = timedelta(minutes=55)) -> int:
     """v8.0 (SECURITY-AUDIT.md H2) — delete files in the attachments folder that no `Attachment` row points at.
 
     The reconciliation half of the deletion promise on /legal/delete-account. Blobs are deleted after the commit
@@ -113,14 +130,10 @@ async def purge_orphan_blobs(session: AsyncSession, now: datetime, grace: timede
     folder = settings.attachments_dir
     if not folder.is_dir():
         return 0
-    cutoff = (now - grace).timestamp()
-    candidates = []
-    for path in folder.iterdir():
-        try:
-            if path.is_file() and path.stat().st_mtime < cutoff:
-                candidates.append(path)
-        except OSError:  # vanished between listing and stat, or unreadable: not ours to worry about
-            continue
+    # Night 3 (DO1): the folder walk is one stat() per file — 0.58 s for 100 000 blobs, measured — and it used to run
+    # on the event loop, freezing every request and socket of the server for that long on every sweep. It runs in a
+    # worker thread now, and sweep_once runs this pass every ORPHAN_SWEEP_EVERY instead of every 30 s.
+    candidates = await asyncio.to_thread(_old_files, folder, (now - grace).timestamp())
     if not candidates:
         return 0
     removed = 0
@@ -500,11 +513,30 @@ async def sweep_once(now: datetime | None = None) -> dict:
             # v8.0 (SECURITY-AUDIT.md H2): collect blobs whose rows are gone — a failed unlink after a deletion,
             # or a crash between the commit and the unlink. Nothing else can ever find them.
             stats["unsent_uploads"] = await purge_unsent_uploads(session, now)
-            stats["orphan_blobs"] = await purge_orphan_blobs(session, now)
+            stats["orphan_blobs"] = await _orphan_pass(session, now)  # purge_orphan_blobs, every ORPHAN_SWEEP_EVERY
             from .routers.verify import purge as verify_purge  # noqa: PLC0415  (v6.0: review images <= 7 days)
 
             stats["verify"] = await verify_purge(session, now)
     return stats
+
+
+# Night 3 (DO1): the orphan-blob pass walks the whole attachments folder, so it runs every 5 minutes, not every 30 s.
+# Orphans are still collected within the hour the delete-account page promises: the grace period is 55 minutes
+# (it only has to cover the milliseconds between an upload writing its file and committing its row), so 55 min plus
+# at most one 5-minute interval keeps "within the hour" true.
+ORPHAN_SWEEP_EVERY = timedelta(minutes=5)
+_last_orphan_pass: datetime | None = None
+
+
+async def _orphan_pass(session: AsyncSession, now: datetime) -> int:
+    """purge_orphan_blobs, at most once per ORPHAN_SWEEP_EVERY of sweep time (`now`, so tests that pass their own
+    time stay deterministic). A clock that went backwards runs it again rather than never."""
+    global _last_orphan_pass
+    last = _last_orphan_pass
+    if last is not None and timedelta(0) <= now - last < ORPHAN_SWEEP_EVERY:
+        return 0
+    _last_orphan_pass = now
+    return await purge_orphan_blobs(session, now)
 
 
 # v8.0: when the last sweep FINISHED without an error (time.monotonic()), for GET /api/health — the owner can see a

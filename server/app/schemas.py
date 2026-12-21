@@ -1,20 +1,41 @@
 import re
+import unicodedata
 from datetime import date, datetime
 from typing import Literal
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 VisibilityLevel = Literal["everyone", "connections", "nobody"]
 
 
+# Night 3 (N3-2): how deep a request body may nest. Every body a Hey client sends is at most three levels deep (a
+# report: body → messages → item; a send: body → envelopes → envelope), so this is generous.
+MAX_JSON_DEPTH = 32
+TOO_DEEP = "That request is nested too deeply."
+
+
+def _scan(value) -> str | None:
+    """'nul' if a string anywhere in `value` holds U+0000, 'deep' if it nests past MAX_JSON_DEPTH, else None.
+
+    Night 3 (N3-2): iterative. It used to recurse once per level, so `[[[[…]]]]` 5000 deep — still valid JSON, and
+    only 10 KB — raised RecursionError: a 500 with a 2,500-line traceback in the log, on endpoints with no rate limit."""
+    stack = [(value, 0)]
+    while stack:
+        v, depth = stack.pop()
+        if isinstance(v, str):
+            if "\x00" in v:
+                return "nul"
+            continue
+        if isinstance(v, (dict, list, tuple)):
+            if depth >= MAX_JSON_DEPTH:
+                return "deep"
+            items = [x for kv in v.items() for x in kv] if isinstance(v, dict) else v
+            stack.extend((x, depth + 1) for x in items)
+    return None
+
+
 def _has_nul(value) -> bool:
-    if isinstance(value, str):
-        return "\x00" in value
-    if isinstance(value, dict):
-        return any(_has_nul(k) or _has_nul(v) for k, v in value.items())
-    if isinstance(value, (list, tuple)):
-        return any(_has_nul(v) for v in value)
-    return False
+    return _scan(value) == "nul"
 
 
 class Strict(BaseModel):
@@ -25,7 +46,10 @@ class Strict(BaseModel):
     def _no_nul(cls, data):
         """Night 2: PostgreSQL can't store U+0000 (a bare 500 there; SQLite stored it). No app sends one, so every
         request body refuses it, nested fields included. tests/test_nul_bytes_n2.py."""
-        if _has_nul(data):
+        problem = _scan(data)
+        if problem == "deep":
+            raise ValueError(TOO_DEEP)
+        if problem == "nul":
             raise ValueError("Something you sent contains a character that isn't allowed (U+0000). Remove it and try again.")
         return data
 
@@ -34,6 +58,91 @@ class Strict(BaseModel):
 # is refused here (422 with a sentence) instead of reaching the driver: SQLite raised OverflowError past 64 bits (a
 # 500) and asyncpg past 32 (answered as "database down", 503). tests/test_int_range_n2.py.
 INT32_MAX = 2**31 - 1
+
+
+# ---- Night 3 (N3-5): text other people see ----------------------------------------------------------------------
+# A display name holding U+202E (RIGHT-TO-LEFT OVERRIDE) renders backwards, so "\u202eRekab Ylime" shows as someone
+# else's name; zero-width characters make a string that looks identical to another person's and isn't. Names, the
+# profile lines under them, group names and linked-device names are cleaned before they are stored: invisible format
+# characters (Unicode category Cf) and control characters go; in one-line fields odd spaces become a plain space and
+# runs of spaces become one (a bio keeps its line breaks, tabs and spacing). Stripped rather than refused, because some keyboards insert direction marks by themselves.
+#
+# Kept: ZWJ / ZWNJ between two non-ASCII characters — Devanagari, Malayalam and other Indic scripts need them to
+# write a name correctly, and emoji sequences (👩‍👩‍👧) are joined with ZWJ. Between Latin letters they are invisible
+# and go. Tag characters stay only inside an emoji flag sequence (they follow U+1F3F4).
+_JOINERS = {"\u200c", "\u200d"}
+_BLANK_LETTERS = {"\u115f", "\u1160", "\u3164", "\uffa0", "\u2800"}  # Hangul fillers, braille blank: letters that show nothing
+
+
+def clean_text(value: str, *, multiline: bool = False) -> str:
+    out: list[str] = []
+    chars = list(value)
+    for i, ch in enumerate(chars):
+        cat = unicodedata.category(ch)
+        if ch in _JOINERS:
+            prev = out[-1] if out else ""
+            nxt = chars[i + 1] if i + 1 < len(chars) else ""
+            if prev and nxt and not prev.isascii() and not nxt.isascii() and not prev.isspace() and not nxt.isspace():
+                out.append(ch)
+            continue
+        if 0xE0020 <= ord(ch) <= 0xE007F:  # tag characters: only right after the black flag or another tag
+            if out and (out[-1] == "\U0001F3F4" or 0xE0020 <= ord(out[-1]) <= 0xE007F):
+                out.append(ch)
+            continue
+        if ch in "\n\t" and multiline:  # a bio keeps its lines and tabs as written
+            out.append(ch)
+            continue
+        if cat in ("Cf", "Cs", "Co", "Cn") or ch in _BLANK_LETTERS:
+            continue
+        if cat == "Cc" or cat in ("Zs", "Zl", "Zp"):
+            out.append(" ")
+            continue
+        out.append(ch)
+    text = "".join(out)
+    if multiline:
+        return text.strip()  # only what was invisible is gone; spacing is the writer's
+    return re.sub(r" {2,}", " ", text).strip()
+
+
+NOTHING_VISIBLE = "That name has nothing visible in it. Type it with letters you can see."
+
+
+def _clean_line(value: str | None) -> str | None:
+    return None if value is None else clean_text(value)
+
+
+def _clean_name(value: str | None) -> str | None:
+    """A name that must not end up empty (a person's or a group's)."""
+    if value is None:
+        return None
+    text = clean_text(value)
+    if not text:
+        raise ValueError(NOTHING_VISIBLE)
+    return text
+
+
+# ---- Night 3 (N3-6): a profile website is a web address -----------------------------------------------------------
+# Every client turns it into a link. "javascript:…", "data:…", "file:…" or "hey://link/…" there is a script, a page or
+# an app action one tap away on a stranger's profile.
+_WEB_SCHEME = re.compile(r"^https?://[^\s/?#]+\S*$", re.IGNORECASE)
+# host:port needs a dot in the host: "javascript:1/alert(1)" has the shape of host:port/path and is a script.
+_HOST_PORT = re.compile(r"^[^\s/:?#@]+\.[^\s/:?#@]+:\d{1,5}(?:[/?#]\S*)?$")
+NOT_A_WEBSITE = "Enter a web address, like example.com or https://example.com."
+
+
+def _check_website(value: str | None) -> str | None:
+    if value is None:
+        return None
+    text = clean_text(value)
+    if not text:
+        return ""
+    if any(ch.isspace() for ch in text):
+        raise ValueError(NOT_A_WEBSITE)
+    if "://" in text or ":" in text.split("/", 1)[0]:
+        # A scheme, or something before the first "/" with a colon in it: only http(s), or host:port.
+        if not (_WEB_SCHEME.match(text) or _HOST_PORT.match(text)):
+            raise ValueError(NOT_A_WEBSITE)
+    return text
 
 
 # ---- auth / profile --------------------------------------------------------------
@@ -124,6 +233,13 @@ class MePatch(Strict):
     about_visibility: VisibilityLevel | None = None
     # v7.1: "YYYY-MM-DD"; age must be 13..120 (422 otherwise). Changing it after ID verification takes the badge.
     dob: date | None = None
+
+    # Night 3 (N3-5, N3-6): what other people see is cleaned of invisible and direction-changing characters, and the
+    # website has to be a web address.
+    _name = field_validator("name")(classmethod(lambda cls, v: _clean_name(v)))
+    _lines = field_validator("headline", "company", "title", "location")(classmethod(lambda cls, v: _clean_line(v)))
+    _bio = field_validator("bio")(classmethod(lambda cls, v: None if v is None else clean_text(v, multiline=True)))
+    _site = field_validator("website")(classmethod(lambda cls, v: _check_website(v)))
 
 
 class UsernameCheck(BaseModel):
@@ -422,6 +538,10 @@ class LinkStartIn(Strict):
     spk_pk: str | None = Field(default=None, min_length=43, max_length=43, pattern=B64U)
     spk_sig: str | None = Field(default=None, min_length=86, max_length=86, pattern=B64U)
 
+    # N3-5: the phone shows this name on its "Link this device?" screen — an attacker's QR must not be able to make it
+    # read like something else. Empty after cleaning falls back to "Web" in the endpoint.
+    _name = field_validator("name")(classmethod(lambda cls, v: clean_text(v)))
+
 
 class LinkStartOut(BaseModel):
     link_id: str
@@ -479,6 +599,8 @@ class DeviceKeysIn(Strict):
     spk_sig: str = Sig64
     cert: str | None = Field(default=None, min_length=86, max_length=86, pattern=B64U)
 
+    _name = field_validator("name")(classmethod(lambda cls, v: _clean_line(v)))  # N3-5
+
 
 class DeviceRegisterOut(BaseModel):
     device: DeviceOut
@@ -521,11 +643,17 @@ class GroupIn(Strict):
     parent_id: str | None = None  # a group inside a community
     members: list[str] = Field(default_factory=list)  # user ids (must be your connections)
 
+    _name = field_validator("name")(classmethod(lambda cls, v: _clean_name(v)))  # N3-5
+    _desc = field_validator("description")(classmethod(lambda cls, v: clean_text(v, multiline=True)))
+
 
 class GroupPatch(Strict):
     name: str | None = Field(default=None, min_length=1, max_length=100)
     description: str | None = Field(default=None, max_length=1000)
     disappearing_seconds: Literal[0, 300, 3600, 86400, 604800] | None = None  # v5.1, admins only
+
+    _name = field_validator("name")(classmethod(lambda cls, v: _clean_name(v)))  # N3-5
+    _desc = field_validator("description")(classmethod(lambda cls, v: None if v is None else clean_text(v, multiline=True)))
 
 
 class GroupMemberOut(BaseModel):

@@ -6,10 +6,16 @@ from sqlalchemy.orm import DeclarativeBase
 from .config import settings
 
 _is_sqlite = settings.database_url.startswith("sqlite")
+# Night 3 (DO1): pool size, overflow and wait are settings (app/config.py) instead of SQLAlchemy's 5 + 10 / 30 s.
+# pool_recycle replaces connections older than 30 minutes, so a PgBouncer or firewall that drops idle connections
+# never hands a request a dead one; pre_ping still checks each checkout.
 engine = create_async_engine(
     settings.database_url,
     pool_pre_ping=True,
-    connect_args={"timeout": 30} if _is_sqlite else {},
+    **({"connect_args": {"timeout": 30}} if _is_sqlite else {
+        "pool_size": settings.db_pool_size, "max_overflow": settings.db_max_overflow,
+        "pool_timeout": settings.db_pool_timeout, "pool_recycle": 1800,
+    }),
 )
 SessionLocal = async_sessionmaker(engine, expire_on_commit=False)
 
@@ -143,6 +149,66 @@ _NEW_INDEXES = [
     # (every message sent without a client_id) never collide, on SQLite or PostgreSQL.
     "CREATE UNIQUE INDEX IF NOT EXISTS ix_messages_sender_client ON messages (sender_id, client_id)",
     "CREATE UNIQUE INDEX IF NOT EXISTS ix_group_messages_sender_client ON group_messages (sender_id, client_id)",
+    # Night 3 (DO1): indexes for the hot paths, measured on PostgreSQL 16 with 10 000 people, 1 000 000 messages and
+    # 3 650 000 envelopes (docs in team/n3/DO1-report.md; tests/test_perf_n3_indexes.py holds them).
+    # A 1:1 chat is (sender, recipient) in either direction: the chat page, "Message yourself", the newest message
+    # of each chat and mark-read all filter on the pair and order by id. With only single-column indexes PostgreSQL
+    # read every message the person ever sent or received (e.g. 160 ms for "is there a Message yourself chat").
+    "CREATE INDEX IF NOT EXISTS ix_messages_pair ON messages (sender_id, recipient_id, id)",
+    # Unread counts on the chat list: only unread rows are indexed, so the index stays tiny (95-135 ms -> 0.2 ms).
+    "CREATE INDEX IF NOT EXISTS ix_messages_unread ON messages (recipient_id, sender_id) WHERE read_at IS NULL",
+    # A group's newest message, its unread count and its message pages: group + id range.
+    "CREATE INDEX IF NOT EXISTS ix_group_messages_group_id_id ON group_messages (group_id, id)",
+    # "The envelope for this device" of a page of messages: one index entry per hit instead of every envelope of
+    # every message (a group message has one per member device) filtered afterwards.
+    "CREATE INDEX IF NOT EXISTS ix_envelopes_message_device ON envelopes (message_id, device_id)",
+    "CREATE INDEX IF NOT EXISTS ix_envelopes_group_message_device ON envelopes (group_message_id, device_id)",
+    # The sweeper, every 30 s: never-sent uploads, ringing / connected calls, SOS timers. Each was a full table scan.
+    "CREATE INDEX IF NOT EXISTS ix_attachments_used_created ON attachments (used, created_at)",
+    "CREATE INDEX IF NOT EXISTS ix_calls_status ON calls (status, created_at)",
+    "CREATE INDEX IF NOT EXISTS ix_users_sos_after ON users (sos_after_seconds)",
+    # Find people with an empty search box: the newest members first.
+    "CREATE INDEX IF NOT EXISTS ix_users_created_at ON users (created_at)",
+]
+
+# Night 3 (DO1), PostgreSQL only: people search is `lower(<column>) LIKE '%term%'` over five profile columns, which no
+# btree can serve — a full scan of `users` on every keystroke (24 ms at 10 000 people, so ~2.4 s at a million).
+# Trigram GIN indexes on exactly those expressions turn it into five small index lookups (0.2-2 ms, measured).
+# pg_trgm ships with PostgreSQL (contrib, in the official image) and is a "trusted" extension since PostgreSQL 13, so
+# the database owner may create it. If it can't be created, search still works exactly as before, only unindexed.
+_SEARCH_COLUMNS = ("name", "username", "headline", "company", "title")
+_TRGM_INDEXES = [
+    f"CREATE INDEX IF NOT EXISTS ix_users_{col}_trgm ON users USING gin (lower({col}) gin_trgm_ops)" for col in _SEARCH_COLUMNS
+]
+
+
+async def add_search_indexes(conn) -> bool:
+    """The trigram indexes for people search (PostgreSQL). Returns False, and logs why, if pg_trgm is unavailable."""
+    import logging
+
+    from sqlalchemy import text
+
+    if conn.dialect.name != "postgresql":
+        return False
+    try:
+        async with conn.begin_nested():  # a failure must not abort the start-up transaction
+            await conn.execute(text("CREATE EXTENSION IF NOT EXISTS pg_trgm"))
+            for stmt in _TRGM_INDEXES:
+                await conn.execute(text(stmt))
+        return True
+    except Exception as exc:  # noqa: BLE001  (no privilege, extension not installed: search stays unindexed)
+        logging.getLogger("hey.db").warning("people search runs without trigram indexes (%s)", exc.__class__.__name__)
+        return False
+
+# Night 3 (DO1): single-column indexes that the composite ones above now cover as their leading column. Every
+# message and every envelope written paid for them (a group message writes one envelope per member device) and no
+# query needs them any more. Dropped after the composites exist (init_db runs _NEW_INDEXES first); IF EXISTS makes
+# it free on every later start. The models no longer declare them, so a fresh database never has them.
+_REDUNDANT_INDEXES = [
+    "ix_messages_sender_id",  # -> ix_messages_pair, ix_messages_sender_client
+    "ix_envelopes_message_id",  # -> ix_envelopes_message_device
+    "ix_envelopes_group_message_id",  # -> ix_envelopes_group_message_device
+    "ix_group_messages_group_id",  # -> ix_group_messages_group_id_id
 ]
 
 # Changes to columns that already exist. ADD COLUMN can't do these, so they are their own step, written to be safe
@@ -237,6 +303,9 @@ async def init_db() -> None:
         # column these index. Every statement is CREATE ... IF NOT EXISTS: free on a database that already has them.
         for stmt in _NEW_INDEXES:
             await conn.execute(text(stmt))
+        for name in _REDUNDANT_INDEXES:
+            await conn.execute(text(f"DROP INDEX IF EXISTS {name}"))
+        await add_search_indexes(conn)
         if await run_switchover(conn):
             logging.getLogger("hey.db").info("v5 switch-over done: messages from before end-to-end encryption were removed.")
 

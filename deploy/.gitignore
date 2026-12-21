@@ -7,3 +7,4 @@ secrets/*
 !secrets/README.md
 # local backup copies, if anyone points BACKUP_DIR here
 backups/
+monitoring/generated/

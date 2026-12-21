@@ -1,0 +1,177 @@
+# Alerts for Hey. Every alert names the runbook section to open (docs/RUNBOOK.md). Summaries hold counts and rates
+# only — never a user, a phone number or anything from a message.
+#
+# severity: critical = someone acts now (people can't use Hey, or soon won't); warning = today, in working hours.
+
+groups:
+  - name: hey-availability
+    rules:
+      - alert: HeyDown
+        expr: up{job="hey"} == 0 or absent(up{job="hey"})
+        for: 2m
+        labels: {severity: critical}
+        annotations:
+          summary: "The Hey server is not answering Prometheus (instance {{ $labels.instance }})."
+          runbook: "docs/RUNBOOK.md#1-server-down"
+
+      - alert: HeyPublicProbeFailing
+        expr: probe_success{job="blackbox"} == 0
+        for: 3m
+        labels: {severity: critical}
+        annotations:
+          summary: "https://{{ $labels.instance }} fails from the outside (DNS, certificate, Caddy or the server)."
+          runbook: "docs/RUNBOOK.md#1-server-down"
+
+      - alert: HeyDatabaseDown
+        expr: hey_db_up == 0
+        for: 1m
+        labels: {severity: critical}
+        annotations:
+          summary: "The server can't reach PostgreSQL (instance {{ $labels.instance }})."
+          runbook: "docs/RUNBOOK.md#2-database-down-or-full"
+
+      - alert: HeyDrainingTooLong
+        expr: hey_draining == 1
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: "A replica has been draining for 10 minutes; an upgrade probably stopped half way."
+          runbook: "docs/RUNBOOK.md#9-upgrade-stuck-or-failed"
+
+  - name: hey-errors-and-latency
+    rules:
+      - alert: HeyHigh5xxRate
+        expr: |
+          (sum(rate(hey_http_requests_total{status=~"5.."}[5m])) / sum(rate(hey_http_requests_total[5m])) > 0.05)
+          and sum(rate(hey_http_requests_total[5m])) > 0.2
+        for: 10m
+        labels: {severity: critical}
+        annotations:
+          summary: "{{ $value | humanizePercentage }} of requests fail with a server error."
+          runbook: "docs/RUNBOOK.md#1-server-down"
+
+      - alert: HeyHighLatency
+        # Uploads, face/ID checks and the socket are slow by nature and are left out.
+        expr: |
+          histogram_quantile(0.95, sum by (le) (rate(hey_http_request_duration_seconds_bucket{route!~".*(verify|avatar|attachments|id-photo|/ws).*"}[5m]))) > 1
+          and sum(rate(hey_http_request_duration_seconds_count[5m])) > 0.2
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: "95% of ordinary requests take up to {{ $value | humanizeDuration }} (more than 1 s)."
+          runbook: "docs/RUNBOOK.md#2-database-down-or-full"
+
+      - alert: HeyDbPoolExhausted
+        expr: hey_db_pool_checked_out >= (hey_db_pool_size + hey_db_pool_max_overflow)
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "Every database connection of {{ $labels.instance }} is in use: requests are queueing."
+          runbook: "docs/RUNBOOK.md#2-database-down-or-full"
+
+      - alert: HeySweeperStalled
+        expr: hey_sweeper_last_success_age_seconds > 300
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "No clean sweeper pass for {{ $value | humanizeDuration }}: scheduled and disappearing messages are late."
+          runbook: "docs/RUNBOOK.md#1-server-down"
+
+      - alert: HeyMemoryHigh
+        expr: hey_process_resident_memory_bytes > 1.3e9
+        for: 15m
+        labels: {severity: warning}
+        annotations:
+          summary: "The server uses {{ $value | humanize1024 }}B, close to its 1500 MB limit."
+          runbook: "docs/RUNBOOK.md#1-server-down"
+
+  - name: hey-sign-in
+    rules:
+      - alert: HeySmsFailing
+        # /api/auth/start answering 5xx = the SMS provider (Twilio) refused or timed out.
+        expr: |
+          (sum(rate(hey_auth_requests_total{step="start",outcome="error"}[10m])) / sum(rate(hey_auth_requests_total{step="start"}[10m])) > 0.2)
+          and sum(rate(hey_auth_requests_total{step="start"}[10m])) > 0.01
+        for: 10m
+        labels: {severity: critical}
+        annotations:
+          summary: "{{ $value | humanizePercentage }} of sign-in code requests fail: new sign-ins are blocked."
+          runbook: "docs/RUNBOOK.md#4-sms-twilio-outage"
+
+      - alert: HeySignInSurge
+        # Spam / SMS pumping: far more code requests than usual, or most of them rate limited.
+        expr: |
+          sum(rate(hey_auth_requests_total{step="start"}[15m])) > 3 * sum(rate(hey_auth_requests_total{step="start"}[1d] offset 1d)) + 0.05
+        for: 15m
+        labels: {severity: warning}
+        annotations:
+          summary: "Sign-in code requests are over 3x yesterday's rate ({{ $value | humanize }}/s). Spam wave or SMS pumping?"
+          runbook: "docs/RUNBOOK.md#5-spam-wave-or-sms-pumping"
+
+      - alert: HeySignInRateLimited
+        expr: sum(rate(hey_auth_requests_total{outcome="rate_limited"}[10m])) > 0.1
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $value | humanize }}/s sign-in requests are being rate limited."
+          runbook: "docs/RUNBOOK.md#5-spam-wave-or-sms-pumping"
+
+  - name: hey-host
+    rules:
+      - alert: HeyDiskAlmostFull
+        expr: |
+          (node_filesystem_avail_bytes{mountpoint="/",fstype!~"tmpfs|overlay"} / node_filesystem_size_bytes{mountpoint="/",fstype!~"tmpfs|overlay"} < 0.10)
+          or (hey_data_disk_free_bytes / hey_data_disk_total_bytes < 0.10)
+        for: 10m
+        labels: {severity: critical}
+        annotations:
+          summary: "Less than 10% disk left. PostgreSQL stops accepting writes when the disk is full."
+          runbook: "docs/RUNBOOK.md#2-database-down-or-full"
+
+      - alert: HeyDiskFillsIn24h
+        expr: predict_linear(node_filesystem_avail_bytes{mountpoint="/",fstype!~"tmpfs|overlay"}[6h], 24 * 3600) < 0
+        for: 30m
+        labels: {severity: warning}
+        annotations:
+          summary: "At the last 6 hours' rate the disk is full within a day."
+          runbook: "docs/RUNBOOK.md#2-database-down-or-full"
+
+      - alert: HeyBackupTooOld
+        expr: time() - hey_backup_last_success_timestamp_seconds > 26 * 3600
+        for: 15m
+        labels: {severity: critical}
+        annotations:
+          summary: "The last good backup is {{ $value | humanizeDuration }} old (it runs nightly at 03:30)."
+          runbook: "docs/RUNBOOK.md#7-backup-failed-or-too-old"
+
+      - alert: HeyBackupLastRunFailed
+        expr: hey_backup_last_run_failed == 1
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "The last run of backup.sh failed (see /var/log/hey-backup.log)."
+          runbook: "docs/RUNBOOK.md#7-backup-failed-or-too-old"
+
+      - alert: HeyBackupNeverReported
+        expr: absent(hey_backup_last_success_timestamp_seconds)
+        for: 26h
+        labels: {severity: warning}
+        annotations:
+          summary: "No backup has reported in (backup.sh writes hey_backup.prom for node-exporter)."
+          runbook: "docs/RUNBOOK.md#7-backup-failed-or-too-old"
+
+      - alert: HeyCertificateExpiresSoon
+        expr: probe_ssl_earliest_cert_expiry{job="blackbox"} - time() < 14 * 86400
+        for: 1h
+        labels: {severity: warning}
+        annotations:
+          summary: "The HTTPS certificate expires in {{ $value | humanizeDuration }}; Caddy renews at 30 days, so renewal is failing."
+          runbook: "docs/RUNBOOK.md#3-certificate-expired-or-not-renewing"
+
+      - alert: HeyCertificateExpiresVerySoon
+        expr: probe_ssl_earliest_cert_expiry{job="blackbox"} - time() < 3 * 86400
+        for: 10m
+        labels: {severity: critical}
+        annotations:
+          summary: "The HTTPS certificate expires in {{ $value | humanizeDuration }}. Phones will refuse to connect."
+          runbook: "docs/RUNBOOK.md#3-certificate-expired-or-not-renewing"

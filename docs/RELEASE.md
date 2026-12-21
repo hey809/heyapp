@@ -23,7 +23,8 @@ Everything here assumes you are on your Windows laptop and that CI does the buil
 3. OWNER — Twilio account, a Verify service, and an approved compliance profile (SMS to most countries needs it).
 4. OWNER — a domain and a VPS (Ubuntu 24.04, 4 GB recommended).
 
-**B. Server — about 30 minutes** (DONE: `deploy/` — Dockerfile, compose, Caddy, backups, upgrade/rollback)
+**B. Server — about 30 minutes** (DONE: `deploy/` — Dockerfile, compose, Caddy, backups, upgrade/rollback; night 3:
+rolling upgrades, monitoring, alerts, `docs/RUNBOOK.md`)
 
 5. OWNER — `deploy/README.md` steps 1–13. You finish with `https://hey.<domain>`, the readiness check saying
    **READY**, a tested restore, and both reviewer accounts signed in once and connected to each other.
@@ -251,7 +252,9 @@ There is no halt button once a version is live. What you have:
 ### The server
 
 The server is the one piece you control completely, and the fastest lever you have. On the Docker setup:
-`deploy/upgrade.sh --rollback <tag>` puts the previous server image back in about a minute (`deploy/README.md`).
+`deploy/upgrade.sh --rollback <tag>` puts the previous server image back in about a minute (`deploy/README.md`), and
+since night 3 it is rolling like an upgrade: the old image starts next to the running one and takes over only once
+healthy, so phones see no gap (docs/RUNBOOK.md §9).
 The database is not rolled back with it: columns a release added stay (night 2 added the nullable
 `client_id` columns and two indexes) and the older server ignores them — checked, not assumed. People stay signed in
 across both the upgrade and the rollback. What a rollback does undo is that release's fixes, so treat it as a bridge.
@@ -275,6 +278,8 @@ Once you have done this a few times:
 ```
 [ ] server: pytest 750+ green
 [ ] server: READY-CHECK.bat (Docker: docker compose exec hey python -m app.tools.ready) says READY
+[ ] deploy/check-config.sh passes (compose profiles, shellcheck, monitoring files)
+[ ] server: deploy/upgrade.sh ended "healthy on <commit>"; Grafana shows no 5xx bump in the 15 minutes after
 [ ] ./tools/check-vectors.sh identical
 [ ] CI green on main, all three workflows
 [ ] Crypto on a real Android: green  (do not skip this one)

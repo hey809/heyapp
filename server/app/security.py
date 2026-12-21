@@ -1,3 +1,4 @@
+import ipaddress
 import re
 import secrets
 import time
@@ -33,9 +34,23 @@ class Auth:
         return self.device.id if self.device else None
 
 
+# Night 3 (N3-15): countries whose numbers, written internationally, never start with 0 after the country code — the
+# 0 is a trunk prefix dialled only at home. "+91 09876543210" was a DIFFERENT account from "+91 9876543210", for the
+# same SIM: a suspended number signed up again with one extra 0, a blocked person came back, and the per-number
+# code and guess limits counted each spelling apart. Deliberately a short, certain list: in Italy (+39), Côte
+# d'Ivoire (+225) and a few others the 0 is part of the number and must stay.
+_TRUNK_ZERO = ("20", "27", "33", "44", "49", "52", "55", "61", "62", "63", "64", "65", "66", "81", "82", "84",
+               "86", "90", "91", "92", "94", "234", "254", "880", "966", "971", "977")
+
+
 def normalise_phone(raw: str) -> str:
-    """'+91 98765 43210' -> '+919876543210'. Raises 400 if it doesn't look like a phone number."""
+    """'+91 98765 43210' -> '+919876543210'. Raises 400 if it doesn't look like a phone number.
+    A trunk 0 after the country code is dropped where it is never part of the number (N3-15): '+91 098…' -> '+9198…'."""
     digits = re.sub(r"\D", "", raw or "")
+    for code in sorted(_TRUNK_ZERO, key=len, reverse=True):
+        if digits.startswith(code) and digits[len(code):len(code) + 1] == "0":
+            digits = code + digits[len(code):].lstrip("0")
+            break
     if not 8 <= len(digits) <= 15:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Enter a valid phone number with its country code.")
     return "+" + digits
@@ -46,6 +61,11 @@ def new_otp() -> str:
 
 
 NO_PHONE = -1  # `pv` of a device-less token issued while the account had no registered phone
+# Night 3 (N2-V2's second half, still open): a device-less token exists only to carry the app from /auth/verify to
+# POST /api/keys/device, which both apps call straight away (and again on every start until it succeeds). It used to
+# last TOKEN_DAYS (30) with full API access, so a code read off a lock screen gave a month of contacts, groups and
+# profile — and the identity takeover — for as long as the owner's phone never re-registered. A day is ample.
+DEVICELESS_LIFE = timedelta(hours=24)
 
 
 def create_token(user: User, device=None, *, phone_version: int = NO_PHONE) -> str:
@@ -54,7 +74,8 @@ def create_token(user: User, device=None, *, phone_version: int = NO_PHONE) -> s
     N2-H1 (docs/SECURITY-AUDIT.md, Night 2): a device-less token — what /auth/verify returns, before the app registers
     its keys — carries `pv`, the phone device's token_version at the time (NO_PHONE if there was none). Registering a
     new identity key bumps that version, so every device-less token issued before it stops working."""
-    payload = {"sub": user.id, "ver": user.token_version, "exp": utcnow() + timedelta(days=settings.token_days)}
+    life = timedelta(days=settings.token_days) if device is not None else DEVICELESS_LIFE
+    payload = {"sub": user.id, "ver": user.token_version, "exp": utcnow() + life}
     if device is not None:
         payload["dev"] = device.id
         payload["dver"] = device.token_version
@@ -185,6 +206,24 @@ class _Window:
         q.append(now)
 
 
+def client_key(host: str | None) -> str:
+    """The "address" a per-address limit counts. Night 3 (N3-8): an IPv6 client is its /64 — the block every home
+    and mobile connection is given, and can pick any address from (2^64 of them), so counting single IPv6 addresses
+    let one person past every per-address limit by changing the last bits. An IPv4-mapped IPv6 address
+    (::ffff:a.b.c.d) is that IPv4 address. Anything that isn't an IP address (a test client's name) is used as is."""
+    if not host:
+        return "unknown"
+    try:
+        ip = ipaddress.ip_address(host.strip("[]"))
+    except ValueError:
+        return host
+    if isinstance(ip, ipaddress.IPv6Address):
+        if ip.ipv4_mapped is not None:
+            return str(ip.ipv4_mapped)
+        return str(ipaddress.IPv6Network((ip, 64), strict=False))
+    return str(ip)
+
+
 class RateLimiter(_Window):
     """Per IP address and path, for sign-in and the other endpoints that work without an account."""
 
@@ -193,7 +232,7 @@ class RateLimiter(_Window):
         super().__init__(limit, window_seconds, message)
 
     def __call__(self, request: Request) -> None:
-        self._hit(f"{request.url.path}:{request.client.host if request.client else 'unknown'}")
+        self._hit(f"{request.url.path}:{client_key(request.client.host if request.client else None)}")
 
 
 auth_limit = RateLimiter(limit=20, window_seconds=300)

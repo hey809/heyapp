@@ -14,6 +14,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import text
 
 from . import errors
+from .bodyguard import BodyGuard
 from .config import settings
 from .db import SessionLocal, init_db
 from .lifecycle import SWEEP_SECONDS, run_sweeper
@@ -76,6 +77,11 @@ async def lifespan(_app: FastAPI):
 # /auth/verify, `terms_current` in /api/me, GET /api/legal/version), /legal/delete-account is the web page Google
 # Play requires, and /legal/privacy + /legal/terms describe the product as actually built.
 app = FastAPI(title="Hey API", version="8.0.0", lifespan=lifespan)
+# Night 3 (N3-I1, app/bodyguard.py): refuse an unauthenticated or oversized body from its headers, before any of it is
+# read. Starlette runs the middleware added LAST first, so the order a request meets is: RejectNul (added by
+# errors.install, from the path alone) -> CORS -> BodyGuard -> the routes. Neither of the two outside it reads the
+# body, so nothing is buffered before BodyGuard decides; CORS stays outside it so a browser can read its 401 / 413.
+app.add_middleware(BodyGuard)
 app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origins, allow_credentials=False, allow_methods=["*"], allow_headers=["*"])
 errors.install(app)  # v8.0: every error a client can provoke answers with one sentence (app/errors.py)
 

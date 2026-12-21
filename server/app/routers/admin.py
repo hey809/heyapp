@@ -532,7 +532,10 @@ async def login(request: Request, session: AsyncSession = Depends(get_session)):
     except HTTPException:
         return _login_page(_csrf_for(pre), banner="Too many attempts. Wait a few minutes and try again.",
                            status_code=status.HTTP_429_TOO_MANY_REQUESTS)
-    if not _same(hash_admin_password(form.get("password", "")), settings.admin_password_hash):
+    # Night 3 (N3-9): PBKDF2 (120,000 rounds, ~0.1 s of CPU) off the event loop — inline, every attempt froze every
+    # socket and request on the server for that long.
+    typed = await run_in_threadpool(hash_admin_password, form.get("password", ""))
+    if not _same(typed, settings.admin_password_hash):
         await _record(session, request, "login_failed")
         log.warning("admin sign-in refused from %s", request.client.host if request.client else "?")
         return _login_page(_csrf_for(pre), banner="That password is wrong.", status_code=status.HTTP_401_UNAUTHORIZED)

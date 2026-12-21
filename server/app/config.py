@@ -45,6 +45,15 @@ def hash_admin_password(password: str, salt: str = "") -> str:
 class Settings:
     def __init__(self) -> None:
         self.database_url = os.getenv("DATABASE_URL", "postgresql+asyncpg://postgres:postgres@localhost:5432/hey")
+        # Night 3 (DO1): the connection pool of ONE server process (PostgreSQL only; SQLite ignores these). One process
+        # is CPU-bound long before it runs out of connections: measured with 50 concurrent clients, 5 + 10, 10 + 10 and
+        # 20 + 20 gave the same throughput (within noise), so the default stays SQLAlchemy's 5 + 10 — which is also what
+        # deploy/docker-compose.yml sizes PG_MAX_CONNECTIONS by (HEY_REPLICAS x (DB_POOL_SIZE + DB_MAX_OVERFLOW), plus
+        # a few for backups and psql). DB_POOL_TIMEOUT: how long a request waits for a free connection before it fails
+        # with 503 (app/errors.py) — 10 s rather than 30, so an overloaded server sheds load instead of piling it up.
+        self.db_pool_size = max(1, int(os.getenv("DB_POOL_SIZE", "5")))
+        self.db_max_overflow = max(0, int(os.getenv("DB_MAX_OVERFLOW", "10")))
+        self.db_pool_timeout = max(1.0, float(os.getenv("DB_POOL_TIMEOUT", "10")))
 
         self.secret_key = os.getenv("SECRET_KEY", "")
         if not self.secret_key:

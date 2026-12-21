@@ -84,8 +84,12 @@ install -m 644 /opt/hey/deploy/logrotate-hey-backup /etc/logrotate.d/hey-backup
 /opt/hey/deploy/backup.sh                                       # the first one, now
 /opt/hey/deploy/restore.sh --drill "$(ls -t /var/backups/hey/db/*.dump | head -1)"   # prove it restores
 ```
-Then copy the backups **off the VPS** every day — e.g. `rsync -a` from another machine, or `restic` to encrypted
-storage. A backup on the same disk as the database is not a backup. Repeat the restore drill once a month.
+Then copy the backups **off the VPS** every day, **encrypted**: on your laptop `age-keygen -o hey-backup.key` (keep
+that file off the server, in your password manager), put its `age1…` public key in `.env` as `BACKUP_AGE_RECIPIENT`,
+`apt -y install age`, and from then on ship only `/var/backups/hey/offsite/` (e.g. `rsync -a` from another machine,
+or `rclone`/`restic`). It holds the dump and the attachments, encrypted to that key; the rest of `/var/backups/hey`
+is plaintext and must not leave the VPS. A backup on the same disk as the database is not a backup. Repeat the
+restore drill once a month (decrypt off-site with `age -d -i hey-backup.key hey-….dump.age > hey.dump`).
 
 **12. Reviewer accounts.** In the app (built with the address below), sign in once with `REVIEW_PHONE` +
 `REVIEW_CODE` and once with `REVIEW_PHONE_2`: give them fictional names and photos, connect them to each other.
@@ -94,7 +98,19 @@ storage. A backup on the same disk as the database is not a backup. Repeat the r
 `HEY_SERVER_URL` = `https://hey.example.com` (and the same in Codemagic if you use it). Then follow
 `docs/RELEASE.md`.
 
-You are live. `docs/DEPLOY.md` "Go-live checklist" is the full list to tick off before real users.
+**14. Monitoring and alerts** (strongly recommended before real users; docs/RUNBOOK.md "Monitoring"):
+```bash
+sudo /opt/hey/deploy/monitoring/setup.sh --webhook 'https://hooks.slack.com/services/…'
+echo 'COMPOSE_PROFILES=monitoring' >> .env && docker compose up -d
+```
+Prometheus, Alertmanager and Grafana listen on 127.0.0.1 only; reach them with
+`ssh -L 3000:127.0.0.1:3000 root@<vps>` and open <http://127.0.0.1:3000>.
+
+**The review site** (`/admin`) answers 404 to everyone until `.env` has `ADMIN_ALLOW_IPS=<your address>/32`
+(then `docker compose up -d caddy`).
+
+You are live. `docs/DEPLOY.md` "Go-live checklist" is the full list to tick off before real users; keep
+`docs/RUNBOOK.md` at hand for incidents.
 
 ---
 
@@ -110,6 +126,8 @@ You are live. `docs/DEPLOY.md` "Go-live checklist" is the full list to tick off 
 | Delete an account on request | `docker compose exec hey python -m app.tools.account find <phone>` |
 | Change a setting | edit `.env`, then `docker compose up -d` (recreates only what changed) |
 | Database shell | `docker compose exec db psql -U hey hey` |
+| Check deploy/ after editing it | `./check-config.sh` (compose for every profile, shellcheck, monitoring files) |
+| Incidents | `docs/RUNBOOK.md` — server down, database full, certificate, SMS outage, spam, key compromise |
 
 Logs rotate by themselves (5 × 10 MB per container). The server runs with no access log on purpose: it would hold
 every user's IP address. Caddy keeps no access log either.
@@ -119,8 +137,11 @@ every user's IP address. Caddy keeps no access log either.
 ```bash
 cd /opt/hey && git pull && deploy/upgrade.sh
 ```
-It backs up first, builds an image tagged with the commit, starts it, waits for the health check, and prints the
-rollback command. Database changes are additive (new tables, nullable columns and indexes, made at start-up), so the
+It backs up first, builds an image tagged with the commit, starts it **next to** the running one, waits for its
+health check, and only then stops the old one gracefully — no downtime, and a release that never gets healthy is
+removed while the old one keeps serving. It prints the rollback command. `--recreate` does a plain stop-then-start
+instead (a short outage). The first upgrade to the night-3 kit asks for one `docker compose down && up` (the
+network gained IPv6, so IPv6 phones keep their own address for rate limits); the script prints the exact commands. Database changes are additive (new tables, nullable columns and indexes, made at start-up), so the
 previous image still runs on the upgraded database. Sign-ins survive an upgrade: nobody is signed out.
 
 Checked on 21 Dec 2026 against PostgreSQL 16: a database made by the server as it was before night 2 (ad04a05)
