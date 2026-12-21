@@ -9,3 +9,7 @@ open class LAContext: NSObject {
     open var localizedFallbackTitle: String?
     open var localizedCancelTitle: String?
 }
+// Night 3 (SEC4): the biometric enrolment AppLock compares (Face ID added/removed since the PIN was typed).
+extension LAContext {
+    public var evaluatedPolicyDomainState: Data? { nil }
+}

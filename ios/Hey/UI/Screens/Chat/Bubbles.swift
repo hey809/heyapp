@@ -168,12 +168,20 @@ struct MessageBubble: View {
     let actions: BubbleActions
     let onCheckLink: (String) -> Void
 
-    private var bg: Color { mine ? HeyColors.ink : HeyColors.surface }
+    /// Night 3: my scheduled messages are InkSoft with a dashed edge — "not sent yet" at a glance, not only in the
+    /// small print under them.
+    private var pendingSchedule: Bool { mine && item.scheduled && !item.deleted }
+    private var bg: Color { pendingSchedule ? HeyColors.inkSoft : (mine ? HeyColors.ink : HeyColors.surface) }
     private var fg: Color { mine ? .white : HeyColors.ink }
     private var shape: BubbleShape { BubbleShape(mine: mine, tail: tail) }
 
     var body: some View {
         content
+            .overlay {
+                if pendingSchedule {
+                    shape.stroke(onInkMuted, style: StrokeStyle(lineWidth: 1, dash: [4, 3])).accessibilityHidden(true)
+                }
+            }
             .contentShape(.contextMenuPreview, shape)
             .contextMenu { menu }
     }
@@ -304,16 +312,29 @@ struct MessageBubble: View {
         }
     }
 
+    /// Night 3: the menu's first line says exactly when it was sent and, on my 1:1 messages, whether it was read —
+    /// the bubble only shows the clock time, and "Yesterday" or "3 Nov" is a scroll away.
+    private var menuHeading: String {
+        if item.scheduled { return "Scheduled for \(HeyTime.scheduleLabel(item.deliverAt))" }
+        let when = "\(HeyTime.dayLabel(item.createdAt)), \(HeyTime.clockTime(item.createdAt))"
+        let verb = mine ? "Sent" : "Received"
+        guard ticks, !item.deleted else { return "\(verb) \(when)" }
+        return "\(verb) \(when) · \((item.read || item.opened) ? "Read" : "Not read yet")"
+    }
+
     @ViewBuilder private var menu: some View {
         let copyText = model.openedOf(item)?.plain?.text ?? ""
-        if !item.deleted && !item.scheduled, let pin = actions.onPin {
-            Button(action: pin) { Label(actions.pinned ? "Unpin" : "Pin", systemImage: actions.pinned ? "pin.slash" : "pin") }
-        }
+        Section { Text(menuHeading) }
+        // Night 3: Copy first — it is what a long-press is for most of the time (as in Messages and WhatsApp).
         if !item.deleted && !copyText.isEmpty {
             Button {
                 UIPasteboard.general.string = copyText
+                Haptics.tap()
                 model.showToast("Copied")
             } label: { Label("Copy", systemImage: "doc.on.doc") }
+        }
+        if !item.deleted && !item.scheduled, let pin = actions.onPin {
+            Button(action: pin) { Label(actions.pinned ? "Unpin" : "Pin", systemImage: actions.pinned ? "pin.slash" : "pin") }
         }
         if let sees = actions.onServerSees {
             Button(action: sees) { Label("What the server sees", systemImage: "lock.doc") }
@@ -344,15 +365,114 @@ struct TextMetaLayout: Layout {
     }
 }
 
-/// "typing…" as three dots in a white bubble.
+/// "typing…" as three dots in a white bubble. Night 3: the dots breathe one after another (a still row of dots read as
+/// a stuck placeholder); under Reduce Motion they stay still. TimelineView redraws only this bubble — no state is written.
 struct TypingBubble: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     var body: some View {
-        HStack(spacing: 4) {
-            ForEach(0..<3, id: \.self) { _ in Circle().fill(HeyColors.slateLight).frame(width: 7, height: 7) }
+        Group {
+            if reduceMotion {
+                dots(lit: nil)
+            } else {
+                TimelineView(.periodic(from: .now, by: 0.35)) { context in
+                    dots(lit: Int(context.date.timeIntervalSinceReferenceDate / 0.35) % 3)
+                }
+            }
         }
         .padding(14)
         .background(BubbleShape(mine: false, tail: true).fill(HeyColors.surface))
         .accessibilityElement()
         .accessibilityLabel("Typing")
+    }
+
+    private func dots(lit: Int?) -> some View {
+        HStack(spacing: 4) {
+            ForEach(0..<3, id: \.self) { i in
+                Circle()
+                    .fill(lit == i ? HeyColors.slate : HeyColors.slateLight)
+                    .frame(width: 7, height: 7)
+                    .offset(y: lit == i ? -2 : 0)
+                    .animation(.easeInOut(duration: 0.3), value: lit)
+            }
+        }
+    }
+}
+
+// MARK: - texts on their way out (night 3)
+
+/// A text I sent that the server hasn't confirmed yet, or that didn't go. ChatView draws these under the thread at
+/// once (the send feels instant) and drops each one when its server copy shows up; a failed one stays, with Retry.
+struct OutgoingText: Identifiable, Equatable {
+    let id = UUID()
+    let text: String
+    let silent: Bool
+    /// The newest message id in the chat when it was sent: its server copy is newer than this.
+    let after: Int
+    var failed = false
+}
+
+/// The bubble of an `OutgoingText`: Ink like any message of mine, a clock while it is on its way; once failed, a red
+/// "Not sent" line with Retry under it, and Retry / Edit / Copy / Delete on a long-press.
+struct OutgoingBubble: View {
+    let outgoing: OutgoingText
+    let tail: Bool
+    let onRetry: () -> Void
+    let onEdit: () -> Void
+    let onDiscard: () -> Void
+    let onCopy: () -> Void
+
+    var body: some View {
+        VStack(alignment: .trailing, spacing: 2) {
+            TextMetaLayout {
+                Text(outgoing.text)
+                    .font(HeyFont.body(HeyType.body))
+                    .foregroundColor(.white)
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 3) {
+                    if outgoing.silent { Image(systemName: "bell.slash").accessibilityLabel("Without a notification") }
+                    if outgoing.failed {
+                        Image(systemName: "exclamationmark.circle").accessibilityHidden(true)
+                    } else {
+                        Image(systemName: "clock").accessibilityHidden(true)
+                    }
+                }
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundColor(onInkMuted)
+            }
+            .padding(.leading, 12).padding(.trailing, 10).padding(.top, 7).padding(.bottom, 5)
+            .background(BubbleShape(mine: true, tail: tail).fill(HeyColors.ink))
+            .contentShape(.contextMenuPreview, BubbleShape(mine: true, tail: tail))
+            .contextMenu {
+                if outgoing.failed {
+                    Button(action: onRetry) { Label("Retry", systemImage: "arrow.clockwise") }
+                    Button(action: onEdit) { Label("Edit", systemImage: "pencil") }
+                }
+                Button(action: onCopy) { Label("Copy", systemImage: "doc.on.doc") }
+                if outgoing.failed {
+                    Button(role: .destructive, action: onDiscard) { Label("Delete", systemImage: "trash") }
+                }
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel(outgoing.text)
+            .accessibilityValue(outgoing.failed ? "Not sent" : "Sending")
+            if outgoing.failed {
+                // The whole line is the Retry button (44 pt tall): the red words say what happened, the action is one tap.
+                Button(action: onRetry) {
+                    HStack(spacing: 4) {
+                        Image(systemName: "exclamationmark.circle.fill").font(.system(size: 13)).accessibilityHidden(true)
+                        Text("Not sent").font(HeyFont.body(HeyType.caption, .medium, relativeTo: .caption))
+                        Text("· Retry").font(HeyFont.body(HeyType.caption, .semibold, relativeTo: .caption))
+                    }
+                    .foregroundColor(HeyColors.danger)
+                    .padding(.horizontal, 4)
+                    .frame(minHeight: HeySpace.touch)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(PressFadeStyle())
+                .accessibilityLabel("Retry")
+                .accessibilityHint("Sends \"\(outgoing.text.prefix(40))\" again")
+            }
+        }
     }
 }

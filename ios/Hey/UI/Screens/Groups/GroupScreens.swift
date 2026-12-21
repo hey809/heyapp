@@ -22,6 +22,10 @@ struct CreateGroupView: View {
     @State private var query = ""
     @State private var chosen: [String] = []
     @State private var saving = false
+    // Night 3 (IU4): a photo can be picked while creating (it was only possible afterwards, from Group info, as admin).
+    @State private var photoItem: PhotosPickerItem? = nil
+    @State private var photoData: Data? = nil
+    @State private var photoPreview: UIImage? = nil
 
     private var people: [Pick] {
         let myId = model.me?.id
@@ -53,19 +57,23 @@ struct CreateGroupView: View {
             ScreenTopBar(title, onBack: { model.back() })
             ScrollView {
                 LazyVStack(spacing: 0) {
-                    VStack(spacing: 12) {
-                        GroundField(placeholder: community ? "Community name" : "Group name", text: $name,
-                                    capitalization: .words, limit: 100)
+                    VStack(spacing: HeySpace.md) {
+                        HStack(spacing: HeySpace.md) {
+                            photoButton
+                            GroundField(placeholder: community ? "Community name" : "Group name", text: $name,
+                                        capitalization: .words, limit: 100)
+                        }
                         GroundField(placeholder: "Description (optional)", text: $description, multiline: true, limit: 1000)
                     }
                     .padding(.horizontal, HeySpace.gutter)
                     .padding(.vertical, 8)
-                    SectionHeader("Add members · \(chosen.count) selected")
+                    SectionHeader(chosen.isEmpty ? "Add members" : "Add members · \(chosen.count) selected")
+                        .accessibilityAddTraits(.isHeader)
                     if !selected.isEmpty {
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 12) {
                                 ForEach(selected) { p in
-                                    Button { chosen.removeAll { $0 == p.id } } label: {
+                                    Button { HeyMotion.animate(HeyMotion.small) { chosen.removeAll { $0 == p.id } } } label: {
                                         VStack(spacing: 4) {
                                             AvatarImage(id: p.id, name: p.name, hasPhoto: p.hasAvatar, size: 48)
                                                 .overlay(alignment: .bottomTrailing) {
@@ -103,8 +111,14 @@ struct CreateGroupView: View {
                         } trailing: {
                             SelectCheck(selected: on)
                         }
-                        .onTap { if on { chosen.removeAll { $0 == p.id } } else { chosen.append(p.id) } }
+                        .onTap {
+                            Haptics.selection()
+                            HeyMotion.animate(HeyMotion.small) {
+                                if on { chosen.removeAll { $0 == p.id } } else { chosen.append(p.id) }
+                            }
+                        }
                         .accessibilityAddTraits(on ? .isSelected : [])
+                        .accessibilityHint(on ? "Selected. Double tap to take them out." : "Double tap to add them.")
                     }
                     if all.isEmpty {
                         EmptyState(icon: "person.2", title: "No connections yet",
@@ -116,23 +130,75 @@ struct CreateGroupView: View {
                 .padding(.bottom, 16)
             }
             .scrollDismissesKeyboard(.interactively)
-            HeyButton(saving ? "Creating…" : (community ? "Create community" : "Create group"),
-                      enabled: !saving && !name.trimmingCharacters(in: .whitespaces).isEmpty, fullWidth: true) {
-                saving = true
-                model.createGroup(name: name, description: description, community: community, parentId: parentId, members: chosen) { g in
-                    saving = false
-                    Haptics.success()
-                    model.back()
-                    model.open(.groupChat(groupId: g.id))
+            VStack(spacing: HeySpace.sm) {
+                // Night 3 (IU4): the button was simply grey with no name typed — now it says what's missing, and
+                // what happens to the people picked (or that nobody has to be picked yet).
+                Text(footnote(named: !name.trimmingCharacters(in: .whitespaces).isEmpty))
+                    .heyFont(.subheadline)
+                    .foregroundColor(HeyColors.slate)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                HeyButton(community ? "Create community" : "Create group",
+                          enabled: !saving && !name.trimmingCharacters(in: .whitespaces).isEmpty, fullWidth: true,
+                          loading: saving) {
+                    saving = true
+                    let photo = photoData
+                    model.createGroup(name: name, description: description, community: community, parentId: parentId, members: chosen) { g in
+                        saving = false
+                        Haptics.success()
+                        if let photo { model.setGroupPhoto(g.id, imageData: photo) }
+                        model.back()
+                        model.open(.groupChat(groupId: g.id))
+                    }
                 }
             }
             .padding(.horizontal, HeySpace.gutter)
-            .padding(.vertical, 12)
+            .padding(.vertical, HeySpace.md)
             .background(HeyColors.surface)
+            .overlay(alignment: .top) { HeyDivider() }
         }
         .background(HeyColors.surface)
         .onAppear { if let pid = parentId, model.groupMembers[pid] == nil { model.loadGroup(pid) } }
         .onChange(of: model.toast) { t in if saving && t != nil { saving = false } }
+        .onChange(of: photoItem) { item in
+            guard let item else { return }
+            Task {
+                if let data = try? await item.loadTransferable(type: Data.self), let img = UIImage(data: data) {
+                    photoData = data
+                    photoPreview = img
+                } else {
+                    model.showToast("Couldn't read that photo")
+                }
+                photoItem = nil
+            }
+        }
+    }
+
+    private func footnote(named: Bool) -> String {
+        let what = community ? "community" : "group"
+        if !named { return "Give your \(what) a name to continue." }
+        if chosen.isEmpty { return "You can add people now or later." }
+        return "\(peopleText(chosen.count)) will be added with you."
+    }
+
+    /// 52 pt round photo slot beside the name: camera icon until a photo is picked, then the photo.
+    private var photoButton: some View {
+        PhotosPicker(selection: $photoItem, matching: .images) {
+            ZStack {
+                if let photoPreview {
+                    Image(uiImage: photoPreview).resizable().scaledToFill()
+                } else {
+                    Image(systemName: "camera.fill")
+                        .font(.system(size: 20))
+                        .foregroundColor(HeyColors.cobalt)
+                }
+            }
+            .frame(width: 52, height: 52)
+            .background(Circle().fill(HeyColors.cobaltSoft))
+            .clipShape(Circle())
+        }
+        .buttonStyle(PressFadeStyle())
+        .accessibilityLabel(photoPreview == nil ? "Add a photo" : "Change photo")
     }
 }
 
@@ -234,6 +300,7 @@ struct GroupInfoView: View {
                         if m.role == "admin" { Chip(label: "Admin", bg: HeyColors.cobaltSoft, fg: HeyColors.cobaltDeep) }
                     }
                     .onTap { if !isMe { memberSheet = m } }
+                    .accessibilityHint(isMe ? "" : "Shows what you can do")
                 }
                 if g.isMember {
                     HeyDivider().padding(.top, 12)
@@ -325,6 +392,8 @@ struct GroupInfoView: View {
                 model.makeGroupAdmin(groupId, userId: m.id)
             case .profile:
                 model.open(.profile(userId: m.id))
+            case .message:
+                model.open(.chat(userId: m.id))
             }
         }
         .environmentObject(model)
@@ -332,9 +401,10 @@ struct GroupInfoView: View {
 }
 
 /// What can be done to one member.
-private enum MemberAction { case profile, makeAdmin, remove }
+private enum MemberAction { case message, profile, makeAdmin, remove }
 
 private struct MemberActionsSheet: View {
+    @EnvironmentObject var model: AppModel
     @Environment(\.dismiss) var dismiss
     let member: GroupMember
     let group: HeyGroup?
@@ -343,6 +413,10 @@ private struct MemberActionsSheet: View {
     var body: some View {
         VStack(spacing: 0) {
             SheetTitleRow(member.name) { AvatarImage(id: member.id, name: member.name, hasPhoto: member.hasAvatar, size: 40) }
+            // Night 3 (IU4): message a member straight from the group (it took profile → Message).
+            if model.isConnected(member.id) && !model.isSelf(member.id) {
+                SettingsRow(icon: "bubble.left", title: "Message \(firstName(member.name))") { run(.message) }
+            }
             SettingsRow(icon: "person", title: "View profile") { run(.profile) }
             if group?.isAdmin == true && member.role != "admin" {
                 SettingsRow(icon: "person.badge.shield.checkmark", title: "Make admin") { run(.makeAdmin) }
@@ -395,12 +469,18 @@ private struct AddMembersSheet: View {
     @Environment(\.dismiss) var dismiss
     let groupId: String
     @State private var picked: [String] = []
+    @State private var query = ""
 
     var body: some View {
         let members = Set((model.groupMembers[groupId] ?? []).map { $0.id })
         let candidates = model.conversations.map { $0.contact }
             .filter { !model.isSelf($0.id) && !members.contains($0.id) }
             .sorted { $0.name.lowercased() < $1.name.lowercased() }
+        let q = query.trimmingCharacters(in: .whitespaces)
+        // Night 3 (IU4): searchable like the create flow (a long connection list had no search here).
+        let shown = q.isEmpty ? candidates : candidates.filter {
+            $0.name.localizedCaseInsensitiveContains(q) || ($0.username ?? "").localizedCaseInsensitiveContains(q)
+        }
         VStack(spacing: 0) {
             SheetHeading("Add members")
             if candidates.isEmpty {
@@ -411,9 +491,17 @@ private struct AddMembersSheet: View {
                                                    : "Connect with people first, then add them here.")
                 Spacer(minLength: 0)
             } else {
+                if candidates.count > 6 {
+                    SearchField(text: $query, placeholder: "Search people")
+                        .padding(.horizontal, HeySpace.gutter)
+                        .padding(.vertical, HeySpace.xs)
+                }
                 ScrollView {
                     LazyVStack(spacing: 0) {
-                        ForEach(candidates) { c in
+                        if shown.isEmpty {
+                            EmptyState(icon: "magnifyingglass", title: "No results", message: "No one matches “\(q)”.")
+                        }
+                        ForEach(shown) { c in
                             let on = picked.contains(c.id)
                             ListRow {
                                 AvatarImage(id: c.id, name: c.name, hasPhoto: c.hasAvatar, size: HeySpace.listAvatar)
@@ -423,7 +511,11 @@ private struct AddMembersSheet: View {
                             } trailing: {
                                 SelectCheck(selected: on)
                             }
-                            .onTap { if on { picked.removeAll { $0 == c.id } } else { picked.append(c.id) } }
+                            .onTap {
+                                Haptics.selection()
+                                if on { picked.removeAll { $0 == c.id } } else { picked.append(c.id) }
+                            }
+                            .accessibilityAddTraits(on ? .isSelected : [])
                         }
                     }
                 }

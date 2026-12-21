@@ -116,7 +116,7 @@ struct GroupsTab: View {
                     .foregroundColor(g.unread > 0 ? HeyColors.cobalt : HeyColors.slateLight)
                 HStack(spacing: 4) {
                     if muted { Image(systemName: "bell.slash.fill").font(.system(size: 12)).foregroundColor(HeyColors.slate).accessibilityLabel("Muted") }
-                    UnreadBadge(count: g.unread)
+                    UnreadBadge(count: g.unread, muted: muted) // night 3: a muted group's count doesn't ask for attention
                 }
                 .frame(minHeight: 20)
             } else {

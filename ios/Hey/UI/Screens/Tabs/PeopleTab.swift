@@ -3,12 +3,18 @@ import SwiftUI
 /**
  * People tab: search (name, @username, company), requests with Accept / Decline, sent requests (Pending → cancel),
  * results with one trailing button (Connect / Pending / Accept / Message), scan a QR, and "Have an invite code?".
+ *
+ * Night 3 (IU5): requests come first (they are the only thing here waiting on you) and say how and when they came;
+ * every Connect / Accept / Decline shows it is working and can't be sent twice; "Pending" carries a clock so it reads
+ * as a state; a search that finds nobody says why that can happen (private accounts) and offers the invite code.
  */
 struct PeopleTab: View {
     @EnvironmentObject var model: AppModel
     @State private var query = ""
     @State private var confirm: ConfirmSpec? = nil
     @State private var codeSheet = false
+    /// People with a request action in flight (their button spins and ignores taps until the answer arrives).
+    @State private var busy: Set<String> = []
 
     var body: some View {
         VStack(spacing: 0) {
@@ -29,24 +35,25 @@ struct PeopleTab: View {
                     let outgoing = model.requests.outgoing
                     let searching = !query.trimmingCharacters(in: .whitespaces).isEmpty
                     if !searching {
-                        SettingsRow(icon: "number", title: "Have an invite code?", subtitle: "Send a request with someone's code") {
-                            codeSheet = true
-                        }
                         if !incoming.isEmpty {
                             SectionHeader("Requests · \(incoming.count)")
                             ForEach(incoming) { r in incomingRow(r) }
                         }
                         if !outgoing.isEmpty {
-                            SectionHeader("Sent")
+                            SectionHeader("Sent · \(outgoing.count)")
                             ForEach(outgoing) { r in
-                                personRow(r.person, subtitle: personLine(r.person)) {
-                                    HeyButton("Pending", variant: .outline, small: true) { confirmCancel(r) }
-                                        .accessibilityHint("Cancels the request")
+                                personRow(r.person, subtitle: "Waiting for \(r.person.first) · \(HeyTime.shortTime(r.createdAt))") {
+                                    pendingButton { confirmCancel(r) }
                                 }
                             }
                         }
+                        if !incoming.isEmpty || !outgoing.isEmpty { HeyDivider().padding(.top, HeySpace.sm) }
+                        SettingsRow(icon: "number", title: "Have an invite code?",
+                                    subtitle: "Type it or scan their QR to send a request") {
+                            codeSheet = true
+                        }
                     }
-                    SectionHeader(searching ? "Results" : "On Hey")
+                    resultsHeader(searching: searching)
                     results(searching: searching)
                 }
                 .padding(.bottom, HeySpace.listBottomPadding)
@@ -63,8 +70,27 @@ struct PeopleTab: View {
             model.refreshRequests()
             if model.people.isEmpty { model.searchPeople(model.peopleQuery, debounce: false) }
         }
+        // A request answered (the lists change) or refused (a toast says why): the buttons are live again.
+        .onChange(of: model.requests) { _ in busy.removeAll() }
+        .onChange(of: model.people) { _ in busy.removeAll() }
+        .onChange(of: model.toast) { t in if t != nil { busy.removeAll() } }
         .confirmAlert($confirm)
         .heySheet(isPresented: $codeSheet) { InviteCodeEntry().environmentObject(model) }
+    }
+
+    /// "Results" / "On Hey", with a small spinner while a search is running over results already shown.
+    private func resultsHeader(searching: Bool) -> some View {
+        SectionHeader(searching ? "Results" : "On Hey")
+            .overlay(alignment: .bottomTrailing) {
+                if model.peopleLoading && !model.people.isEmpty {
+                    ProgressView()
+                        .tint(HeyColors.slate)
+                        .scaleEffect(0.8)
+                        .padding(.trailing, HeySpace.gutter)
+                        .padding(.bottom, 4)
+                        .accessibilityLabel("Searching")
+                }
+            }
     }
 
     @ViewBuilder private func results(searching: Bool) -> some View {
@@ -76,38 +102,50 @@ struct PeopleTab: View {
         let people = model.people.filter { !model.isSelf($0.id) && !listed.contains($0.id) }
         if people.isEmpty {
             if model.peopleLoading {
-                ProgressView().tint(HeyColors.slate).frame(maxWidth: .infinity, minHeight: 120)
+                SkeletonList(rows: 3, avatar: .circle, label: searching ? "Searching" : "Loading people")
+                    .frame(height: 3 * HeySpace.rowHeight)
             } else if searching {
-                EmptyState(icon: "person.crop.circle.badge.questionmark", title: "No one found", message: "Try a name, @username or company.")
+                EmptyState(icon: "person.crop.circle.badge.questionmark", title: "No one found",
+                           message: "Check the spelling. People with a private account don't show up in search; ask for their invite code instead.",
+                           actionLabel: "Enter an invite code") { codeSheet = true }
             } else if !listed.isEmpty {
                 // Everyone listed is already in Requests or Sent above — "Nobody else is here yet" would be untrue.
                 EmptyView()
             } else {
                 EmptyState(icon: "person.2", title: "Nobody else is here yet", message: "Invite someone with your code or QR.",
-                           actionLabel: "Share your invite code") { model.open(.myCode) }
+                           actionLabel: "Share your invite code", action: { model.open(.myCode) },
+                           secondaryLabel: "Enter someone's code", secondaryAction: { codeSheet = true })
             }
         } else {
             ForEach(people) { p in
                 let blocked = p.relation == "blocked"
+                let working = busy.contains(p.id)
                 personRow(p, subtitle: blocked ? "Blocked" : personLine(p),
                           online: p.relation == "connected" && model.isOnline(p.id, fallback: p.online)) {
                     switch p.relation {
                     case "connected":
                         HeyButton("Message", variant: .outline, small: true) { model.open(.chat(userId: p.id)) }
                     case "outgoing":
-                        HeyButton("Pending", variant: .outline, small: true) {
-                            if let rid = p.requestId { confirmCancel(id: rid, name: p.name) }
-                        }
+                        pendingButton { if let rid = p.requestId { confirmCancel(id: rid, name: p.name) } }
                     case "incoming":
-                        HeyButton("Accept", small: true) { if let rid = p.requestId { model.accept(requestId: rid, name: p.name) } }
+                        HeyButton("Accept", small: true, loading: working, haptic: .success) {
+                            guard let rid = p.requestId else { return }
+                            act(p.id) { model.accept(requestId: rid, name: p.name) }
+                        }
                     case "blocked":
                         EmptyView()
                     default:
-                        HeyButton("Connect", small: true) { model.connect(p) }
+                        HeyButton("Connect", small: true, loading: working, haptic: .tap) { act(p.id) { model.connect(p) } }
                     }
                 }
             }
         }
+    }
+
+    /// The state of a request I sent: a clock says "waiting"; a tap offers to cancel it.
+    private func pendingButton(_ action: @escaping () -> Void) -> some View {
+        HeyButton("Pending", variant: .outline, small: true, icon: "clock", action: action)
+            .accessibilityHint("Cancels the request")
     }
 
     private func personLine(_ p: Person) -> String {
@@ -129,18 +167,36 @@ struct PeopleTab: View {
 
     private func incomingRow(_ r: ConnRequest) -> some View {
         let p = r.person
+        let working = busy.contains(p.id)
+        let how = r.via == "alias" ? "Used your invite code" : "Wants to connect"
         return ListRow {
             AvatarImage(id: p.id, name: p.name, hasPhoto: p.hasAvatar, size: HeySpace.listAvatar)
         } content: {
             RowTitle(p.name, verified: p.verified)
-            RowSubtitle(p.roleLine.isEmpty ? (r.via == "alias" ? "Used your invite code" : "Wants to connect") : p.roleLine)
+            if !p.roleLine.isEmpty { RowSubtitle(p.roleLine) }
+            Text("\(how) · \(HeyTime.shortTime(r.createdAt))")
+                .heyFont(.caption)
+                .foregroundColor(HeyColors.slate)
+                .lineLimit(1)
             HStack(spacing: 8) {
-                HeyButton("Decline", variant: .outline, small: true) { model.decline(requestId: r.id) }
-                HeyButton("Accept", small: true) { model.accept(requestId: r.id, name: p.name) }
+                HeyButton("Decline", variant: .outline, small: true, enabled: !working) {
+                    act(p.id) { model.decline(requestId: r.id) }
+                }
+                HeyButton("Accept", small: true, loading: working, haptic: .success) {
+                    act(p.id) { model.accept(requestId: r.id, name: p.name) }
+                }
             }
             .padding(.top, 6)
         }
         .onTap { model.open(.profile(userId: p.id)) }
+    }
+
+    /// Runs a request action once per person until it is answered (or 10 s pass with no answer at all).
+    private func act(_ personId: String, _ run: () -> Void) {
+        guard !busy.contains(personId) else { return }
+        busy.insert(personId)
+        run()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 10) { busy.remove(personId) }
     }
 
     private func confirmCancel(_ r: ConnRequest) { confirmCancel(id: r.id, name: r.person.name) }
@@ -157,14 +213,23 @@ struct InviteCodeEntry: View {
     @EnvironmentObject var model: AppModel
     @Environment(\.dismiss) var dismiss
     @State private var code = ""
+    @State private var sending = false
+
+    private var trimmed: String { code.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             SheetHeading("Have someone's code?").padding(.horizontal, -HeySpace.gutter)
+            Text("Their code is on their Invite code & QR page. Sending it asks them to connect; nothing is shared until they accept.")
+                .heyFont(.subheadline)
+                .foregroundColor(HeyColors.slate)
+                .fixedSize(horizontal: false, vertical: true)
             GroundField(placeholder: "HEY-XXXX-XXXX-XXXX", text: $code, mono: true, capitalization: .characters,
                         keyboard: .asciiCapable, limit: 64)
-            HeyButton("Send request", enabled: code.trimmingCharacters(in: .whitespaces).count >= 8, fullWidth: true) {
-                model.joinWithAlias(code.trimmingCharacters(in: .whitespacesAndNewlines)) {
+            HeyButton("Send request", enabled: trimmed.count >= 8, fullWidth: true, loading: sending, haptic: .tap) {
+                sending = true
+                model.joinWithAlias(trimmed) {
+                    sending = false
                     code = ""
                     dismiss()
                 }
@@ -175,5 +240,7 @@ struct InviteCodeEntry: View {
             }
         }
         .padding(.horizontal, HeySpace.gutter)
+        // A refused code ends in a toast (and no `done`): the button is live again so it can be corrected.
+        .onChange(of: model.toast) { t in if t != nil { sending = false } }
     }
 }

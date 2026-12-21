@@ -29,6 +29,8 @@ struct ChatView: View {
     @State private var photoItem: PhotosPickerItem? = nil
     @State private var showFileImporter = false
     @State private var pendingAttach: AttachKind? = nil
+    /// Night 3: texts on their way out or that didn't go (`OutgoingText`), drawn under the thread.
+    @State private var outgoing: [OutgoingText] = []
     @FocusState var composerFocused: Bool
 
     private enum AttachKind { case media, viewOnce, file }
@@ -380,12 +382,19 @@ struct ChatView: View {
 
     private func messages(_ proxy: ScrollViewProxy) -> some View {
         let list = items
-        let rows = buildRows(list)
+        let waiting = unconfirmed(list)
+        let rows = buildRows(list, mineFollows: !waiting.isEmpty)
+        let newer = atBottom ? 0 : newerIncoming(list)
         return ScrollView {
             LazyVStack(spacing: 0) {
                 topOfList(list)
                 ForEach(rows) { row in
                     rowView(row).id(row.id)
+                }
+                ForEach(Array(waiting.enumerated()), id: \.element.id) { i, o in
+                    outgoingRow(o, last: i == waiting.count - 1,
+                                afterMine: i > 0 || list.last.map { isMine($0) && !$0.isSystem } == true)
+                        .id("o-\(o.id.uuidString)")
                 }
                 if typing {
                     HStack { TypingBubble(); Spacer(minLength: 48) }.padding(.top, 10).id("typing")
@@ -408,10 +417,15 @@ struct ChatView: View {
                         .foregroundColor(HeyColors.ink)
                         .frame(width: 44, height: 44)
                         .background(Circle().fill(HeyColors.surface))
-                        .shadow(color: .black.opacity(0.15), radius: 6, y: 2)
+                        .heyShadow(.raised)
+                        // Night 3: how many messages came in below while I was reading further up.
+                        .overlay(alignment: .top) {
+                            UnreadBadge(count: newer).offset(y: -10).accessibilityHidden(true)
+                        }
                 }
                 .buttonStyle(PressFadeStyle())
                 .accessibilityLabel("Go to the newest message")
+                .accessibilityValue(newer > 0 ? (newer == 1 ? "1 new message" : "\(newer) new messages") : "")
                 .padding(12)
                 .transition(.opacity)
             }
@@ -421,6 +435,11 @@ struct ChatView: View {
             if threadLoaded { initialScroll(proxy) }
         }
         .onChange(of: list.last?.id) { newId in
+            // Night 3: a text whose server copy has now arrived leaves the "on its way" list (it is drawn as a row).
+            if !outgoing.isEmpty {
+                let left = unconfirmed(list)
+                if left.count != outgoing.count { outgoing = left }
+            }
             // Only a NEWER last message moves the list (not a deletion, an older page or a re-sort).
             let previous = keeper.lastId
             keeper.lastId = newId
@@ -441,6 +460,84 @@ struct ChatView: View {
         .onChange(of: typing) { on in
             if on && atBottom { followBottom(proxy) }
         }
+        .onChange(of: outgoing.count) { count in
+            // Night 3: my own new text always brings the list to the bottom (as before, when the server copy came).
+            let grew = count > keeper.outgoingCount
+            keeper.outgoingCount = count
+            if grew { followBottom(proxy) }
+        }
+    }
+
+    /// Incoming messages newer than the last one seen at the bottom (the jump button's count). `keeper.seenId` is
+    /// plain bookkeeping set when the list settles at the bottom; before that, the unread ones count.
+    private func newerIncoming(_ list: [ChatItem]) -> Int {
+        guard let seen = keeper.seenId ?? unreadStartId(list).map({ $0 - 1 }) else { return 0 }
+        var n = 0
+        for m in list.reversed() {
+            if m.id <= seen { break }
+            if !m.scheduled && !m.isSystem && !isMine(m) { n += 1 }
+        }
+        return n
+    }
+
+    // MARK: - texts on their way out (night 3)
+
+    /// The outgoing texts not yet matched to a server copy (a newer message of mine with the same text).
+    private func unconfirmed(_ list: [ChatItem]) -> [OutgoingText] {
+        guard !outgoing.isEmpty else { return [] }
+        var used = Set<Int>()
+        let recent = list.suffix(60).filter { isMine($0) && !$0.scheduled && !$0.isSystem }
+        // A failed one is matched too: if its server copy turns up after all (the reply was lost, not the message),
+        // the red bubble goes instead of inviting a duplicate.
+        return outgoing.filter { o in
+            if let m = recent.first(where: { $0.id > o.after && !used.contains($0.id) && model.openedOf($0)?.plain?.text == o.text }) {
+                used.insert(m.id)
+                return false
+            }
+            return true
+        }
+    }
+
+    /// Sends `value` and shows it under the thread at once; a failure turns it into a "Not sent · Retry" bubble.
+    private func sendOut(_ value: String, silent: Bool) {
+        let o = OutgoingText(text: value, silent: silent, after: items.reduce(0) { max($0, $1.id) })
+        HeyMotion.animate(HeyMotion.small) { outgoing.append(o) }
+        let id = o.id
+        model.sendText(value, to: ref, silent: silent, onFailure: { failOutgoing(id, o) })
+        // Sent but never matched (it can't stay "sending" forever): after a while it simply goes; if the send then
+        // fails after all, `failOutgoing` puts it back as failed.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 45) {
+            if let i = outgoing.firstIndex(where: { $0.id == id }), !outgoing[i].failed { outgoing.remove(at: i) }
+        }
+    }
+
+    private func failOutgoing(_ id: UUID, _ o: OutgoingText) {
+        Haptics.error()
+        if let i = outgoing.firstIndex(where: { $0.id == id }) { outgoing[i].failed = true }
+        else { var f = o; f.failed = true; outgoing.append(f) }
+    }
+
+    private func retryOutgoing(_ o: OutgoingText) {
+        outgoing.removeAll { $0.id == o.id }
+        sendOut(o.text, silent: o.silent)
+        Haptics.tap()
+    }
+
+    private func outgoingRow(_ o: OutgoingText, last: Bool, afterMine: Bool) -> some View {
+        HStack(spacing: 0) {
+            Spacer(minLength: 48)
+            OutgoingBubble(outgoing: o, tail: last,
+                           onRetry: { retryOutgoing(o) },
+                           onEdit: {
+                               outgoing.removeAll { $0.id == o.id }
+                               if text.isEmpty { text = o.text } else { text += (text.hasSuffix(" ") ? "" : " ") + o.text }
+                               composerFocused = true
+                           },
+                           onDiscard: { HeyMotion.animate(HeyMotion.small) { outgoing.removeAll { $0.id == o.id } } },
+                           onCopy: { UIPasteboard.general.string = o.text; model.showToast("Copied") })
+        }
+        .padding(.top, afterMine ? 2 : 10)
+        .transition(HeyMotion.transition(.move(edge: .bottom).combined(with: .opacity), reduceMotion: HeyMotion.reduceMotion))
     }
 
     /*
@@ -466,6 +563,7 @@ struct ChatView: View {
     /// Copies the marker's visibility into `atBottom` once it has held still (and no scroll is running).
     private func settleAtBottom(_ gen: Int) {
         guard gen == keeper.generation, !keeper.scrolling else { return }
+        if keeper.bottomVisible { keeper.seenId = keeper.lastId }
         if atBottom != keeper.bottomVisible { atBottom = keeper.bottomVisible }
     }
 
@@ -569,7 +667,12 @@ struct ChatView: View {
         return incoming[max(0, incoming.count - n)].id
     }
 
-    private func buildRows(_ list: [ChatItem]) -> [Row] {
+    /// Night 3: a pause this long starts a new run of bubbles (its own tail and spacing), as in Messages — a reply an
+    /// hour later no longer looks glued to the message before it.
+    private static let runGap: TimeInterval = 5 * 60
+
+    /// `mineFollows`: texts of mine still on their way are drawn after the list, so my last row is not a run's end.
+    private func buildRows(_ list: [ChatItem], mineFollows: Bool = false) -> [Row] {
         var pending = (model.chatNotices[ref.key] ?? []).sorted { $0.at < $1.at }
         let unreadStart = unreadStartId(list)
         var out: [Row] = []
@@ -593,10 +696,14 @@ struct ChatView: View {
                 out.append(.system(m))
                 continue
             }
-            let firstOfRun = newDay || prev.map { $0.isSystem || $0.senderId != m.senderId || $0.scheduled != m.scheduled } ?? true
+            let firstOfRun = newDay || prev.map {
+                $0.isSystem || $0.senderId != m.senderId || $0.scheduled != m.scheduled
+                    || m.createdAt.timeIntervalSince($0.createdAt) > Self.runGap
+            } ?? true
             let lastOfRun = next.map {
                 $0.isSystem || $0.senderId != m.senderId || $0.scheduled != m.scheduled || HeyTime.dayLabel($0.createdAt) != day
-            } ?? true
+                    || $0.createdAt.timeIntervalSince(m.createdAt) > Self.runGap
+            } ?? !(mineFollows && isMine(m) && !m.scheduled)
             out.append(.message(m, first: firstOfRun, last: lastOfRun, newDay: newDay))
         }
         out += pending.map { Row.notice($0) }
@@ -767,6 +874,8 @@ struct ChatView: View {
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 8)
+            // Night 3: the mic turns into Send (and back) with a quick cross-fade instead of a jump.
+            .heyAnimation(HeyMotion.small, value: text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
         .background(HeyColors.surface.ignoresSafeArea(edges: .bottom))
         .onChange(of: composerFocused) { focused in
@@ -817,10 +926,10 @@ struct ChatView: View {
                             sheet = .schedule(text: t, at: nil)
                         } label: { Label("Send later", systemImage: "clock") }
                         Button {
-                            let t = text
+                            let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
                             text = ""
-                            // A failed send comes back into the composer (if nothing new was typed meanwhile).
-                            model.sendText(t, to: ref, silent: true, onFailure: { if text.isEmpty { text = t } })
+                            // Night 3: shown at once; a failed send stays in the chat with Retry (`sendOut`).
+                            sendOut(t, silent: true)
                             Haptics.tap()
                             model.showToast("Sent without a notification")
                         } label: { Label("Send without notification", systemImage: "bell.slash") }
@@ -864,9 +973,10 @@ struct ChatView: View {
         // a slash command runs on this phone and is never sent (5.1 §4)
         if runSlash(value) { return }
         text = ""
-        // Night 2: a send that fails (offline, server error) used to lose the message behind a toast; it now comes
-        // back into the composer, unless something new has been typed there since.
-        model.sendText(value, to: ref, onFailure: { if text.isEmpty { text = value } })
+        // Night 2: a send that fails (offline, server error) used to lose the message behind a toast. Night 3: it is
+        // drawn at once with a clock, and a failure leaves it in the chat as "Not sent · Retry" (Edit puts it back
+        // into the composer) — the WhatsApp / Messages pattern, instead of text silently reappearing in the field.
+        sendOut(value, silent: false)
         initialUnread = 0
         Haptics.tap()
     }
@@ -893,7 +1003,7 @@ struct ChatView: View {
         case "/silent":
             if arg.isEmpty { text = "/silent " }
             else {
-                model.sendText(arg, to: ref, silent: true, onFailure: { if text.isEmpty { text = "/silent " + arg } })
+                sendOut(arg, silent: true)
                 Haptics.tap()
                 model.showToast("Sent without a notification")
             }
@@ -1062,4 +1172,8 @@ private final class ScrollKeeper {
     var pending = false
     /// The id of the last message the list has scrolled for.
     var lastId: Int?
+    /// Night 3: the newest message id seen with the list at the bottom (the jump button counts what came after it).
+    var seenId: Int?
+    /// Night 3: how many outgoing texts there were last time (only a new one scrolls).
+    var outgoingCount = 0
 }

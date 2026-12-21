@@ -1,5 +1,6 @@
 import Foundation
 import CoreLocation
+import UIKit
 
 /// The signed-in session, kept in the Keychain (not in plain preferences): the bearer token and the last `Me`.
 final class SessionStore {
@@ -152,17 +153,30 @@ final class Locator: NSObject, CLLocationManagerDelegate {
 }
 
 /**
- * Decrypted media on this phone (§2.2): `Caches/files/<attachment id>-<safe name>`, file protection "until first unlock",
- * never backed up (Caches is excluded from backups). View-once photos never come here (memory only).
+ * Decrypted media on this phone (§2.2): `Caches/files/<attachment id>-<safe name>`, never backed up (Caches is excluded
+ * from backups). View-once photos never come here (memory only).
+ *
+ * Night 3 (SEC4): file protection "complete unless open" (it was "until first unlock"). A phone taken while it is on
+ * but locked — the usual theft, and the state forensic extraction tools work in — no longer gives up every photo,
+ * video, voice note and file anyone sent: those keys are dropped about 10 s after the screen locks. A file being
+ * written or played when the phone locks keeps working (that is the "unless open"), and one received while locked can
+ * still be written; reading it again waits for the unlock (Hey downloads it again if it must).
+ * Also: a disappearing message's file is deleted at its expiry even when Hey is closed then (`noteExpiry`,
+ * `sweepExpired`) — before, it stayed here for good once the message had gone from the server.
  */
 enum MediaStore {
+    /// The protection every decrypted file gets.
+    static let protection: FileProtectionType = .completeUnlessOpen
+
+    /// Where the folder lives (`Caches`, or a test folder).
+    static var root: URL = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+
     /// The folder decrypted files live in.
     static var directory: URL {
-        let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-        let dir = base.appendingPathComponent("files", isDirectory: true)
+        let dir = root.appendingPathComponent("files", isDirectory: true)
         if !FileManager.default.fileExists(atPath: dir.path) {
             try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true,
-                                                     attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])
+                                                     attributes: [.protectionKey: protection])
         }
         return dir
     }
@@ -186,18 +200,20 @@ enum MediaStore {
         return directory.appendingPathComponent(filePrefix(attachmentId: attachmentId) + safe)
     }
 
-    /// The cached bytes, if present and non-empty.
-    static func read(attachmentId: String, name: String) -> Data? {
+    /// The cached bytes, if present and non-empty (and not past a recorded expiry).
+    static func read(attachmentId: String, name: String, now: Date = Date()) -> Data? {
+        if let e = expiry(attachmentId: attachmentId), e <= now { remove(attachmentId: attachmentId); return nil }
         guard let d = try? Data(contentsOf: url(attachmentId: attachmentId, name: name)), !d.isEmpty else { return nil }
         return d
     }
 
-    /// Writes decrypted bytes (protected until first unlock).
+    /// Writes decrypted bytes ("complete unless open"). `expiresAt`: a disappearing message's expiry (`noteExpiry`).
     @discardableResult
-    static func write(_ data: Data, attachmentId: String, name: String) -> URL? {
+    static func write(_ data: Data, attachmentId: String, name: String, expiresAt: Date? = nil) -> URL? {
         let u = url(attachmentId: attachmentId, name: name)
         do {
-            try data.write(to: u, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            try data.write(to: u, options: [.atomic, .completeFileProtectionUnlessOpen])
+            noteExpiry(attachmentId: attachmentId, at: expiresAt)
             return u
         } catch {
             return nil
@@ -208,14 +224,159 @@ enum MediaStore {
     static func remove(attachmentId: String) {
         let fm = FileManager.default
         let prefix = filePrefix(attachmentId: attachmentId)
-        guard let names = try? fm.contentsOfDirectory(atPath: directory.path) else { return }
-        for n in names where n.hasPrefix(prefix) { try? fm.removeItem(at: directory.appendingPathComponent(n)) }
+        if let names = try? fm.contentsOfDirectory(atPath: directory.path) {
+            for n in names where n.hasPrefix(prefix) { try? fm.removeItem(at: directory.appendingPathComponent(n)) }
+        }
+        updateIndex { $0[prefix] = nil }
     }
 
-    /// Deletes all decrypted media (SOS wipe, sign-in as someone else).
+    /// Deletes all decrypted media (SOS wipe, sign-in as someone else), and Hey's own temporary copies.
     static func wipe() {
-        let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-        try? FileManager.default.removeItem(at: base.appendingPathComponent("files", isDirectory: true))
-        try? FileManager.default.removeItem(at: base.appendingPathComponent("voice", isDirectory: true))
+        indexLock.lock()
+        try? FileManager.default.removeItem(at: root.appendingPathComponent("files", isDirectory: true))
+        try? FileManager.default.removeItem(at: root.appendingPathComponent("voice", isDirectory: true))
+        indexCache = nil
+        indexLock.unlock()
+        sweepTemporary()
+    }
+
+    // ---- Night 3 (SEC4): expiry of disappearing messages' files ----
+
+    /// The index: file prefix → expiry (seconds since 1970). In the folder itself, so a wipe takes it too. It holds
+    /// file ids and times only (no content), so it is protected "until first unlock": readable while a call runs with
+    /// the screen locked, when a received file may be written.
+    private static var indexURL: URL { directory.appendingPathComponent(".expiry.json") }
+    private static let indexLock = NSLock()
+    private static var indexCache: [String: Double]?
+
+    /// The index, or nil when it exists but can't be read now (then nothing is changed: an empty index written over
+    /// it would forget every expiry).
+    private static func loadIndexLocked() -> [String: Double]? {
+        if let c = indexCache { return c }
+        let u = indexURL
+        guard FileManager.default.fileExists(atPath: u.path) else { indexCache = [:]; return [:] }
+        guard let d = try? Data(contentsOf: u) else { return nil }
+        let index = (try? JSONDecoder().decode([String: Double].self, from: d)) ?? [:]
+        indexCache = index
+        return index
+    }
+
+    private static func saveIndexLocked(_ index: [String: Double]) {
+        indexCache = index
+        if index.isEmpty { try? FileManager.default.removeItem(at: indexURL); return }
+        if let d = try? JSONEncoder().encode(index) {
+            try? d.write(to: indexURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        }
+    }
+
+    private static func updateIndex(_ change: (inout [String: Double]) -> Void) {
+        indexLock.lock()
+        defer { indexLock.unlock() }
+        guard var index = loadIndexLocked() else { return }
+        let before = index
+        change(&index)
+        if index != before { saveIndexLocked(index) }
+    }
+
+    /// The recorded expiry of attachment `id`'s copy, or nil.
+    static func expiry(attachmentId: String) -> Date? {
+        indexLock.lock()
+        defer { indexLock.unlock() }
+        return loadIndexLocked()?[filePrefix(attachmentId: attachmentId)].map { Date(timeIntervalSince1970: $0) }
+    }
+
+    /// Remembers that attachment `id`'s copy must be gone at `at` (the earliest time given wins). Nil: nothing.
+    static func noteExpiry(attachmentId: String, at: Date?) {
+        guard let at else { return }
+        let key = filePrefix(attachmentId: attachmentId)
+        updateIndex { index in
+            let t = at.timeIntervalSince1970
+            if let known = index[key], known <= t { return }
+            index[key] = t
+        }
+    }
+
+    /// Deletes every copy whose expiry has passed. Run when Hey starts and comes back to the foreground.
+    static func sweepExpired(now: Date = Date()) {
+        let fm = FileManager.default
+        indexLock.lock()
+        defer { indexLock.unlock() }
+        guard var index = loadIndexLocked() else { return }
+        let due = index.filter { $0.value <= now.timeIntervalSince1970 }.map(\.key)
+        guard !due.isEmpty else { return }
+        for n in (try? fm.contentsOfDirectory(atPath: directory.path)) ?? [] where due.contains(where: { n.hasPrefix($0) }) {
+            try? fm.removeItem(at: directory.appendingPathComponent(n))
+        }
+        for k in due { index[k] = nil }
+        saveIndexLocked(index)
+    }
+
+    /// Night 3: start-up chores — expired files out, older copies (written "until first unlock") moved to `protection`,
+    /// and temporary copies a crash left behind deleted.
+    static func housekeeping(now: Date = Date()) {
+        sweepExpired(now: now)
+        let fm = FileManager.default
+        let dir = directory
+        try? fm.setAttributes([.protectionKey: protection], ofItemAtPath: dir.path)
+        for n in (try? fm.contentsOfDirectory(atPath: dir.path)) ?? [] {
+            let path = dir.appendingPathComponent(n).path
+            let current = (try? fm.attributesOfItem(atPath: path))?[.protectionKey] as? FileProtectionType
+            if current?.rawValue != protection.rawValue {
+                try? fm.setAttributes([.protectionKey: protection], ofItemAtPath: path)
+            }
+        }
+        sweepTemporary()
+    }
+
+    /**
+     * Hey's own temporary copies in `tmp`: `hey-<UUID>.<ext>` (voice recordings) and `hey-cam-`, `hey-pick-`,
+     * `hey-video-`, `hey-play-` + UUID (camera, picked files, video exports, playable copies of decrypted videos).
+     * Matched exactly, so nothing else in the folder is touched.
+     */
+    static func isTemporaryCopy(_ name: String) -> Bool {
+        name.range(of: "^hey-(cam-|pick-|video-|play-)?[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}\\.[A-Za-z0-9]{1,8}$",
+                   options: .regularExpression) != nil
+    }
+    /// Where they are (tests replace it).
+    static var temporaryDirectory: URL = FileManager.default.temporaryDirectory
+
+    /// Deletes them. Only at start-up and in a wipe: nothing of Hey's is using one then.
+    static func sweepTemporary() {
+        let fm = FileManager.default
+        for n in (try? fm.contentsOfDirectory(atPath: temporaryDirectory.path)) ?? [] where isTemporaryCopy(n) {
+            try? fm.removeItem(at: temporaryDirectory.appendingPathComponent(n))
+        }
+    }
+}
+
+/**
+ * Night 3 (SEC4): what Hey puts on the clipboard. `UIPasteboard.general.string = …` (how "Copy" worked) left a copied
+ * message on the clipboard indefinitely and — through Universal Clipboard — on the person's Mac and iPad too, where
+ * any app could read it later. Now: this phone only (`localOnly`), gone after `lifetime`, and taken back by a wipe or a
+ * sign-out if it is still the item Hey put there.
+ */
+enum SecureClipboard {
+    /// How long a copied message or link stays on the clipboard.
+    static let lifetime: TimeInterval = 300
+    /// The plain-text type (`UTType.plainText`).
+    static let plainTextType = "public.utf8-plain-text"
+    private static var ownChangeCount: Int?
+
+    /// The `setItems` options for a copy made at `now` (tests read them).
+    static func options(now: Date = Date()) -> [UIPasteboard.OptionsKey: Any] {
+        [.localOnly: true, .expirationDate: now.addingTimeInterval(lifetime)]
+    }
+
+    /// Copies `text` (this phone only, for `lifetime`).
+    static func copy(_ text: String, pasteboard: UIPasteboard = .general) {
+        pasteboard.setItems([[plainTextType: text]], options: options())
+        ownChangeCount = pasteboard.changeCount
+    }
+
+    /// Clears the clipboard if what is on it is still Hey's last copy (sign-out, emergency wipe).
+    static func clearIfOurs(pasteboard: UIPasteboard = .general) {
+        guard let own = ownChangeCount, pasteboard.changeCount == own else { return }
+        pasteboard.setItems([], options: [:])
+        ownChangeCount = nil
     }
 }

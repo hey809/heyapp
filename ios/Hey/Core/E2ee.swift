@@ -16,9 +16,13 @@ enum Opened: Equatable {
 /**
  * Night 2 (§2.1, SECURITY-AUDIT N2-M3): the chat a message was SEALED for, against the chat the server filed it under.
  * The envelope binds sender and recipient devices but not the conversation, so a server could move Alice's group
- * message into her 1:1 chat with Bob (or between chats) and it opened cleanly. Senders now seal `to` (1:1: the
- * recipient's user id) or `g` (the group id). When present it must match; when absent (a client from before night 2)
- * the message is accepted, as before.
+ * message into her 1:1 chat with Bob (or between chats) and it opened cleanly. Senders seal `to` (1:1: the recipient's
+ * user id) or `g` (the group id).
+ * Night 3 (SEC4, SEC2 S6 — PROTOCOL.md §2.1, the same words as Android): the context is REQUIRED. A message opens only
+ * if its sealed plaintext has exactly the field for the chat the server filed it under — 1:1: `to == recipient_id` and
+ * no `g`; group: `g == group_id` and no `to`. Neither field, both fields, or a mismatch → "Couldn't open", for every
+ * sender, every device and every `sent_at`. (Context-less messages could still be moved between chats; before launch
+ * there are no real ones to keep.)
  */
 enum ChatContext: Equatable {
     /// A 1:1 message the server says went to `recipientId`.
@@ -26,36 +30,14 @@ enum ChatContext: Equatable {
     /// A message the server filed in group `groupId`.
     case group(String)
 
-    /// False when the sealed context says another chat.
+    /// True only when the sealed context is exactly this chat.
     static func agrees(_ p: Plain, with filed: ChatContext) -> Bool {
         switch filed {
         case .direct(let recipient):
-            if p.g != nil { return false }            // a group message moved into a 1:1 chat
-            return p.to.map { $0 == recipient } ?? true
+            return p.g == nil && p.to != nil && p.to == recipient
         case .group(let gid):
-            if p.to != nil { return false }           // a 1:1 message moved into a group
-            return p.g.map { $0 == gid } ?? true
+            return p.to == nil && p.g != nil && p.g == gid
         }
-    }
-
-    /// What `judge` decided: whether to show the message, and the sending device's context time to remember.
-    struct Verdict: Equatable {
-        var shown: Bool
-        var since: Int64?
-    }
-
-    /**
-     * Night 2 (per sending DEVICE, as Android): `deviceSince` is the earliest sealed `sent_at` at which that device was
-     * seen sealing a context. A message with a context must agree with the chat; one without is accepted only from a
-     * device never seen sending one, or sealed before that time (its messages from before it was updated). Returns the
-     * time to remember (lowered by an earlier context message).
-     */
-    static func judge(_ p: Plain, filed: ChatContext, deviceSince: Int64?) -> Verdict {
-        if p.to != nil || p.g != nil {
-            return Verdict(shown: agrees(p, with: filed), since: min(deviceSince ?? p.sentAt, p.sentAt))
-        }
-        guard let since = deviceSince else { return Verdict(shown: true, since: nil) }
-        return Verdict(shown: p.sentAt < since, since: since)
     }
 
     /// `plain` with this context sealed in (sending).
@@ -259,6 +241,8 @@ actor E2ee {
         let mine = b.userId == keys.owner
         if !mine, let serverIdentity {
             let seen = keys.observe(userId: b.userId, pk: HeyCrypto.b64(serverIdentity))
+            // Night 3 (SEC2 review): the TOFU table can't be read yet — fail closed: no device, nothing cached.
+            if seen == .unknown { return VerifiedBundle(userId: b.userId, identityPk: serverIdentity, devices: []) }
             if seen != .same { onLineSeen(b.userId, seen) }
         }
         let anchor = mine ? keys.identity()?.pk : serverIdentity
@@ -271,9 +255,14 @@ actor E2ee {
                                                           spkPkB64: d.spkPk, spkSigB64: d.spkSig),
                       !seenIds.contains(k.deviceId) else { continue }
                 seenIds.insert(k.deviceId)
+                // Night 3 (SEC4, SEC2 "prekey rollback"): never an older prekey than one already seen for that device key.
+                guard keys.acceptPrekey(deviceId: k.deviceId, signPk: HeyCrypto.b64(k.signPk), spkId: k.spkId) else { continue }
                 devices.append(k)
             }
         }
+        // Night 3 (SEC4, S5): a device I removed stays removed for my own messages, even if the server keeps listing it
+        // (its certificate never expires). Contacts' side: needs the signed device list (protocol v2).
+        if mine { devices = RevokedDevices.filter(devices, revoked: keys.revokedDevices()) }
         let vb = VerifiedBundle(userId: b.userId, identityPk: mine ? anchor : serverIdentity, devices: devices)
         bundles.put(vb)
         return vb
@@ -284,7 +273,7 @@ actor E2ee {
     /// One envelope per certified device in `targets` (each device once). Throws if this phone has no keys.
     func seal(_ plain: Plain, to targets: [VerifiedBundle]) throws -> [Envelope] {
         guard let me = keys.owner, let idx = keys.idx() else { throw ApiError("This phone has no keys yet.") }
-        let bytes = try plain.encoded()
+        let bytes = Padding.padded(try plain.encoded()) // Night 3 (SEC4, S9): length hidden to a bucket
         var seen = Set<String>()
         var out: [Envelope] = []
         for d in targets.flatMap({ $0.devices }) where !seen.contains(d.deviceId) {
@@ -314,6 +303,9 @@ actor E2ee {
                 if targets[0].devices.isEmpty {
                     throw ApiError("\(name) hasn't opened the new Hey yet.", code: Self.noDevicesCode)
                 }
+                // Night 3 (SEC4, S4): fetching the bundle may just have recorded a key change on a VERIFIED line. Then
+                // nothing is sealed to the new key until the person accepts it — it may be the server's.
+                if keys.line(userId)?.isHeld == true { throw ApiError(KeyHold.heldMessage(name), code: KeyHold.code) }
             }
             let envelopes = try seal(plain, to: targets)
             do {
@@ -335,17 +327,22 @@ actor E2ee {
     }
 
     /// §3: one envelope per certified device of every current member (mine included), fetched fresh for each send.
+    /// Night 3 (SEC4, S4): `heldOut` = members left out because their verified line's key changed (not yet accepted).
     func sendGroup(groupId: String, kind: String, attachmentId: String?, plain: Plain, deliverAt: Date? = nil,
-                   members: Set<String>? = nil) async throws -> GroupMessage {
+                   members: Set<String>? = nil) async throws -> (message: GroupMessage, heldOut: [String]) {
         let attempt = SendAttempt() // Night 2, wave 3: one client_id for every try of this message
         while true {
             let all = try await groupBundles(groupId)
-            let targets = members.map { Self.onlyMembers(all, members: $0, me: keys.owner) } ?? all
+            let listed = members.map { Self.onlyMembers(all, members: $0, me: keys.owner) } ?? all
+            let me = keys.owner
+            let held = listed.filter { $0.userId != me && keys.line($0.userId)?.isHeld == true }.map(\.userId)
+            let targets = listed.filter { !held.contains($0.userId) }
             let envelopes = try seal(plain, to: targets)
             do {
-                return try await api.sendGroupMessage(id: groupId, GroupMessageIn(kind: kind, attachmentId: attachmentId,
+                let m = try await api.sendGroupMessage(id: groupId, GroupMessageIn(kind: kind, attachmentId: attachmentId,
                                                                                     envelopes: envelopes, deliverAt: deliverAt,
                                                                                     clientId: attempt.clientId))
+                return (m, held)
             } catch let e as ApiError {
                 switch attempt.afterFailure(code: e.code, keysOutdated: e.keysOutdated) {
                 case .giveUp: throw e
@@ -366,11 +363,14 @@ actor E2ee {
     func open(_ env: Envelope?, senderId: String) async -> Opened {
         guard let env else { return .noEnvelope }
         guard let me = keys.owner, let idx = keys.idx(), env.dev == me else { return .failed }
-        for senderIdx in await senderIdxCandidates(senderId: senderId, fromDev: env.fromDev) {
+        for (senderIdx, retiredAt) in await senderIdxCandidates(senderId: senderId, fromDev: env.fromDev) {
             guard let bytes = HeyCrypto.decryptEnvelope(env, myDeviceId: me, myIdxSk: idx.sk,
                                                         spkSkById: { self.keys.spkSk(id: $0) },
                                                         senderIdxPk: senderIdx) else { continue }
             guard let p = Plain.decode(bytes) else { return .failed }
+            // Night 3 (SEC4, S3): opened only with an EARLIER identity key — accepted only if sealed before this phone
+            // saw that key replaced. An in-person seal forgets earlier keys altogether (KeyStore.markVerified).
+            if retiredAt != Self.current, !PreviousKeys.accepts(sentAt: p.sentAt, retiredAt: retiredAt) { return .failed }
             // B1: remember what the sender sealed, so Message.kind is that and not the server's column.
             SealedKind.record(env, t: p.t, kind: p.kind)
             return .ok(p)
@@ -383,22 +383,28 @@ actor E2ee {
      * sender's checked bundle (refetched once if it isn't there); then, for a phone (device id = user id), its earlier
      * identity keys from the TOFU table, so messages from before a re-issue still open.
      */
-    private func senderIdxCandidates(senderId: String, fromDev: String) async -> [Bytes] {
-        var out: [Bytes] = []
+    /// Night 3 (S3): each with its limit — `current` (none) or, for an earlier key, when it was retired (nil = unknown).
+    private func senderIdxCandidates(senderId: String, fromDev: String) async -> [(Bytes, Int64?)] {
+        var out: [(Bytes, Int64?)] = []
         let me = keys.owner
-        if senderId == me, fromDev == me, let pk = keys.idx()?.pk { out.append(pk) }
+        if senderId == me, fromDev == me, let pk = keys.idx()?.pk { out.append((pk, Self.current)) }
         var device = (bundles.get(senderId) ?? bundles.stale(senderId))?.devices.first { $0.deviceId == fromDev }
         if device == nil {
             device = (try? await bundle(senderId, fresh: true))?.devices.first { $0.deviceId == fromDev }
         }
-        if let device { out.append(device.idxPk) }
+        if let device { out.append((device.idxPk, Self.current)) }
         if fromDev == senderId, senderId != me, let line = keys.line(senderId) {
             for old in line.previous {
-                if let pk = HeyCrypto.unb64(old), pk.count == 32, let x = try? HeyCrypto.idxPkFromSignPk(pk) { out.append(x) }
+                if let pk = HeyCrypto.unb64(old), pk.count == 32, let x = try? HeyCrypto.idxPkFromSignPk(pk) {
+                    out.append((x, line.retiredAt?[old]))
+                }
             }
         }
         return out
     }
+
+    /// "No limit": the key in the sender's current, checked bundle (or this phone's own).
+    private static let current: Int64? = Int64.max
 
     // MARK: - files (§2.2)
 
@@ -462,8 +468,12 @@ actor E2ee {
     // MARK: - linking (§4.2)
 
     /// Certifies device `deviceId` whose own key is `signPkB64` with this phone's identity key (`POST /api/keys/certify`).
-    func certify(deviceId: String, signPkB64: String) async throws -> Device {
+    func certify(deviceId: String, signPkB64: String, kind: String?) async throws -> Device {
         guard let mine = keys.identity() else { throw ApiError("This phone's keys aren't ready yet. Try again.") }
+        // Night 3 (SEC4, S2): never this phone's own slot, never a "phone" — only a linked browser gets a certificate.
+        guard LinkRules.mayCertify(deviceId: deviceId, kind: kind, ownerId: keys.owner) else {
+            throw ApiError("Hey won't confirm that device: the server listed it as this phone. Don't trust it, and remove it.")
+        }
         guard let pk = HeyCrypto.unb64(signPkB64), pk.count == 32 else { throw ApiError("That device's key isn't valid. Link it again.") }
         let cert = try HeyCrypto.makeCert(accountSignSk: mine.sk, deviceId: deviceId, deviceSignPk: pk)
         let d = try await api.certify(deviceId: deviceId, cert: HeyCrypto.b64(cert))
@@ -473,10 +483,16 @@ actor E2ee {
 
     /// A scanned `hey://link/…` QR: approve, then certify the browser's key. Returns the approval; `certified` false when
     /// the link carried no keys (an old web build: it can never read messages).
+    /// Night 3 (SEC4, S1): the browser may put a hash of its own key after `#` (`LinkRules`). The server never sees it
+    /// (only the part before `#` is sent), so when it is there the key the server hands back must match it.
     func approveLink(code: String) async throws -> (approved: LinkApproveOut, certified: Bool) {
-        let d = try await api.approveLink(code: code)
+        let (secret, binding) = LinkRules.split(code)
+        let d = try await api.approveLink(code: secret)
         guard let k = d.keys else { return (d, false) }
-        _ = try await certify(deviceId: k.deviceId, signPkB64: k.signPk)
+        if binding != nil, !LinkRules.bindingMatches(binding, expected: LinkRules.keyHash(signPkB64: k.signPk)) {
+            throw ApiError("This browser's key doesn't match its QR code. Don't link it: remove it in Linked devices.")
+        }
+        _ = try await certify(deviceId: k.deviceId, signPkB64: k.signPk, kind: d.kind)
         return (d, true)
     }
 

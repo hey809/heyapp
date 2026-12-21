@@ -31,8 +31,10 @@ struct ChatsTab: View {
 
     private var shown: [Conversation] {
         let q = query.trimmingCharacters(in: .whitespaces)
+        // Night 3: search also finds a word in the last message (decrypted on this phone), not only the name.
         return model.orderedConversations.filter { c in
-            (!unreadOnly || c.unread > 0) && (q.isEmpty || displayName(c.contact).localizedCaseInsensitiveContains(q))
+            (!unreadOnly || c.unread > 0) && (q.isEmpty || displayName(c.contact).localizedCaseInsensitiveContains(q)
+                || chatPreview(model, c.lastMessage, selfChat: model.isSelf(c.contact.id)).localizedCaseInsensitiveContains(q))
         }
     }
 
@@ -88,7 +90,7 @@ struct ChatsTab: View {
                 }
                 .refreshable { model.refreshAll() }
             } else {
-                LoadingState()
+                LoadingState(skeleton: .circle) // night 3: rows in the list's shape instead of a spinner
             }
         } else if rows.isEmpty {
             ScrollView {
@@ -117,6 +119,9 @@ struct ChatsTab: View {
                             .tint(HeyColors.slate)
                         }
                         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                            // Night 3: "More" opens the same actions as a long-press (view profile, mark read…).
+                            Button { actionsFor = c.contact } label: { Label("More", systemImage: "ellipsis") }
+                                .tint(HeyColors.slate)
                             Button { model.toggleMute(c.contact.id) } label: {
                                 let muted = model.mutedChats.contains(c.contact.id)
                                 Label(muted ? "Unmute" : "Mute", systemImage: muted ? "bell" : "bell.slash")
@@ -161,16 +166,35 @@ struct ChatsTab: View {
             } else if model.lineReissued(contact.id) {
                 RowSubtitle("\(contact.first)'s line was re-issued", color: HeyColors.danger, weight: .medium)
             } else {
-                RowSubtitle(chatPreview(model, last, selfChat: selfChat))
+                // Night 3: my last message carries its ticks here too (sent ✓ / read ✓✓, as in the chat), and an
+                // unread chat's preview is Ink, so the chats waiting for me stand out from the rest.
+                HStack(spacing: 4) {
+                    if let last, !selfChat, !last.deleted, last.senderId == me?.id, last.kind != "viewonce" {
+                        let read = last.read || last.opened
+                        ZStack(alignment: .leading) {
+                            Image(systemName: "checkmark")
+                            if read { Image(systemName: "checkmark").offset(x: 5) }
+                        }
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundColor(read ? HeyColors.cobalt : HeyColors.slateLight)
+                        .frame(width: read ? 18 : 13, alignment: .leading)
+                        .accessibilityElement()
+                        .accessibilityLabel(read ? "Read" : "Sent")
+                    }
+                    RowSubtitle(chatPreview(model, last, selfChat: selfChat),
+                                color: c.unread > 0 && !muted ? HeyColors.ink : HeyColors.slate)
+                }
             }
         } trailing: {
+            // A muted chat's time and count stay Slate: there, but not asking for attention.
+            let loud = c.unread > 0 && !muted
             Text(HeyTime.shortTime(last?.createdAt ?? contact.connectedAt))
-                .font(HeyFont.body(HeyType.caption, c.unread > 0 ? .semibold : .regular, relativeTo: .caption))
-                .foregroundColor(c.unread > 0 ? HeyColors.cobalt : HeyColors.slateLight)
+                .font(HeyFont.body(HeyType.caption, loud ? .semibold : .regular, relativeTo: .caption))
+                .foregroundColor(loud ? HeyColors.cobalt : HeyColors.slateLight)
             HStack(spacing: 4) {
                 if pinned { Image(systemName: "pin.fill").font(.system(size: 12)).foregroundColor(HeyColors.slate).accessibilityLabel("Pinned") }
                 if muted { Image(systemName: "bell.slash.fill").font(.system(size: 12)).foregroundColor(HeyColors.slate).accessibilityLabel("Muted") }
-                UnreadBadge(count: c.unread)
+                UnreadBadge(count: c.unread, muted: muted)
             }
             .frame(minHeight: 20)
         }

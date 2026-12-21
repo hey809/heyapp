@@ -26,11 +26,18 @@ struct OnboardingView: View {
 /// Ink welcome band + white sheet with the form and a primary button pinned to the bottom (DESIGN.md "Onboarding").
 private struct WelcomeShell<Form: View, Footer: View>: View {
     let compact: Bool
+    /// Night 3: a white Back chevron at the top of the Ink band, in the logo's place (nil: the logo).
+    var onBack: (() -> Void)? = nil
+    /// What Back goes back to, for VoiceOver's hint (the label itself is always "Back").
+    var backHint: String? = nil
     let form: Form
     let footer: Footer
 
-    init(compact: Bool, @ViewBuilder form: () -> Form, @ViewBuilder footer: () -> Footer) {
+    init(compact: Bool, onBack: (() -> Void)? = nil, backHint: String? = nil,
+         @ViewBuilder form: () -> Form, @ViewBuilder footer: () -> Footer) {
         self.compact = compact
+        self.onBack = onBack
+        self.backHint = backHint
         self.form = form()
         self.footer = footer()
     }
@@ -45,7 +52,14 @@ private struct WelcomeShell<Form: View, Footer: View>: View {
         // line in it truncated ("Private by desi…"). There, the header takes its compact form and its text wraps.
         let tight = compact || typeSize.isAccessibilitySize
         VStack(spacing: 0) {
-            if !keyboardUp { header(tight: tight) } else { Color.clear.frame(height: 8) }
+            if !keyboardUp {
+                header(tight: tight)
+            } else if onBack != nil {
+                // The way back stays while typing, too: only the band's words step aside.
+                backBar.padding(.bottom, 4)
+            } else {
+                Color.clear.frame(height: 8)
+            }
             card
         }
         .background(HeyColors.ink.ignoresSafeArea())
@@ -55,7 +69,10 @@ private struct WelcomeShell<Form: View, Footer: View>: View {
 
     private func header(tight: Bool) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            if !tight {
+            if onBack != nil {
+                backBar.padding(.leading, -24).padding(.top, -12)
+                if !tight { Spacer(minLength: 12) }
+            } else if !tight {
                 HeyLogo(size: 56, light: true)
                 Spacer(minLength: 12)
             }
@@ -77,6 +94,19 @@ private struct WelcomeShell<Form: View, Footer: View>: View {
         .padding(.top, 20)
         .padding(.bottom, 24)
         .frame(maxHeight: tight ? nil : 300, alignment: .bottomLeading)
+    }
+
+    /// Night 3: the phone step's way back to Log in / Create account. It used to be "Back" at the end of the server
+    /// row, where it read as "back to the server address".
+    private var backBar: some View {
+        HStack {
+            if let onBack {
+                IconBtn("chevron.backward", label: "Back", tint: .white, action: onBack)
+                    .accessibilityHint(backHint ?? "")
+            }
+            Spacer()
+        }
+        .padding(.horizontal, 12)
     }
 
     private var card: some View {
@@ -227,6 +257,34 @@ struct FieldError: View {
     }
 }
 
+/// Night 3: one short privacy fact with a small icon, where it helps someone trust the step they're on.
+struct PrivacyNote: View {
+    let icon: String
+    let text: String
+    var onDark: Bool = false
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: icon)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundColor(onDark ? HeyColors.onDarkMuted : HeyColors.slate)
+                .accessibilityHidden(true)
+            Text(text)
+                .font(HeyFont.body(HeyType.secondary))
+                .foregroundColor(onDark ? HeyColors.onDarkMuted : HeyColors.slate)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// Night 3: AppModel's errors that are not about what was typed (its wording: AppModel.startSignIn / verify).
+enum OnboardingErrors {
+    static func isNotAboutTheInput(_ error: String) -> Bool {
+        error.hasPrefix("Check your internet connection") || error.hasPrefix("Too many attempts")
+    }
+}
+
 /// Small grey sentence under a button.
 private struct Footnote: View {
     let text: String
@@ -241,14 +299,39 @@ struct StepLabel: View {
     let stage: Stage
     /// Ink surfaces use the muted-on-dark grey.
     var onDark: Bool = false
+    /// Night 3: false when logging in — "Step 1 of 3" promised a profile step that a log-in never reaches.
+    var counted: Bool = true
 
     var body: some View {
-        if let text = SignUpStep.label(for: stage) {
-            Text(text.uppercased())
-                .font(HeyFont.mono(HeyType.caption, relativeTo: .caption))
-                .foregroundColor(onDark ? HeyColors.onDarkMuted : HeyColors.slate)
-                .accessibilityLabel(text)
+        if counted, let text = SignUpStep.label(for: stage), let n = SignUpStep.number(of: stage) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(text.uppercased())
+                    .font(HeyFont.mono(HeyType.caption, relativeTo: .caption))
+                    .foregroundColor(onDark ? HeyColors.onDarkMuted : HeyColors.slate)
+                    .accessibilityLabel(text)
+                StepBar(at: n, of: SignUpStep.total, onDark: onDark)
+            }
         }
+    }
+}
+
+/// Night 3: `of` short rounded segments, the first `at` filled (Cobalt on white, white on Ink) — how far along reads
+/// at a glance, not only by reading. Decoration for VoiceOver: the words above it say the same.
+struct StepBar: View {
+    let at: Int
+    let of: Int
+    var onDark: Bool = false
+
+    var body: some View {
+        HStack(spacing: 4) {
+            ForEach(0..<max(of, 0), id: \.self) { i in
+                let done = i < at
+                RoundedRectangle(cornerRadius: 2)
+                    .fill(onDark ? (done ? Color.white : HeyColors.navy700) : (done ? HeyColors.cobalt : HeyColors.line))
+                    .frame(width: 24, height: 4)
+            }
+        }
+        .accessibilityHidden(true)
     }
 }
 
@@ -308,10 +391,8 @@ struct WelcomeChoiceView: View {
                 .foregroundColor(HeyColors.ink)
                 .accessibilityAddTraits(.isHeader)
             ServerRow(server: model.server) { model.editServer() }
-            Text("Hey shows who has verified who they are. Nothing is shared that you didn't accept.")
-                .font(HeyFont.body(15))
-                .foregroundColor(HeyColors.slate)
-                .fixedSize(horizontal: false, vertical: true)
+            // Night 3: this repeated the band above it in other words. One plain fact that builds trust instead.
+            PrivacyNote(icon: "lock.fill", text: "Your chats are end-to-end encrypted.")
         } footer: {
             HeyButton(AuthIntent.login.title, icon: AuthIntent.login.icon, fullWidth: true) { model.chooseIntent(.login) }
             HeyButton(AuthIntent.signup.title, variant: .outline, icon: AuthIntent.signup.icon, fullWidth: true) {
@@ -361,15 +442,17 @@ struct PhoneView: View {
     @State private var showCountryPicker = false
 
     var body: some View {
-        WelcomeShell(compact: false) {
+        // "Back" is the label the CI walks look for (brief rule 6), as on every other Back chevron.
+        WelcomeShell(compact: false, onBack: model.authIntent == nil ? nil : { model.backToWelcome() },
+                     backHint: "Back to Log in or Create account") {
             VStack(alignment: .leading, spacing: 4) {
-                StepLabel(stage: .phone)
+                StepLabel(stage: .phone, counted: model.authIntent != .login)
                 Text(title)
                     .font(HeyFont.body(HeyType.headline, .semibold))
                     .foregroundColor(HeyColors.ink)
                     .accessibilityAddTraits(.isHeader)
             }
-            serverRow
+            ServerRow(server: model.server) { model.editServer() }
             HStack(alignment: .bottom, spacing: 10) {
                 Button { showCountryPicker = true } label: {
                     HStack(spacing: 4) {
@@ -387,7 +470,10 @@ struct PhoneView: View {
                     get: { model.phone },
                     set: { v in model.phone = String(v.filter { $0.isNumber }.prefix(15)); model.error = nil }
                 ), placeholder: "98765 43210", keyboard: .phonePad, contentType: .telephoneNumber,
-                             isError: fieldError != nil, onSubmit: { model.startSignIn() })
+                             // Night 3: outlined red only when the NUMBER is the problem — not for a lost connection
+                             // or a rate limit, which used to paint a correct number red.
+                             isError: fieldError.map { !OnboardingErrors.isNotAboutTheInput($0) } ?? false,
+                             onSubmit: { model.startSignIn() })
             }
             FieldError(text: fieldError)
             // 7.3 F: the server refused this number for the button that was pressed — offer the other one.
@@ -431,16 +517,6 @@ struct PhoneView: View {
         case .login: return "Log in to Hey"
         case .signup: return "Create your Hey account"
         case nil: return "Your phone number"
-        }
-    }
-
-    /// The server address — and, once one of the two buttons has been pressed, the way back to them.
-    private var serverRow: some View {
-        if model.authIntent == nil {
-            return ServerRow(server: model.server) { model.editServer() }
-        }
-        return ServerRow(server: model.server, action: "Back", hint: "Back to Log in or Create account") {
-            model.backToWelcome()
         }
     }
 }
@@ -505,6 +581,11 @@ struct VerifyCodeView: View {
     /// The code last sent to the server, so the same one is never sent twice.
     @State private var sent: String?
     @State private var seconds = 30
+    /// Night 3: "New code sent" shows under the boxes after Resend (it used to change nothing visible but the timer).
+    @State private var resent = false
+    /// Night 3: the boxes' sideways offset while they shake (a wrong code).
+    @State private var shake: CGFloat = 0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @FocusState private var focused: Bool
     private let length = 6
     private let ticker = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
@@ -527,7 +608,7 @@ struct VerifyCodeView: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
-                    StepLabel(stage: .verify).padding(.top, 8)
+                    StepLabel(stage: .verify, counted: model.authIntent != .login).padding(.top, 8)
                     Text("Enter the code")
                         .font(HeyFont.display(HeyType.hero, relativeTo: .largeTitle))
                         .foregroundColor(HeyColors.ink)
@@ -540,15 +621,20 @@ struct VerifyCodeView: View {
                             .foregroundColor(HeyColors.cobalt)
                             .frame(minHeight: 44)
                     }
-                    codeBoxes.padding(.top, 20)
+                    codeBoxes.offset(x: shake).padding(.top, 20)
                     FieldError(text: model.error).padding(.top, 12)
+                    if resent && model.error == nil {
+                        PrivacyNote(icon: "checkmark", text: "New code sent. It can take a minute to arrive.")
+                            .padding(.top, 8)
+                    }
                     if seconds > 0 {
                         Text("Resend code in 0:\(String(format: "%02d", seconds))")
                             .font(HeyFont.body(15)).foregroundColor(HeyColors.slate)
+                            .monospacedDigit()
                             .frame(minHeight: 48)
                             .padding(.top, 8)
                     } else {
-                        Button("Resend code") { seconds = 30; code = ""; model.startSignIn() }
+                        Button("Resend code") { resend() }
                             .font(HeyFont.body(15, .semibold))
                             .foregroundColor(HeyColors.cobalt)
                             .frame(minHeight: 48)
@@ -594,7 +680,41 @@ struct VerifyCodeView: View {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { focused = true }
         }
         .onReceive(ticker) { _ in if seconds > 0 { seconds -= 1 } }
-        .onChange(of: model.error) { e in if e != nil { code = ""; sent = nil } }
+        .onChange(of: model.error) { e in
+            guard let e else { return }
+            sent = nil
+            // Night 3: only a WRONG code is wiped (and shaken). A dropped connection or a rate limit used to wipe a
+            // right code too, so it had to be typed again; now Verify simply sends it again.
+            resent = false
+            if VerifyCodeView.isWrongCode(e) {
+                code = ""
+                Haptics.error()
+                shakeBoxes()
+            }
+            focused = true
+        }
+    }
+
+    /// The server's "wrong code" answer, as AppModel.verify words it ("Wrong code. Check the SMS and try again.").
+    static func isWrongCode(_ error: String) -> Bool { error.hasPrefix("Wrong code") }
+
+    private func resend() {
+        seconds = 30
+        code = ""
+        sent = nil
+        resent = true
+        model.startSignIn()
+        focused = true
+    }
+
+    private func shakeBoxes() {
+        guard !reduceMotion else { return } // the red boxes, the message and the haptic still say it
+        Task { @MainActor in
+            for x: CGFloat in [14, -11, 8, -5, 2, 0] {
+                withAnimation(.easeOut(duration: 0.05)) { shake = x }
+                try? await Task.sleep(nanoseconds: 55_000_000)
+            }
+        }
     }
 
     private var shownPhone: String {
@@ -681,7 +801,11 @@ struct VerificationFlowView: View {
                     IconBtn("chevron.backward", label: "Back", tint: .white) { model.verificationBack() }
                 }
                 Spacer()
-                Text(stepLabel).font(HeyFont.mono(13)).foregroundColor(HeyColors.onDarkMuted)
+                VStack(alignment: .trailing, spacing: 6) {
+                    Text(stepLabel).font(HeyFont.mono(13)).foregroundColor(HeyColors.onDarkMuted)
+                    // Night 3: the same segmented bar as the required steps, on Ink.
+                    if let n = optionalStep { StepBar(at: n, of: 2, onDark: true) }
+                }
             }
             .padding(.horizontal, 4)
             .padding(.trailing, 16)
@@ -696,6 +820,15 @@ struct VerificationFlowView: View {
         .background(HeyColors.ink.ignoresSafeArea())
         .toastHost(model.toast)
         .onAppear { model.refreshVerifyStatus() }
+    }
+
+    /// 1 on the face step, 2 on the ID step, nil on the result.
+    private var optionalStep: Int? {
+        switch model.stage {
+        case .face: return 1
+        case .idPhoto: return 2
+        default: return nil
+        }
     }
 
     private var stepLabel: String {
@@ -816,6 +949,8 @@ struct ProfileBasicsView: View {
     @State private var headline = ""
     @State private var dob: Date?
     @State private var check: (available: Bool, reason: String?)?
+    /// Night 3: the availability question is out (the hint says "Checking…" instead of the rules line).
+    @State private var checking = false
     @State private var seeded = false
 
     private var canContinue: Bool {
@@ -855,7 +990,9 @@ struct ProfileBasicsView: View {
                                      prefix: "@", isError: check?.available == false)
                         usernameHint
                     }
-                    DobField(date: Binding(get: { dob }, set: { dob = $0; model.error = nil }), onOpen: {
+                    // Night 3: says who sees it before saying what it's for — a date of birth is a lot to ask for.
+                    DobField(date: Binding(get: { dob }, set: { dob = $0; model.error = nil }),
+                             hint: "Only you can see this. If you verify, it must match your ID.", onOpen: {
                         // After the keyboard has gone and the wheel has its height.
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
                             withAnimation(HeyMotion.medium) { proxy.scrollTo("dob", anchor: .bottom) }
@@ -875,9 +1012,12 @@ struct ProfileBasicsView: View {
             VStack(spacing: 12) {
                 HeyButton(model.busy ? "Saving…" : "Continue", enabled: canContinue, fullWidth: true, loading: model.busy, action: submit)
                 if !keyboardUp {
-                    Text("You can add a photo, bio and work details later.")
+                    // Night 3: a greyed-out Continue said nothing about why. Once something has been filled in, the
+                    // line under it names what is still missing; before that (and when nothing is) the usual note.
+                    Text(stillNeeded.map { "Still needed: \($0)" } ?? "You can add a photo, bio and work details later.")
                         .font(HeyFont.body(13)).foregroundColor(HeyColors.slate)
                         .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
             .padding(.horizontal, 24)
@@ -900,17 +1040,41 @@ struct ProfileBasicsView: View {
         .task(id: username) {
             check = nil
             let u = username.trimmingCharacters(in: .whitespaces).lowercased()
-            guard u.count >= 3 else { return }
+            guard u.count >= 3 else { checking = false; return }
+            checking = true
             try? await Task.sleep(nanoseconds: 400_000_000)
             if Task.isCancelled { return }
             let r = await model.checkUsername(u)
-            if !Task.isCancelled { check = r }
+            if !Task.isCancelled { check = r; checking = false }
+        }
+    }
+
+    /// Night 3: what still keeps Continue greyed out, in words ("date of birth", "name and username") — nil before
+    /// anything has been filled in, and when nothing is missing.
+    private var stillNeeded: String? {
+        let touched = !name.isEmpty || !username.isEmpty || dob != nil
+        guard touched, !model.busy else { return nil }
+        var missing: [String] = []
+        if name.trimmingCharacters(in: .whitespaces).isEmpty { missing.append("full name") }
+        if username.count < 3 { missing.append("username") }
+        if !Dob.isValid(dob) { missing.append("date of birth") }
+        return ProfileBasicsView.list(missing)
+    }
+
+    /// "a", "a and b", "a, b and c"; nil for none.
+    static func list(_ items: [String]) -> String? {
+        switch items.count {
+        case 0: return nil
+        case 1: return items[0]
+        default: return items.dropLast().joined(separator: ", ") + " and " + items[items.count - 1]
         }
     }
 
     @ViewBuilder private var usernameHint: some View {
         if (1...2).contains(username.count) {
             hint("At least 3 characters", HeyColors.slate)
+        } else if checking && check == nil {
+            hint("Checking @\(username)…", HeyColors.slate)
         } else if let c = check {
             if c.available { hint("@\(username) is available", HeyColors.success) }
             else { hint(c.reason ?? "Not available", HeyColors.danger) }

@@ -21,31 +21,76 @@ struct SetPinView: View {
                                : "To make sure it's right.",
             pin: pin,
             error: error,
-            onDigit: { d in if pin.count < pinMax { pin.append(d); error = nil } },
+            onDigit: { d in if pin.count < maxLength { pin.append(d); error = nil } },
             onDelete: { if !pin.isEmpty { pin.removeLast() } },
+            // Night 3: on the second entry Save PIN waits for exactly as many digits as the first one had.
             primary: choosing ? "Continue" : "Save PIN",
-            primaryEnabled: pin.count >= pinMin,
+            primaryEnabled: choosing ? pin.count >= pinMin : pin.count == maxLength,
             onPrimary: confirm,
-            onBiometric: nil
+            onBiometric: nil,
+            // Night 3: "Start over" — a typo in the first PIN no longer has to be matched to get past this screen.
+            footer: choosing ? nil : "Start over",
+            onFooter: choosing ? nil : { startOver() },
+            // Night 3: the second entry shows as many dots as the first PIN has, so it's clear when it's complete.
+            dotCount: maxLength,
+            // Night 3: an easy-to-guess PIN (1111, 1234, 2580…) gets a quiet word before it's chosen — a nudge, not a
+            // rule: the PIN is the only thing between a picked-up phone and the chats.
+            hint: choosing && pin.count >= pinMin && PinStrength.isEasy(pin) ? "Easy to guess. Another PIN would be safer." : nil
         )
     }
+
+    /// The most digits this entry takes: up to 6 while choosing, the first PIN's length while confirming.
+    private var maxLength: Int { first?.count ?? pinMax }
 
     private func confirm() {
         if let f = first {
             if pin == f {
+                Haptics.success()
                 model.setPin(pin)
             } else {
-                UINotificationFeedbackGenerator().notificationOccurred(.error)
-                error = "The PINs don't match. Start again."
-                first = nil
+                // Night 3: a mismatch used to throw the first PIN away too ("Start again"), so one slip on the
+                // second entry meant choosing and typing everything twice more. Now only the second entry is redone;
+                // "Start over" is there for a first PIN that was itself the mistake.
+                Haptics.error()
+                error = "That doesn't match. Try again."
                 pin = ""
             }
         } else {
             guard pin.count >= pinMin else { error = "Use at least \(pinMin) digits."; return }
+            Haptics.tap()
             first = pin
             pin = ""
             error = nil
         }
+    }
+
+    private func startOver() {
+        first = nil
+        pin = ""
+        error = nil
+    }
+}
+
+/**
+ * Night 3: PINs that are among the first few anyone tries — every digit the same (1111), a straight run up or down
+ * (1234, 9876, 7890), a repeated pair (1212, 121212), and a few well-known patterns (2580: straight down the keypad).
+ * Only ever a warning under the dots: the choice stays the person's. Pure.
+ */
+enum PinStrength {
+    private static let common: Set<String> = ["2580", "0852", "1122", "1004", "1010", "112233", "123123", "147258", "159753", "0000"]
+
+    static func isEasy(_ pin: String) -> Bool {
+        let d = pin.compactMap { $0.wholeNumberValue }
+        guard d.count == pin.count, d.count >= pinMin else { return false }
+        if common.contains(pin) { return true }
+        if Set(d).count == 1 { return true }
+        let steps = zip(d, d.dropFirst()).map { ($1 - $0 + 10) % 10 }
+        if Set(steps).count == 1, steps[0] == 1 || steps[0] == 9 { return true }
+        if d.count % 2 == 0 {
+            let pair = Array(d.prefix(2))
+            if stride(from: 0, to: d.count, by: 2).allSatisfy({ Array(d[$0..<$0 + 2]) == pair }) { return true }
+        }
+        return false
     }
 }
 
@@ -88,7 +133,9 @@ struct LockView: View {
             // tapping a keypad with nothing to read and nothing to press. It cannot offer a way IN (the PIN is only
             // ever stored as a hash), so it says plainly what the position is and what getting back in costs.
             footer: "Forgot your PIN?",
-            onFooter: { showForgot = true }
+            onFooter: { showForgot = true },
+            // Night 3: during the wait the keys look as unavailable as they are (they used to look tappable and do nothing).
+            keysEnabled: !cooling
         )
         // Night 2: the cool-down is kept with the failure count (AppLock), so it survives closing Hey — pick it up here.
         .onAppear { startCooldown(wrong: false) }
@@ -113,7 +160,7 @@ struct LockView: View {
             return
         }
         if model.unlock(pin: pin) { return }
-        UINotificationFeedbackGenerator().notificationOccurred(.error)
+        Haptics.error()
         pin = ""
         if model.appLock.cooldownRemaining() > 0 { startCooldown(wrong: true) } else { error = "Wrong PIN." }
     }
@@ -165,7 +212,7 @@ enum PinCooldown {
     }
 }
 
-/// Ink full-screen PIN pad shared by "choose a PIN" and "unlock".
+/// Ink full-screen PIN pad shared by "choose a PIN", "unlock" and Settings ▸ Change PIN.
 struct PinShell: View {
     let title: String
     let subtitle: String?
@@ -180,6 +227,18 @@ struct PinShell: View {
     /// 8.1: a quiet line under the primary button ("Forgot your PIN?"). Nothing is drawn without both of these.
     var footer: String? = nil
     var onFooter: (() -> Void)? = nil
+    /// Night 3: how many dots (the second entry of a new PIN shows the first one's length).
+    var dotCount: Int = pinMax
+    /// Night 3: false while a wrong-PIN wait runs — the keys dim and don't respond.
+    var keysEnabled: Bool = true
+    /// Night 3: a neutral line under the dots when there is no error (a weak-PIN nudge).
+    var hint: String? = nil
+
+    /// Night 3: the dots' sideways offset while they shake (a wrong or mismatched PIN).
+    @State private var shake: CGFloat = 0
+    /// Under Reduce Motion nothing shakes: the red dots, the line under them and the haptic still say it.
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         // Night 2: logo + title + subtitle + dots + four rows of 72 pt keys + button + footer need ~710 pt, and an
@@ -190,42 +249,35 @@ struct PinShell: View {
                 .frame(width: geo.size.width, height: geo.size.height)
         }
         .background(HeyColors.ink.ignoresSafeArea())
+        // Night 3: a wrong PIN is felt (haptic, from the caller), seen (the dots shake and turn red) and heard
+        // (VoiceOver reads the line — it was silent before). Once per error, not on every tick of a wait's countdown.
+        .onChange(of: error != nil) { hasError in
+            guard hasError else { return }
+            shakeDots()
+            if let error { Announce.say(error) }
+        }
     }
 
     private func shell(compact: Bool) -> some View {
-        let keySize: CGFloat = compact ? 60 : 72
+        let tight = compact || typeSize.isAccessibilitySize
+        let keySize: CGFloat = tight ? 60 : 72
         return VStack(spacing: 0) {
-            if compact {
-                Color.clear.frame(height: 12)
+            // Night 3 (the largest-text walk): at the accessibility sizes the title, the subtitle and the line under
+            // the dots can be taller than the room above a keypad that cannot shrink; they scroll there instead of
+            // pushing the keypad and the button off the screen.
+            if typeSize.isAccessibilitySize {
+                ScrollView { top(tight: true) }
+                    .frame(maxHeight: .infinity)
             } else {
-                HeyLogo(size: 48, light: true).padding(.top, 32)
+                top(tight: tight)
+                Spacer(minLength: 0)
             }
-            Text(title)
-                .font(HeyFont.display(HeyType.hero, relativeTo: .largeTitle))
-                .tracking(-0.3)
-                .foregroundColor(.white)
-                .multilineTextAlignment(.center)
-                .minimumScaleFactor(0.7)
-                .padding(.top, compact ? 8 : 20)
-                .accessibilityAddTraits(.isHeader)
-            if let subtitle {
-                Text(subtitle)
-                    .font(HeyFont.body(14))
-                    .foregroundColor(HeyColors.onDarkMuted)
-                    .multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.top, 8)
-            }
-            dots.padding(.top, compact ? 18 : 28)
-            Text(error ?? " ")
-                .font(HeyFont.body(13))
-                .foregroundColor(HeyColors.alert)
-                .padding(.top, 14)
-                .accessibilityHidden(error == nil)
-            Spacer(minLength: 0)
-            keypad(keySize, spacing: compact ? 8 : 12)
+            keypad(keySize, spacing: tight ? 8 : 12)
+                .disabled(!keysEnabled)
+                .opacity(keysEnabled ? 1 : 0.4)
+                .animation(HeyMotion.medium, value: keysEnabled)
             HeyButton(primary, variant: .white, enabled: primaryEnabled, fullWidth: true, action: onPrimary)
-                .padding(.top, compact ? 12 : 20)
+                .padding(.top, tight ? 12 : 20)
             if let footer, let onFooter {
                 // Wave 3 (CI walk-40): as an outlined full-width button, "Forgot your PIN?" read as a second action
                 // of the same weight as Unlock. It is the quiet line under it that the 8.1 note describes.
@@ -241,22 +293,77 @@ struct PinShell: View {
             }
         }
         .padding(.horizontal, 24)
-        .padding(.bottom, compact ? 8 : 16)
+        .padding(.bottom, tight ? 8 : 16)
     }
 
-    /// Six dots: filled white for typed digits, outlined for the rest.
+    /// Logo (tall screens), title, subtitle, dots and the line under them.
+    private func top(tight: Bool) -> some View {
+        VStack(spacing: 0) {
+            if tight {
+                Color.clear.frame(height: 12)
+            } else {
+                HeyLogo(size: 48, light: true).padding(.top, 32)
+            }
+            Text(title)
+                .font(HeyFont.display(HeyType.hero, relativeTo: .largeTitle))
+                .tracking(-0.3)
+                .foregroundColor(.white)
+                .multilineTextAlignment(.center)
+                .minimumScaleFactor(0.7)
+                .padding(.top, tight ? 8 : 20)
+                .accessibilityAddTraits(.isHeader)
+            if let subtitle {
+                Text(subtitle)
+                    .font(HeyFont.body(14))
+                    .foregroundColor(HeyColors.onDarkMuted)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, 8)
+            }
+            dots
+                .offset(x: shake)
+                .padding(.top, tight ? 18 : 28)
+            // The line under the dots: the error, else the hint, else an empty line that keeps the layout still.
+            Text(error ?? hint ?? " ")
+                .font(HeyFont.body(14, .medium))
+                .foregroundColor(error != nil ? HeyColors.alert : HeyColors.brassBright)
+                .multilineTextAlignment(.center)
+                // Two lines at most, shrinking a little first, so a longer wait message never pushes the keypad down;
+                // at the accessibility sizes this part scrolls, so there it may take what it needs.
+                .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
+                .minimumScaleFactor(0.8)
+                .padding(.top, 14)
+                .accessibilityHidden(error == nil && hint == nil)
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    /// Dots: filled white for typed digits, outlined for the rest; red outlines with an error.
     private var dots: some View {
-        HStack(spacing: 16) {
-            ForEach(0..<pinMax, id: \.self) { i in
+        HStack(spacing: 18) {
+            ForEach(0..<dotCount, id: \.self) { i in
                 let on = i < pin.count
                 Circle()
                     .fill(on ? Color.white : Color.clear)
                     .overlay(Circle().stroke(error != nil ? HeyColors.alert : (on ? Color.white : HeyColors.onDarkMuted), lineWidth: 1.5))
                     .frame(width: 14, height: 14)
+                    .scaleEffect(on ? 1.15 : 1)
             }
         }
+        .animation(HeyMotion.small, value: pin.count)
         .accessibilityElement()
-        .accessibilityLabel("\(pin.count) of \(pinMax) digits entered")
+        .accessibilityLabel("\(pin.count) of \(dotCount) digits entered")
+    }
+
+    /// A short decaying side-to-side shake (like the iPhone's own passcode screen).
+    private func shakeDots() {
+        guard !reduceMotion else { return }
+        Task { @MainActor in
+            for x: CGFloat in [14, -11, 8, -5, 2, 0] {
+                withAnimation(.easeOut(duration: 0.05)) { shake = x }
+                try? await Task.sleep(nanoseconds: 55_000_000)
+            }
+        }
     }
 
     /// 3 × 4 keypad of `size` pt circles (72, or 60 on short screens). Bottom row: Face ID (when available) · 0 · delete.
@@ -269,19 +376,28 @@ struct PinShell: View {
             }
             HStack(spacing: 20) {
                 if let onBiometric {
-                    IconBtn("faceid", label: "Unlock with \(AppLock.biometryName)", tint: .white, size: size, action: onBiometric)
+                    IconBtn(biometryIcon, label: "Unlock with \(AppLock.biometryName)", tint: .white, size: size, action: onBiometric)
                 } else {
                     Color.clear.frame(width: size, height: size)
                 }
                 key("0", size: size)
-                IconBtn("delete.left", label: "Delete", tint: .white, size: size, action: onDelete)
+                // Night 3: nothing to delete → the key dims (and VoiceOver says it's unavailable).
+                IconBtn("delete.left", label: "Delete", tint: .white, size: size) {
+                    Haptics.tap()
+                    onDelete()
+                }
+                .disabled(pin.isEmpty)
+                .opacity(pin.isEmpty ? 0.35 : 1)
             }
         }
     }
 
+    /// Face ID's symbol, or Touch ID's on a phone with a home button.
+    private var biometryIcon: String { AppLock.biometryName == "Touch ID" ? "touchid" : "faceid" }
+
     private func key(_ d: Character, size: CGFloat) -> some View {
         Button {
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            Haptics.tap()
             onDigit(d)
         } label: {
             Text(String(d))
@@ -290,9 +406,29 @@ struct PinShell: View {
                 .lineLimit(1)
                 .minimumScaleFactor(0.6) // the keys can't grow (3 × 4 must fit), so the digit shrinks, never clips
                 .frame(width: size, height: size)
-                .background(Circle().fill(HeyColors.inkSoft))
+                .contentShape(Circle())
         }
-        .buttonStyle(PressFadeStyle())
+        // Night 3: the key itself lights up and dips while pressed — a fade alone was hard to see under a thumb.
+        .buttonStyle(PinKeyStyle())
         .accessibilityLabel(String(d))
+    }
+}
+
+/// Night 3: a PIN key pressed: its circle goes from Ink Soft to Navy 700 (both existing tokens) and dips to 94 %.
+private struct PinKeyStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        PinKey(configuration: configuration)
+    }
+
+    private struct PinKey: View {
+        let configuration: ButtonStyleConfiguration
+        @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+        var body: some View {
+            configuration.label
+                .background(Circle().fill(configuration.isPressed ? HeyColors.navy700 : HeyColors.inkSoft))
+                .scaleEffect(configuration.isPressed && !reduceMotion ? 0.94 : 1)
+                .animation(HeyMotion.small, value: configuration.isPressed)
+        }
     }
 }

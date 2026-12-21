@@ -405,6 +405,38 @@ final class Api: @unchecked Sendable {
         return h
     }
 
+    /**
+     * Night 3 (SEC4): `GET /api/health` at another `address`, WITHOUT the bearer token, and without touching `base`.
+     * Settings ▸ Server ▸ Change used to set `base` first and check after — so the session token went to whatever
+     * address was typed (a typo, or one a "support" message dictated) with the check itself, and every request made
+     * meanwhile (refreshes, the socket) followed it there.
+     */
+    func health(at address: String) async throws -> Health {
+        guard let u = URL(string: address + "/api/health"), u.host != nil else { throw ApiError("The server address doesn't look right.") }
+        var r = URLRequest(url: u)
+        r.httpMethod = "GET"
+        r.setValue("application/json", forHTTPHeaderField: "Accept")
+        let h: Health = try decode(try await send(r))
+        if !h.ok { throw ApiError("That address answered, but it isn't a Hey server.") }
+        return h
+    }
+
+    /// Night 3 (SEC4): release builds talk to https:// servers only (`nil` = fine, else what to tell the person). A
+    /// debug build may use http:// to a laptop on the Wi-Fi (CI and development).
+    static func insecureAddressProblem(_ address: String, debug: Bool = Api.isDebugBuild) -> String? {
+        if debug || address.lowercased().hasPrefix("https://") { return nil }
+        return "Use the https:// server address. Hey only talks to servers over https."
+    }
+
+    /// True in a Debug build.
+    static var isDebugBuild: Bool {
+        #if DEBUG
+        return true
+        #else
+        return false
+        #endif
+    }
+
     /// `GET /api/geo` — the country this phone appears to be in (best effort).
     func geo() async throws -> GeoOut { try await get("/api/geo") }
 

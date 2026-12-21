@@ -2,7 +2,15 @@ import SwiftUI
 
 // MARK: - settings
 
-/// Settings: me, account, privacy, security, server, about, delete account, sign out.
+/**
+ * Settings: me, then Account · Privacy & security · Notifications · Chats · Devices · Help & legal · About, then the two
+ * things that end the session (Sign out, Delete account) on their own at the bottom.
+ *
+ * Night 3 (IU5): the everyday switches (private account, read receipts, hiding Hey in recordings, who notifications
+ * name) are switches right here instead of two screens down; every row that opens a screen has a chevron and a
+ * one-line subtitle saying what is behind it; sections follow the order people look for things. Row titles are kept
+ * (the CI walk opens them by name).
+ */
 struct SettingsView: View {
     @EnvironmentObject var model: AppModel
     @State private var confirm: ConfirmSpec? = nil
@@ -10,38 +18,70 @@ struct SettingsView: View {
     @State private var newServer = ""
     @State private var about = false
     @State private var deleting = false
+    @State private var maskSheet = false
+    @State private var encryption = false
 
     var body: some View {
+        let me = model.me
         VStack(spacing: 0) {
             ScreenTopBar("Settings", onBack: { model.back() })
             ScrollView {
                 VStack(spacing: 0) {
-                    if let me = model.me {
-                        let sub = me.headline.isEmpty ? (me.username.map { "@\($0)" } ?? "") : me.headline
+                    if let me {
+                        let sub = me.username.map { "@\($0)" } ?? (me.headline.isEmpty ? "View and edit your profile" : me.headline)
                         ListRow {
                             AvatarImage(id: me.id, name: me.name, hasPhoto: me.hasAvatar, size: 56)
                         } content: {
                             RowTitle(me.name.isEmpty ? "You" : me.name, verified: me.verified)
-                            if !sub.isEmpty { RowSubtitle(sub) }
+                            RowSubtitle(sub)
                         } trailing: {
                             Image(systemName: "chevron.forward").font(.system(size: 13, weight: .semibold)).foregroundColor(HeyColors.slateLight)
                                 .accessibilityHidden(true)
                         }
                         .onTap { model.open(.me) }
+                        .accessibilityHint("Opens your profile")
                     }
+
                     SectionHeader("Account")
-                    SettingsRow(icon: "checkmark.seal", title: "Verification", subtitle: verificationSummary) { model.open(.verification) }
-                    SettingsRow(icon: "qrcode", title: "Invite code & QR") { model.open(.myCode) }
-                    SettingsRow(icon: "laptopcomputer.and.iphone", title: "Linked devices") { model.open(.linkedDevices) }
-                    SectionHeader("Privacy")
+                    SettingsRow(icon: "checkmark.seal", title: "Verification", subtitle: verificationSummary, chevron: true) {
+                        model.open(.verification)
+                    }
+                    SettingsRow(icon: "qrcode", title: "Invite code & QR", subtitle: "How people send you a request", chevron: true) {
+                        model.open(.myCode)
+                    }
+
+                    SectionHeader("Privacy & security")
+                    SettingsRow(icon: "lock", title: "App lock", subtitle: lockSummary, chevron: true) { model.open(.lockSettings) }
+                    SwitchRow(icon: "eye.slash", title: "Private account", subtitle: "Hide me from People search",
+                              isOn: Binding(get: { !(me?.discoverable ?? true) }, set: { model.setDiscoverable(!$0) }))
+                    SwitchRow(icon: "checkmark.circle", title: "Read receipts", subtitle: "Let people see when you've read their messages",
+                              isOn: Binding(get: { me?.readReceipts ?? true }, set: { model.setReadReceipts($0) }))
+                    SwitchRow(icon: "rectangle.dashed.badge.record", title: "Hide in screen recordings",
+                              subtitle: "Hey goes blank while the screen is recorded or mirrored",
+                              isOn: Binding(get: { model.blockScreenshots }, set: { model.setBlockScreenshots($0) }))
                     SettingsRow(icon: "lock.shield", title: "Privacy & encryption",
-                                subtitle: "Private account, notifications, emergency wipe, blocked people") { model.open(.privacy) }
-                    SettingsRow(icon: "clock", title: "Scheduled messages") { model.open(.scheduled) }
-                    SectionHeader("Security")
-                    SettingsRow(icon: "lock", title: "App lock", subtitle: lockSummary) { model.open(.lockSettings) }
-                    SectionHeader("Server")
+                                subtitle: "Who sees your photo and last seen, emergency wipe, blocked people", chevron: true) {
+                        model.open(.privacy)
+                    }
+
+                    SectionHeader("Notifications")
+                    SwitchRow(icon: "bell.badge", title: "Show who it's from",
+                              subtitle: "Notifications name the sender, never what they wrote. Off: just \u{201C}New message\u{201D}.",
+                              isOn: Binding(get: { model.notifyMode == .sender },
+                                            set: { model.chooseNotifyMode($0 ? .sender : .hidden) }))
+
+                    SectionHeader("Chats")
+                    SettingsRow(icon: "clock", title: "Scheduled messages", subtitle: "Messages waiting to be sent", chevron: true) {
+                        model.open(.scheduled)
+                    }
+                    SettingsRow(icon: "theatermasks", title: "Voice mask", subtitle: model.voiceStyle.label, chevron: true) { maskSheet = true }
+
+                    SectionHeader("Devices")
+                    SettingsRow(icon: "laptopcomputer.and.iphone", title: "Linked devices", subtitle: devicesSummary, chevron: true) {
+                        model.open(.linkedDevices)
+                    }
                     SettingsRow(icon: "server.rack", title: model.serverAddress,
-                                subtitle: model.isLive ? "Connected" : "Not connected · retrying…",
+                                subtitle: model.isLive ? "Your Hey server · connected" : "Your Hey server · not connected, retrying…",
                                 action: { newServer = model.serverAddress; editingServer = true }) {
                         // 8.1: `control`, not `lineStrong` — the "not connected" dot was 1.52:1, i.e. not there.
                         // The subtitle says it in words too, so the dot is never the only signal.
@@ -49,13 +89,21 @@ struct SettingsView: View {
                             .accessibilityHidden(true)
                     }
                     .accessibilityHint("Change the server address")
-                    SectionHeader("About")
-                    SettingsRow(icon: "info.circle", title: "About Hey", subtitle: "Version \(appVersionText)") { about = true }
+
+                    SectionHeader("Help & legal")
                     // 8.0: the pages the store listing links to, one tap from Settings — not two sheets deep.
+                    LegalLinkRow(icon: "questionmark.circle", title: "Support", page: .support, server: model.serverAddress)
                     LegalLinkRow(icon: "hand.raised", title: "Privacy policy", page: .privacy, server: model.serverAddress)
                     LegalLinkRow(icon: "doc.text", title: "Terms", page: .terms, server: model.serverAddress)
-                    LegalLinkRow(icon: "questionmark.circle", title: "Support", page: .support, server: model.serverAddress)
-                    HeyDivider().padding(.top, 16)
+                    SettingsRow(icon: "lock.doc", title: "How Hey protects your messages", subtitle: "What is encrypted and what the server sees") {
+                        encryption = true
+                    }
+
+                    SectionHeader("About")
+                    SettingsRow(icon: "info.circle", title: "About Hey", subtitle: "Version \(appVersionText)", chevron: true) { about = true }
+
+                    // The two ways out, apart from everything else and never next to a switch.
+                    HeyDivider().padding(.top, HeySpace.xl)
                     SettingsRow(icon: "rectangle.portrait.and.arrow.right", title: "Sign out", danger: true) {
                         confirm = ConfirmSpec(title: "Sign out?",
                                               message: "You'll need a code sent to your phone to sign back in on this device.",
@@ -63,9 +111,10 @@ struct SettingsView: View {
                                                   Task { await model.unregisterPush(); model.signOut() }
                                               }
                     }
-                    SettingsRow(icon: "person.crop.circle.badge.xmark", title: "Delete account", danger: true) { deleting = true }
+                    SettingsRow(icon: "person.crop.circle.badge.xmark", title: "Delete account",
+                                subtitle: "Removes your profile, connections and messages for good", danger: true) { deleting = true }
                     Text("Hey \(appVersionText)")
-                        .font(HeyFont.body(HeyType.caption))
+                        .heyFont(.caption)
                         .foregroundColor(HeyColors.slate)
                         .padding(.top, 20)
                 }
@@ -73,6 +122,7 @@ struct SettingsView: View {
             }
         }
         .background(HeyColors.surface)
+        .onAppear { if model.devices.isEmpty { model.refreshDevices() } }
         .confirmAlert($confirm)
         .alert("Server address", isPresented: $editingServer) {
             TextField("https://….trycloudflare.com", text: $newServer)
@@ -85,6 +135,10 @@ struct SettingsView: View {
             Text("Your session stays. Use the address shown on the laptop.")
         }
         .heySheet(isPresented: $about) { AboutSheet().environmentObject(model) }
+        .heySheet(isPresented: $maskSheet) { VoiceMaskSheet().environmentObject(model) }
+        .sheet(isPresented: $encryption) {
+            EncryptionInfoSheet().presentationDetents([.large]).presentationDragIndicator(.visible)
+        }
         .sheet(isPresented: $deleting) {
             DeleteAccountSheet()
                 .environmentObject(model)
@@ -105,6 +159,13 @@ struct SettingsView: View {
         let s = model.appLock.lockAfterSeconds
         let after = lockOptions.first { $0.0 == s }?.1 ?? "After \(s / 60) minutes"
         return model.appLock.biometrics && AppLock.biometricsAvailable ? "\(after) · \(AppLock.biometryName)" : after
+    }
+
+    /// "This phone only" / "This phone and 1 browser".
+    private var devicesSummary: String {
+        let browsers = model.devices.filter { $0.kind != "phone" }.count
+        if browsers == 0 { return "This phone only · link Hey for web" }
+        return "This phone and \(browsers) \(browsers == 1 ? "browser" : "browsers")"
     }
 }
 
@@ -304,20 +365,24 @@ struct PrivacyView: View {
                               isOn: Binding(get: { !(me?.discoverable ?? true) }, set: { model.setDiscoverable(!$0) }))
                     SwitchRow(icon: "checkmark.circle", title: "Read receipts", subtitle: "Let people see when you've read their messages",
                               isOn: Binding(get: { me?.readReceipts ?? true }, set: { model.setReadReceipts($0) }))
-                    SectionHeader("Privacy")
                     VisibilityPicker(icon: "person.crop.circle", title: "Profile photo to",
                                      value: me?.profilePhotoVisibility ?? "everyone") { model.setVisibility(.profilePhoto, $0) }
                     VisibilityPicker(icon: "clock", title: "Last seen & online to",
                                      value: me?.lastSeenVisibility ?? "everyone") { model.setVisibility(.lastSeen, $0) }
                     VisibilityPicker(icon: "text.alignleft", title: "About to",
                                      value: me?.aboutVisibility ?? "everyone") { model.setVisibility(.about, $0) }
+                    SettingsRow(icon: "hand.raised", title: "Blocked people",
+                                subtitle: model.blocked.isEmpty ? "Nobody" : peopleText(model.blocked.count), chevron: true) {
+                        model.open(.blocked)
+                    }
+                    SectionHeader("Notifications and calls")
                     SettingsRow(icon: "bell.badge", title: "Notification previews",
-                                subtitle: model.notifyMode == .sender ? "Sender only" : "Hidden") { notifySheet = true }
-                    SettingsRow(icon: "theatermasks", title: "Voice mask", subtitle: model.voiceStyle.label) { maskSheet = true }
-                    SectionHeader("Protection")
-                    SettingsRow(icon: "trash.slash", title: "Emergency wipe", subtitle: sosSummary) { model.open(.sos) }
+                                subtitle: model.notifyMode == .sender ? "Sender only" : "Hidden", chevron: true) { notifySheet = true }
+                    SettingsRow(icon: "theatermasks", title: "Voice mask", subtitle: model.voiceStyle.label, chevron: true) { maskSheet = true }
+                    SectionHeader("If your phone is taken")
+                    SettingsRow(icon: "trash.slash", title: "Emergency wipe", subtitle: sosSummary, chevron: true) { model.open(.sos) }
                     SettingsRow(icon: "iphone.and.arrow.forward", title: "Flip to hide",
-                                subtitle: model.flipEnabled ? "On · \(model.decoyURL ?? "just lock")" : "Off") { model.open(.flipHide) }
+                                subtitle: model.flipEnabled ? "On · \(model.decoyURL ?? "just lock")" : "Off", chevron: true) { model.open(.flipHide) }
                     SwitchRow(icon: "rectangle.dashed.badge.record", title: "Hide in screen recordings",
                               subtitle: "Hey goes blank while the screen is recorded or mirrored",
                               isOn: Binding(get: { model.blockScreenshots }, set: { model.setBlockScreenshots($0) }))
@@ -326,12 +391,9 @@ struct PrivacyView: View {
                     SettingsRow(icon: "camera.metering.center.weighted", title: "Room check for view-once",
                                 subtitle: "Always on: good light, your face in view, no other camera on the screen",
                                 action: nil)
-                    SectionHeader("Messages and people")
-                    SettingsRow(icon: "clock", title: "Scheduled messages") { model.open(.scheduled) }
-                    SettingsRow(icon: "hand.raised", title: "Blocked people",
-                                subtitle: model.blocked.isEmpty ? "Nobody" : peopleText(model.blocked.count)) { model.open(.blocked) }
                     SectionHeader("Encryption")
-                    SettingsRow(icon: "lock.shield", title: "How Hey protects your messages") { encryption = true }
+                    SettingsRow(icon: "lock.shield", title: "How Hey protects your messages",
+                                subtitle: "What is encrypted and what the server sees") { encryption = true }
                 }
                 .padding(.bottom, 40)
             }

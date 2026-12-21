@@ -18,12 +18,17 @@ final class AppLock {
         var failedAt: Double? = nil
         /// Night 2 (V5): the phone's uptime then (`ProcessInfo.systemUptime`), which the clock setting can't move.
         var failedUptime: Double? = nil
+        /// Night 3 (SEC4): the phone's Face ID / Touch ID enrolment when the PIN was last typed right (base64 of
+        /// `LAContext.evaluatedPolicyDomainState`). Nil before night 3: the PIN is asked once.
+        var bio: String? = nil
     }
 
     private let keychain: SecretStore
     private let defaults: UserDefaults
     private var cache: Stored?
     private var loaded = false
+    /// Night 3 (SEC4): the phone's current biometric enrolment (`AppLock.currentDomainState`); tests replace it.
+    var domainState: () -> Data? = { AppLock.currentDomainState() }
 
     /// The lock over the Keychain items of `service`; settings (Face ID on/off, timing) in `defaults`. `store`: tests.
     init(service: String = "co.peacehaven.hey.lock", defaults: UserDefaults = .standard, store: SecretStore? = nil) {
@@ -75,7 +80,36 @@ final class AppLock {
     /// Chooses (or changes) the PIN.
     func setPin(_ pin: String) {
         let salt = HeyCrypto.random(16)
-        stored = Stored(salt: HeyCrypto.hex(salt), hash: HeyCrypto.hex(Self.hash(pin: pin, salt: salt)), failed: 0)
+        stored = Stored(salt: HeyCrypto.hex(salt), hash: HeyCrypto.hex(Self.hash(pin: pin, salt: salt)), failed: 0,
+                        bio: domainState()?.base64EncodedString())
+    }
+
+    /**
+     * Night 3 (SEC4) — a thief who has watched the PHONE's passcode (the usual way iPhones are stolen) can add their
+     * own face in iOS Settings, and Face ID then opened Hey: `evaluatePolicy` only says "an enrolled face matched".
+     * Now Face ID unlocks Hey only while the enrolment is the one that was there when the Hey PIN was last typed
+     * right (or set). Any added or removed face / finger asks for the PIN once, which records the new enrolment.
+     */
+    func biometricsTrusted() -> Bool {
+        guard let saved = stored?.bio, let now = domainState() else { return false }
+        return saved == now.base64EncodedString()
+    }
+
+    /// Night 3: records the current enrolment as trusted (after the right PIN, or Face ID switched on in Settings while
+    /// Hey is unlocked).
+    func trustCurrentBiometrics() {
+        guard var s = stored else { return }
+        let now = domainState()?.base64EncodedString()
+        guard s.bio != now else { return }
+        s.bio = now
+        stored = s
+    }
+
+    /// The enrolment as LocalAuthentication reports it (nil when no biometrics are set up).
+    static func currentDomainState() -> Data? {
+        let ctx = LAContext()
+        _ = ctx.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil)
+        return ctx.evaluatedPolicyDomainState
     }
 
     /// Seconds before another PIN may be tried (0 = now). See `cooldown(failed:lastFailedAt:now:)`.
@@ -112,6 +146,7 @@ final class AppLock {
         s.failed = ok ? 0 : s.failed + 1
         s.failedAt = ok ? nil : now.timeIntervalSince1970
         s.failedUptime = ok ? nil : ProcessInfo.processInfo.systemUptime
+        if ok { s.bio = domainState()?.base64EncodedString() ?? s.bio } // Night 3: the PIN owner accepts the enrolment
         stored = s
         return ok
     }
@@ -146,14 +181,37 @@ final class AppLock {
     }
 
     /// Shows the system Face ID / Touch ID prompt. True on success; false when cancelled or failed ("Use PIN").
-    static func authenticateWithBiometrics(reason: String = "Unlock Hey") async -> Bool {
+    /// Night 3: `trusted` (the enrolment recorded by `AppLock`, base64) must still be the enrolment of the context that
+    /// matched — checked on the same `LAContext`, so a face added while the prompt was up is refused too.
+    static func authenticateWithBiometrics(reason: String = "Unlock Hey", trusted: String? = nil) async -> Bool {
         let ctx = LAContext()
         ctx.localizedFallbackTitle = "Use PIN"
         guard ctx.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil) else { return false }
         do {
-            return try await ctx.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, localizedReason: reason)
+            guard try await ctx.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, localizedReason: reason) else { return false }
+            if let trusted { return ctx.evaluatedPolicyDomainState?.base64EncodedString() == trusted }
+            return true
         } catch {
             return false
         }
+    }
+
+    /// Night 3: the trusted enrolment, for `authenticateWithBiometrics(trusted:)`.
+    var trustedBiometrics: String? { stored?.bio }
+}
+
+/**
+ * Night 3 (SEC4): when Hey locks again after being away. It used to be the wall clock only, so a thief holding the
+ * unlocked phone (Hey in the background, "after 1 minute") set the date back and Hey opened without the PIN hours
+ * later. Now the time away is the LARGER of the wall clock's and the uptime's (which no setting can move); an uptime
+ * lower than the one recorded means the phone restarted (the process would be gone anyway): lock.
+ */
+enum LockTiming {
+    static func shouldLock(hasPin: Bool, backgroundedAt: Date?, backgroundedUptime: Double?, now: Date,
+                           uptimeNow: Double, after seconds: Int) -> Bool {
+        guard hasPin, let at = backgroundedAt else { return false }
+        var away = now.timeIntervalSince(at)
+        if let then = backgroundedUptime { away = max(away, uptimeNow >= then ? uptimeNow - then : .infinity) }
+        return away >= Double(seconds)
     }
 }

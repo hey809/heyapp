@@ -34,6 +34,12 @@ struct LineView: View {
                             .font(HeyFont.body(HeyType.secondary, .medium))
                             .foregroundColor(sealed ? HeyColors.brass : HeyColors.slate)
                             .multilineTextAlignment(.center)
+                        // Night 3: the one sentence that says why anyone would compare a string of letters.
+                        Text("Both phones work out this pair alias on their own. If it's the same on \(first)'s phone, no one is in between you.")
+                            .heyFont(.footnote)
+                            .foregroundColor(HeyColors.slate)
+                            .multilineTextAlignment(.center)
+                            .fixedSize(horizontal: false, vertical: true)
                         if model.lineReissued(userId) {
                             NoticePill(text: "\(first)'s line was re-issued — verify again", icon: "arrow.triangle.2.circlepath",
                                        color: HeyColors.danger, background: HeyColors.dangerBg)
@@ -51,7 +57,8 @@ struct LineView: View {
                         } else {
                             ProgressView().frame(width: 228, height: 228)
                         }
-                        Text("When you're together, let \(first) scan this. Then scan theirs.")
+                        Text(sealed ? "Sealed. Scan again any time \(first) gets a new phone."
+                                    : "When you're together: \(first) scans this code, then you scan theirs. That seals the line.")
                             .font(HeyFont.body(13))
                             .foregroundColor(HeyColors.slate)
                             .multilineTextAlignment(.center)
@@ -66,6 +73,12 @@ struct LineView: View {
                     SectionHeader("Your devices")
                     deviceList(myDevices, empty: myDevices == nil ? "Loading…" : "No devices yet")
                     SectionHeader("What the server holds for this line")
+                    Text("Who sent the last message, when and how big. Not what it says.")
+                        .heyFont(.footnote)
+                        .foregroundColor(HeyColors.slate)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, HeySpace.gutter)
+                        .padding(.bottom, HeySpace.sm)
                     Text(model.lastServerView(userId) ?? "No messages yet.")
                         .font(HeyFont.mono(12, relativeTo: .caption))
                         .foregroundColor(HeyColors.ink)
@@ -163,6 +176,11 @@ struct MyCodeView: View {
                                 .padding(.vertical, 10)
                                 .frame(maxWidth: .infinity)
                             }
+                            SheetAction(icon: "doc.on.doc", label: "Copy") {
+                                UIPasteboard.general.string = a.alias
+                                Haptics.tap()
+                                model.showToast("Code copied")
+                            }
                             SheetAction(icon: "qrcode.viewfinder", label: "Scan") { model.open(.scan(mode: .alias, target: nil)) }
                             SheetAction(icon: "arrow.triangle.2.circlepath", label: "New code") {
                                 confirm = ConfirmSpec(title: "Get a new code?",
@@ -171,7 +189,8 @@ struct MyCodeView: View {
                             }
                         }
                         .padding(.horizontal, HeySpace.gutter)
-                        SwitchRow(icon: "power", title: "Code is active", subtitle: "Turn off to stop new requests through this code",
+                        SwitchRow(icon: "power", title: "Code is active",
+                                  subtitle: a.enabled ? "Turn off to stop new requests through this code" : "Paused: nobody can use this code until you turn it back on",
                                   isOn: Binding(get: { a.enabled }, set: { model.setAliasEnabled($0) }))
                     }
                     SectionHeader("Have someone's code?")
@@ -219,9 +238,12 @@ struct MyCodeView: View {
                 .foregroundColor(HeyColors.ink)
                 .textSelection(.enabled)
                 .accessibilityLabel(alias.map { "Your code \($0.alias)" } ?? "Loading your code")
-            Text("Scan with Hey to send me a request")
-                .font(HeyFont.body(13))
+            Text("People scan this with Hey to send you a request. Scanned in person, it also seals your line with them.")
+                .heyFont(.footnote)
                 .foregroundColor(HeyColors.slate)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 32)
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 20)

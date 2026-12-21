@@ -121,11 +121,16 @@ struct VoiceRecorderBar: View {
             }
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 8) {
-                    Circle().fill(HeyColors.danger).frame(width: 8, height: 8)
-                        .opacity(rec.phase == .recording ? 1 : 0.3)
-                    Text(timeText)
-                        .font(HeyFont.mono(14))
-                        .foregroundColor(HeyColors.ink)
+                    // Night 3: the dot and the time are one VoiceOver stop ("Recording, 0:12") instead of a silent dot.
+                    HStack(spacing: 8) {
+                        Circle().fill(HeyColors.danger).frame(width: 8, height: 8)
+                            .opacity(rec.phase == .recording ? 1 : 0.3)
+                        Text(timeText)
+                            .font(HeyFont.mono(14))
+                            .foregroundColor(HeyColors.ink)
+                    }
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(rec.phase == .recording ? "Recording, \(timeText)" : timeText)
                     if rec.full { Text("10 min limit").font(HeyFont.body(12)).foregroundColor(HeyColors.slate) }
                     Spacer(minLength: 0)
                     styleMenu
@@ -142,7 +147,8 @@ struct VoiceRecorderBar: View {
                     }
                 }
                 .foregroundColor(.white)
-                .frame(width: 44, height: 44)
+                // Night 3: 48 pt, the size of the mic it replaces — the thumb finds Send where the mic was.
+                .frame(width: 48, height: 48)
                 .background(Circle().fill(HeyColors.ink))
             }
             .buttonStyle(PressFadeStyle())
@@ -186,6 +192,10 @@ struct VoiceRecorderBar: View {
             .padding(.horizontal, 8)
             .frame(height: 26)
             .background(Capsule().fill(current == .off ? HeyColors.ground : HeyColors.cobaltSoft))
+            // Night 3: the pill stays 26 pt and takes 26 pt in the bar; its touch area is 44 pt.
+            .frame(minHeight: HeySpace.touch)
+            .contentShape(Rectangle())
+            .padding(.vertical, -9)
         }
         .accessibilityLabel("Voice style: \(current.label)")
     }

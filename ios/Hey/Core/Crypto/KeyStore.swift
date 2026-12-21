@@ -67,10 +67,21 @@ final class KeyStore: @unchecked Sendable {
         var reissued: Bool = false
         /// Earlier identity keys (newest first, max 3): their old messages still open after a re-issue.
         var previous: [String] = []
+        /// Night 3 (SEC4, S3): when this phone saw each earlier key replaced (unix ms). A message that opens only with
+        /// an earlier key is accepted only if it was sealed before that (`PreviousKeys`). Optional: older items lack it.
+        var retiredAt: [String: Int64]? = nil
+        /// Night 3 (SEC4, S4): a VERIFIED line whose key changed: nothing is sealed to it until "Accept new key" (or an
+        /// in-person scan). Optional: older items lack it.
+        var held: Bool? = nil
+
+        /// S4: messages to this person are on hold.
+        var isHeld: Bool { held == true }
     }
 
     /// What a fresh look at someone's key did to their line.
-    enum Seen: Equatable { case first, same, changed }
+    /// Night 3 (SEC4): `unknown` = the table can't be read yet (before the first unlock): nothing was learnt, and
+    /// nothing may be trusted — `E2ee.accept` then uses none of the bundle's devices (fails closed).
+    enum Seen: Equatable { case first, same, changed, unknown }
 
     /**
      * Where an identity key came from, which decides whether it may seal a line on its own (§1.3).
@@ -121,6 +132,8 @@ final class KeyStore: @unchecked Sendable {
     private static let viewOnceAccount = "viewonce-opened"
     /// Night 2: `contextSince` (device id → unix ms).
     private static let contextAccount = "context-since"
+    /// Night 3 (SEC4): S5 removed devices, S10 member sets last shown, prekey ids seen (one item).
+    private static let distrustAccount = "server-distrust"
     /// 8.1: how many opened view-once ids are kept (the newest; ids only grow). Thousands of view-once photos to one
     /// person on one phone is far past real use, and it keeps the Keychain item small.
     static let defaultViewOnceLimit = 5000
@@ -134,6 +147,16 @@ final class KeyStore: @unchecked Sendable {
     private var viewOnce: Set<Int> = []
     /// Night 2: per sending device, the earliest sealed `sent_at` at which it sealed a chat context (`ChatContext.judge`).
     private var contextSince: [String: Int64] = [:]
+    /// Night 3 (SEC4): see `Distrust`.
+    private struct Distrust: Codable {
+        /// S5: `RevokedDevices.entry` of every device this account removed.
+        var revoked: Set<String> = []
+        /// S10: group id → the member ids this phone last showed.
+        var shownMembers: [String: Set<String>] = [:]
+        /// SEC2 prekey rollback: `PrekeyRollback.key` → highest spk id seen.
+        var prekeys: [String: Int] = [:]
+    }
+    private var distrust = Distrust()
     /// See `defaultViewOnceLimit`; smaller in tests.
     let viewOnceLimit: Int
     private var loaded = false
@@ -156,13 +179,68 @@ final class KeyStore: @unchecked Sendable {
     private func loadLocked() {
         if loaded { return }
         let d = store.read(Self.deviceAccount), t = store.read(Self.tofuAccount), v = store.read(Self.viewOnceAccount)
-        let cx = store.read(Self.contextAccount)
-        if d == .unavailable || t == .unavailable || v == .unavailable || cx == .unavailable { return }
+        let cx = store.read(Self.contextAccount), ds = store.read(Self.distrustAccount)
+        if d == .unavailable || t == .unavailable || v == .unavailable || cx == .unavailable || ds == .unavailable { return }
         loaded = true
         if let d = d.data { device = try? JSONDecoder().decode(DeviceState.self, from: d) }
         if let t = t.data { tofu = (try? JSONDecoder().decode([String: Line].self, from: t)) ?? [:] }
         if let v = v.data { viewOnce = Set((try? JSONDecoder().decode([Int].self, from: v)) ?? []) }
         if let cx = cx.data { contextSince = (try? JSONDecoder().decode([String: Int64].self, from: cx)) ?? [:] }
+        if let ds = ds.data { distrust = (try? JSONDecoder().decode(Distrust.self, from: ds)) ?? Distrust() }
+    }
+
+    private func saveDistrustLocked() { persist(Self.distrustAccount, try? JSONEncoder().encode(distrust)) }
+
+    // ---- Night 3 (SEC4): what the server can't be trusted with ----
+
+    /// S5: remembers that this account removed device `deviceId` with key `signPk` (base64url).
+    func recordRevoked(deviceId: String, signPk: String?) {
+        locked {
+            guard loaded, distrust.revoked.insert(RevokedDevices.entry(deviceId: deviceId, signPk: signPk)).inserted else { return }
+            if distrust.revoked.count > 500 { distrust.revoked = Set(distrust.revoked.sorted().suffix(500)) }
+            saveDistrustLocked()
+        }
+    }
+
+    /// S5: every removed (device, key).
+    func revokedDevices() -> Set<String> { locked { distrust.revoked } }
+
+    /// S10: the members this phone last showed for `groupId` (nil = never).
+    func shownMembers(_ groupId: String) -> Set<String>? { locked { distrust.shownMembers[groupId] } }
+
+    /// S10: records what is shown now.
+    func recordShownMembers(_ groupId: String, _ members: Set<String>) {
+        locked {
+            guard loaded, distrust.shownMembers[groupId] != members else { return }
+            distrust.shownMembers[groupId] = members
+            saveDistrustLocked()
+        }
+    }
+
+    /// Prekey rollback: true if `spkId` is not lower than the highest seen for this device key (then it is recorded).
+    func acceptPrekey(deviceId: String, signPk: String, spkId: Int) -> Bool {
+        locked { () -> Bool in
+            guard loaded else { return true }
+            let k = PrekeyRollback.key(deviceId: deviceId, signPkB64: signPk)
+            let known = distrust.prekeys[k]
+            guard PrekeyRollback.accepts(highestSeen: known, offered: spkId) else { return false }
+            if known != spkId {
+                distrust.prekeys[k] = spkId
+                if distrust.prekeys.count > 5000, let any = distrust.prekeys.keys.first { distrust.prekeys[any] = nil }
+                saveDistrustLocked()
+            }
+            return true
+        }
+    }
+
+    /// S4: "Accept new key" — messages to `userId` are sealed to the new key from now on (the line stays unsealed).
+    func acceptNewKey(userId: String) {
+        locked {
+            guard loaded, var line = tofu[userId], line.isHeld else { return }
+            line.held = nil
+            tofu[userId] = line
+            saveTofuLocked()
+        }
     }
 
     /// Night 2: the earliest sealed time device `device` was seen sealing a chat context, or nil.
@@ -174,6 +252,7 @@ final class KeyStore: @unchecked Sendable {
     /// block the main thread.
     func setContextSince(device: String, sentAt: Int64) {
         locked {
+            guard loaded else { return } // Night 3: see `observe`
             if let known = contextSince[device], known <= sentAt { return }
             contextSince[device] = sentAt
             if contextSince.count > 2000, let oldest = contextSince.min(by: { $0.value < $1.value })?.key { contextSince[oldest] = nil }
@@ -238,7 +317,9 @@ final class KeyStore: @unchecked Sendable {
     func idx() -> KeyPair? {
         if let c = locked({ idxCache }) { return c }
         guard let sign = identity(), let k = try? HeyCrypto.idxFromSign(sign) else { return nil }
-        locked { idxCache = k }
+        // Night 3 (SEC4): cached only if the identity is still the one it was derived from — `ensureKeys` / `wipe` on
+        // another thread in between used to leave the OLD account's X25519 key cached for the new one.
+        locked { if device?.signPk == HeyCrypto.b64(sign.pk) { idxCache = k } }
         return k
     }
 
@@ -266,6 +347,8 @@ final class KeyStore: @unchecked Sendable {
             tofu = [:]
             contextSince = [:] // Night 2: goes with the TOFU table
             persist(Self.contextAccount, nil)
+            distrust = Distrust() // Night 3: likewise
+            persist(Self.distrustAccount, nil)
             idxCache = nil
             saveDeviceLocked()
             saveTofuLocked()
@@ -358,15 +441,26 @@ final class KeyStore: @unchecked Sendable {
     @discardableResult
     func observe(userId: String, pk: String, now: Int64 = nowMillis()) -> Seen {
         locked { () -> Seen in
+            // Night 3 (SEC4): nothing is learnt or written while the Keychain can't be read yet (before the first unlock
+            // after a restart). The table in memory is empty then, so every contact looked "first seen" — a changed
+            // key went unflagged — and the write that followed could replace the real table (or the context times)
+            // with that near-empty one the moment the Keychain opened.
+            // Night 3 (SEC2 review): `.unknown`, not `.same` — fail closed (E2ee.accept trusts no device then).
+            guard loaded else { return .unknown }
             guard let known = tofu[userId] else {
                 tofu[userId] = Line(pk: pk, firstSeen: now)
                 saveTofuLocked()
                 return .first
             }
             if known.pk == pk { return .same }
-            var previous = [known.pk]
-            for p in known.previous where !previous.contains(p) { previous.append(p) }
-            tofu[userId] = Line(pk: pk, firstSeen: now, reissued: true, previous: Array(previous.prefix(3)))
+            // Night 3 (SEC4, S3/S4): earlier keys with the time they were retired (never the new key itself), and a
+            // verified line is held.
+            let after = KeyChange.previousAfter(oldPk: known.pk, oldPrevious: known.previous, oldRetiredAt: known.retiredAt ?? [:],
+                                                oldFirstSeen: known.firstSeen, newPk: pk, now: now)
+            var line = Line(pk: pk, firstSeen: now, reissued: true, previous: after.previous)
+            line.retiredAt = after.retiredAt
+            line.held = KeyHold.heldAfterChange(wasVerified: known.verified, wasHeld: known.isHeld) ? true : nil
+            tofu[userId] = line
             saveTofuLocked()
             return .changed
         }
@@ -384,12 +478,18 @@ final class KeyStore: @unchecked Sendable {
             // to "confirm" the key this phone holds — but that key is exactly what a seal checks, and a server in the
             // middle can write the link with its own key, so the seal would vouch for the interception.
             if proof == .openedLink { return false }
+            guard loaded else { return false } // Night 3: see `observe`
             let known = tofu[userId]
             if let known, known.pk != pk { return false }
             var line = known ?? Line(pk: pk, firstSeen: now)
             line.verified = true
             line.verifiedAt = now
             line.reissued = false
+            // Night 3 (SEC4, S3/S4): checked in person — earlier keys are forgotten (a key the server slipped in once
+            // can't keep writing as them), and any hold is lifted.
+            line.previous = []
+            line.retiredAt = nil
+            line.held = nil
             tofu[userId] = line
             saveTofuLocked()
             return true
@@ -399,7 +499,7 @@ final class KeyStore: @unchecked Sendable {
     /// Forget the alert without verifying (the person dismissed the pill). The seal stays off.
     func clearReissued(userId: String) {
         locked {
-            guard var known = tofu[userId], known.reissued else { return }
+            guard loaded, var known = tofu[userId], known.reissued else { return }
             known.reissued = false
             tofu[userId] = known
             saveTofuLocked()
@@ -416,6 +516,7 @@ final class KeyStore: @unchecked Sendable {
             tofu = [:]
             viewOnce = []
             contextSince = [:]
+            distrust = Distrust()
             idxCache = nil
             let store = self.store
             persistQueue.sync { store.removeAll() } // after every write queued before it

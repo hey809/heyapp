@@ -35,6 +35,7 @@ struct ProfileShell<MenuContent: View, Actions: View, Sections: View>: View {
     @ViewBuilder let menu: () -> MenuContent
     @ViewBuilder let actions: () -> Actions
     @ViewBuilder let sections: () -> Sections
+    @State private var sealInfo = false
 
     var body: some View {
         ScrollView {
@@ -73,6 +74,19 @@ struct ProfileShell<MenuContent: View, Actions: View, Sections: View>: View {
             .ignoresSafeArea()
         )
         .refreshable { model.refreshAll() }
+        // Night 3: the seal was a mark with no explanation; what it proves (and what it doesn't) is one tap away.
+        .alert("What the seal means", isPresented: $sealInfo) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(sealExplanation)
+        }
+    }
+
+    private var sealExplanation: String {
+        let who = model.isSelf(facts.id) ? "You" : firstName(facts.name)
+        return "\(who) passed Hey's face check and an ID check, so the name on this profile belongs to a real person "
+            + "who matches their ID. It doesn't say anything about the chat itself: to know no one is in between, "
+            + "compare the pair alias on the line page in person."
     }
 
     private var avatar: some View {
@@ -111,6 +125,23 @@ struct ProfileShell<MenuContent: View, Actions: View, Sections: View>: View {
                     .foregroundColor(HeyColors.ink)
                     .accessibilityAddTraits(.isHeader)
                 if facts.verified { SealBadge(size: 20, accessibilityText: "Verified: face and ID checked") }
+            }
+            if facts.verified {
+                Button { sealInfo = true } label: {
+                    HStack(spacing: 4) {
+                        Text("Verified · face and ID checked")
+                            .heyFont(.footnote)
+                            .foregroundColor(HeyColors.slate) // brass text is under 4.5:1 at this size; the seal carries it
+                        Image(systemName: "info.circle")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundColor(HeyColors.cobalt)
+                            .accessibilityHidden(true)
+                    }
+                    .frame(minHeight: 28, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(PressFadeStyle())
+                .accessibilityHint("Explains what the seal means")
             }
             if let u = facts.username, !u.isEmpty {
                 Text("@\(u)").font(HeyFont.mono(13)).foregroundColor(HeyColors.slate)
@@ -177,6 +208,7 @@ struct ProfileView: View {
     let userId: String
     @State private var confirm: ConfirmSpec? = nil
     @State private var report: ReportTarget? = nil
+    @State private var busy = false
 
     var body: some View {
         let p = model.profiles[userId]
@@ -238,17 +270,22 @@ struct ProfileView: View {
             if connected, !model.isSelf(userId) {
                 connection(p, contact, first: first, online: online)
             }
-            HeyDivider().padding(.top, 16)
             if connected {
+                SectionHeader("Your chat with \(first)")
                 SettingsRow(icon: "lock.shield", title: "Line & security code",
-                            subtitle: model.lineVerified(userId) ? "Sealed on this phone" : "Compare codes to seal it") {
+                            subtitle: model.lineVerified(userId) ? "Sealed on this phone" : "Compare codes in person to seal it",
+                            chevron: true) {
                     model.open(.line(userId: userId))
                 }
-                SettingsRow(icon: "slider.horizontal.3", title: "Permissions", subtitle: "What \(first) can send you") {
+                SettingsRow(icon: "slider.horizontal.3", title: "Permissions", subtitle: "What \(first) can send you", chevron: true) {
                     model.open(.permissions(userId: userId))
                 }
-                SettingsRow(icon: muted ? "bell" : "bell.slash", title: muted ? "Unmute" : "Mute") { model.toggleMute(userId) }
+                SwitchRow(icon: "bell.slash", title: "Mute", subtitle: muted ? "No notifications from \(first)" : "Notifications on",
+                          isOn: Binding(get: { muted }, set: { on in if on != muted { model.toggleMute(userId) } }))
             }
+            // Night 3: reachable, never the first thing on the page — quiet rows after a gap, red only for what ends
+            // the connection, and each one confirms before it acts.
+            HeyDivider().padding(.top, HeySpace.xl)
             SettingsRow(icon: "exclamationmark.bubble", title: "Report \(first)") {
                 report = ReportTarget(userId: userId, name: name, ref: nil, selected: nil)
             }
@@ -261,10 +298,13 @@ struct ProfileView: View {
         }
         .confirmAlert($confirm)
         .heySheet(item: $report) { t in ReportSheet(target: t).environmentObject(model) }
+        .onChange(of: p?.relation) { _ in busy = false }
+        .onChange(of: model.toast) { t in if t != nil { busy = false } }
     }
 
     @ViewBuilder private func actionRow(_ p: Profile?, relation: String, name: String) -> some View {
         let theirs = model.contact(userId)?.theirs ?? Policy()
+        VStack(alignment: .leading, spacing: HeySpace.sm) {
         HStack(spacing: 8) {
             switch relation {
             case "connected":
@@ -276,22 +316,52 @@ struct ProfileView: View {
                     CircleOutlineButton(icon: "video", label: "Video call") { model.startCall(userId, video: true) }
                 }
             case "outgoing":
-                HeyButton("Request sent", variant: .outline, fullWidth: true) {
+                HeyButton("Request sent", variant: .outline, icon: "clock", fullWidth: true) {
                     guard let rid = p?.requestId else { return }
                     confirm = ConfirmSpec(title: "Withdraw request?", message: "\(firstName(name)) won't see your request any more.",
                                           confirmLabel: "Withdraw") { model.cancelRequest(requestId: rid, name: name) }
                 }
             case "incoming":
-                HeyButton("Accept", fullWidth: true) { if let rid = p?.requestId { model.accept(requestId: rid, name: name) } }
-                HeyButton("Decline", variant: .outline, fullWidth: true) { if let rid = p?.requestId { model.decline(requestId: rid) } }
+                HeyButton("Accept", fullWidth: true, loading: busy, haptic: .success) {
+                    if let rid = p?.requestId { start { model.accept(requestId: rid, name: name) } }
+                }
+                HeyButton("Decline", variant: .outline, enabled: !busy, fullWidth: true) {
+                    if let rid = p?.requestId { start { model.decline(requestId: rid) } }
+                }
             case "blocked":
                 HeyButton("Unblock", variant: .outline, fullWidth: true) { model.unblock(userId, name: name) }
             default:
-                HeyButton("Connect", icon: "person.badge.plus", fullWidth: true) {
-                    if let p { model.connect(p.asPerson) }
+                HeyButton("Connect", icon: "person.badge.plus", fullWidth: true, loading: busy, haptic: .tap) {
+                    if let p { start { model.connect(p.asPerson) } }
                 }
             }
         }
+            if let note = relationNote(relation, first: firstName(name)) {
+                Text(note)
+                    .heyFont(.subheadline)
+                    .foregroundColor(HeyColors.slate)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    /// One line under the buttons when the relation needs saying ("what happens next").
+    private func relationNote(_ relation: String, first: String) -> String? {
+        switch relation {
+        case "connected": return nil
+        case "outgoing": return "Waiting for \(first) to accept. Tap to withdraw the request."
+        case "incoming": return "\(first) wants to connect. Accept to message and call each other."
+        case "blocked": return "You blocked \(first). They can't message, call or find you."
+        default: return "Once \(first) accepts, you can message and call each other."
+        }
+    }
+
+    /// Runs a request action once; the button spins until the profile changes or a toast answers.
+    private func start(_ run: () -> Void) {
+        guard !busy else { return }
+        busy = true
+        run()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 10) { busy = false }
     }
 
     private func connection(_ p: Profile?, _ contact: Contact?, first: String, online: Bool) -> some View {
@@ -306,9 +376,9 @@ struct ProfileView: View {
                             Text("Pair alias").font(HeyFont.body(HeyType.caption)).foregroundColor(HeyColors.slate)
                             Text(alias ?? "PAIR-····-····-····-····").font(HeyFont.mono(15)).foregroundColor(HeyColors.ink)
                                 .lineLimit(1).minimumScaleFactor(0.8)
-                            Text(sealed ? "Sealed on this phone" : "Not verified yet")
+                            Text(sealed ? "Sealed on this phone" : "Not verified yet · compare it in person")
                                 .font(HeyFont.body(HeyType.caption, .medium))
-                                .foregroundColor(sealed ? HeyColors.brass : HeyColors.slate)
+                                .foregroundColor(HeyColors.slate)
                         }
                         Spacer(minLength: 0)
                         if sealed { SealBadge(size: 22, accessibilityText: "Line sealed") }
@@ -318,6 +388,10 @@ struct ProfileView: View {
                 }
                 .buttonStyle(PressFadeStyle())
                 .accessibilityHint("Opens the line page")
+                Text("Both phones work this out on their own: if it's the same on \(first)'s phone, no one is in between.")
+                    .heyFont(.caption)
+                    .foregroundColor(HeyColors.slate)
+                    .fixedSize(horizontal: false, vertical: true)
                 if let since {
                     Text("Connected since \(HeyTime.longDate(since))").font(HeyFont.body(HeyType.secondary)).foregroundColor(HeyColors.slate)
                 }
@@ -466,7 +540,8 @@ struct MeView: View {
             } sections: {
                 ProfileSection(title: "About") {
                     if me.bio.isEmpty {
-                        SettingsRow(icon: "plus", title: "Add a short bio") { model.open(.editProfile) }
+                        SettingsRow(icon: "plus", title: me.headline.isEmpty ? "Add a headline and a short bio" : "Add a short bio",
+                                    subtitle: "Helps people you meet know it's you") { model.open(.editProfile) }
                     } else {
                         Text(me.bio).font(HeyFont.body(15)).foregroundColor(HeyColors.ink)
                             .padding(.horizontal, HeySpace.gutter)
@@ -479,13 +554,22 @@ struct MeView: View {
                 ProfileSection(title: "Contact info") {
                     SettingsRow(icon: "phone", title: displayPhone(me.phone, dialCodes: model.countries.map(\.dialCode)),
                                 subtitle: "Only your connections can call you", action: nil)
-                    SettingsRow(icon: "qrcode", title: "Invite code & QR") { model.open(.myCode) }
+                    SettingsRow(icon: "qrcode", title: "Invite code & QR", subtitle: "How people send you a request", chevron: true) {
+                        model.open(.myCode)
+                    }
                 }
                 ProfileSection(title: "Verification") {
-                    statusRow("faceid", "Face check", me.faceVerified)
-                    statusRow("person.text.rectangle", "ID check", me.idVerified)
-                    SettingsRow(icon: "checkmark.seal", title: "Verification settings",
-                                subtitle: "Do or redo the checks, see what is stored") { model.open(.verification) }
+                    if !me.faceVerified && !me.idVerified {
+                        // Night 3: two "Not done" rows said what was missing but not why it matters.
+                        SettingsRow(icon: "checkmark.seal", title: "Get the verified seal",
+                                    subtitle: "A face check and an ID check show people you are who your name says. Optional.",
+                                    chevron: true) { model.open(.verification) }
+                    } else {
+                        statusRow("faceid", "Face check", me.faceVerified)
+                        statusRow("person.text.rectangle", "ID check", me.idVerified)
+                        SettingsRow(icon: "checkmark.seal", title: "Verification settings",
+                                    subtitle: "Do or redo the checks, see what is stored", chevron: true) { model.open(.verification) }
+                    }
                 }
             }
             .photosPicker(isPresented: $showPicker, selection: $photoItem, matching: .images)
@@ -579,6 +663,11 @@ struct EditProfileView: View {
     @State private var loaded = false
     @State private var check: (available: Bool, reason: String?)? = nil
     @State private var saving = false
+    @State private var confirm: ConfirmSpec? = nil
+    @State private var photoItem: PhotosPickerItem? = nil
+    @State private var showPicker = false
+    /// Night 3: errors show once the person has tried to save (or left the field), not while they are still typing.
+    @State private var triedSave = false
 
     private var unchangedUsername: Bool { username == (model.me?.username ?? "") }
     private var usernameOK: Bool { unchangedUsername || (username.count >= 3 && check?.available == true) }
@@ -597,11 +686,35 @@ struct EditProfileView: View {
             ? "Must match your ID. Changing it removes your verified badge until you verify your ID again."
             : "Must match your ID. If you change it, your ID has to be verified again."
     }
-    private var canSave: Bool { !saving && changed && !name.trimmingCharacters(in: .whitespaces).isEmpty && usernameOK && dobOK }
+    private var nameError: String? {
+        name.trimmingCharacters(in: .whitespaces).isEmpty ? "Add your name so people know who you are" : nil
+    }
+    /// A website that can't become a link (spaces, no dot) — the profile would show text that opens nothing.
+    private var websiteError: String? {
+        let w = website.trimmingCharacters(in: .whitespaces)
+        guard !w.isEmpty else { return nil }
+        let host = w.replacingOccurrences(of: "https://", with: "").replacingOccurrences(of: "http://", with: "")
+        if w.contains(" ") || !host.contains(".") || URL(string: w.hasPrefix("http") ? w : "https://\(w)") == nil {
+            return "Enter a web address, like example.com"
+        }
+        return nil
+    }
+    private var canSave: Bool {
+        !saving && changed && nameError == nil && websiteError == nil && usernameOK && dobOK
+    }
+    /// Why Save is dim, in words (shown under the form once something has changed).
+    private var blockedReason: String? {
+        guard changed, !saving else { return nil }
+        if nameError != nil { return "Add your name to save." }
+        if !usernameOK { return "Pick an available username to save." }
+        if websiteError != nil { return "Fix the website to save." }
+        if !dobOK { return "Check the date of birth to save." }
+        return nil
+    }
 
     var body: some View {
         VStack(spacing: 0) {
-            ScreenTopBar("Edit profile", onBack: { model.back() }) {
+            ScreenTopBar("Edit profile", onBack: leave) {
                 Button(action: save) {
                     Text(saving ? "Saving…" : "Save")
                         .font(HeyFont.body(HeyType.body, .semibold))
@@ -613,7 +726,11 @@ struct EditProfileView: View {
             }
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    LabeledField(label: "Name", text: $name, capitalization: .words, limit: 80)
+                    photoRow
+                    VStack(alignment: .leading, spacing: 6) {
+                        LabeledField(label: "Name", text: $name, capitalization: .words, limit: 80)
+                        if triedSave || changed, let e = nameError { FieldError(text: e) }
+                    }
                     VStack(alignment: .leading, spacing: 6) {
                         // Night 2: filtered like the sign-up step (and Android's edit screen), and 32 like the server —
                         // the limit was 30, which cut a 31–32 character username short the moment the screen opened.
@@ -621,16 +738,31 @@ struct EditProfileView: View {
                                      placeholder: "username", capitalization: .never, keyboard: .asciiCapable, limit: 32)
                         usernameHint
                     }
-                    LabeledField(label: "Headline", text: $headline, placeholder: "e.g. Founder, building Hey", limit: 120)
+                    VStack(alignment: .leading, spacing: 6) {
+                        LabeledField(label: "Headline", text: $headline, placeholder: "e.g. Founder, building Hey", limit: 120)
+                        counter(headline.count, of: 120, note: "Shown under your name everywhere")
+                    }
                     DobField(date: $dob, hint: dobNote)
                     SectionHeader("Work").padding(.horizontal, -HeySpace.gutter)
                     LabeledField(label: "Title", text: $title, capitalization: .words)
                     LabeledField(label: "Company", text: $company, capitalization: .words)
                     LabeledField(label: "Location", text: $location, placeholder: "City, country", capitalization: .words)
-                    LabeledField(label: "Website", text: $website, placeholder: "example.com", capitalization: .never,
-                                 keyboard: .URL, limit: 200)
+                    VStack(alignment: .leading, spacing: 6) {
+                        LabeledField(label: "Website", text: $website, placeholder: "example.com", capitalization: .never,
+                                     keyboard: .URL, limit: 200)
+                        if let e = websiteError { FieldError(text: e) }
+                    }
                     SectionHeader("About").padding(.horizontal, -HeySpace.gutter)
-                    LabeledField(label: "Bio", text: $bio, placeholder: "A few lines about you and your work", multiline: true, limit: 1000)
+                    VStack(alignment: .leading, spacing: 6) {
+                        LabeledField(label: "Bio", text: $bio, placeholder: "A few lines about you and your work", multiline: true, limit: 1000)
+                        counter(bio.count, of: 1000, note: nil)
+                    }
+                    if let why = blockedReason {
+                        Text(why).heyFont(.footnote).foregroundColor(HeyColors.slate)
+                    }
+                    HeyButton(saving ? "Saving…" : "Save changes", enabled: canSave, fullWidth: true, loading: saving, haptic: .success,
+                              action: save)
+                        .padding(.top, HeySpace.sm)
                 }
                 .padding(.horizontal, HeySpace.gutter)
                 .padding(.vertical, 16)
@@ -649,6 +781,57 @@ struct EditProfileView: View {
             if !Task.isCancelled && u == username.trimmingCharacters(in: .whitespaces) { check = r }
         }
         .onChange(of: model.toast) { t in if saving && t != nil && t != "Profile saved" { saving = false } }
+        .confirmAlert($confirm)
+        .photosPicker(isPresented: $showPicker, selection: $photoItem, matching: .images)
+        .onChange(of: photoItem) { item in
+            guard let item else { return }
+            photoItem = nil
+            Task {
+                if let data = try? await item.loadTransferable(type: Data.self) { model.setAvatar(imageData: data) }
+                else { model.showToast("Couldn't read that photo") }
+            }
+        }
+    }
+
+    /// The photo, editable here too (it was only on My profile): tap to choose a new one.
+    @ViewBuilder private var photoRow: some View {
+        if let me = model.me {
+            Button { showPicker = true } label: {
+                HStack(spacing: 14) {
+                    AvatarImage(id: me.id, name: me.name, hasPhoto: me.hasAvatar, size: 64)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(me.hasAvatar ? "Change photo" : "Add a photo").heyFont(.bodyStrong).foregroundColor(HeyColors.cobalt)
+                        Text("Saved as soon as you pick it").heyFont(.footnote).foregroundColor(HeyColors.slate)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(PressFadeStyle())
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.isButton)
+        }
+    }
+
+    /// "84 / 120", only once the field is getting full (calm otherwise); with a short note when there is one.
+    @ViewBuilder private func counter(_ n: Int, of limit: Int, note: String?) -> some View {
+        let near = n >= limit * 8 / 10
+        if near || note != nil {
+            HStack {
+                if let note { Text(note) }
+                Spacer(minLength: 8)
+                if near { Text("\(n) / \(limit)").monospacedDigit().foregroundColor(n >= limit ? HeyColors.danger : HeyColors.slate) }
+            }
+            .heyFont(.caption)
+            .foregroundColor(HeyColors.slate)
+        }
+    }
+
+    /// Back: leaving with unsaved edits asks first (they were lost silently).
+    private func leave() {
+        guard changed, !saving else { model.back(); return }
+        confirm = ConfirmSpec(title: "Discard changes?", message: "Your edits to your profile haven't been saved.",
+                              confirmLabel: "Discard") { model.back() }
     }
 
     @ViewBuilder private var usernameHint: some View {
@@ -671,7 +854,8 @@ struct EditProfileView: View {
     }
 
     private func save() {
-        guard canSave else { return }
+        triedSave = true
+        guard canSave else { Haptics.error(); return }
         saving = true
         let t = { (s: String) in s.trimmingCharacters(in: .whitespacesAndNewlines) }
         let patch = MePatch(name: t(name), username: unchangedUsername ? nil : t(username), headline: t(headline), bio: t(bio),

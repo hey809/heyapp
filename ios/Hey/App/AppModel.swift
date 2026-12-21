@@ -53,6 +53,11 @@ final class AppModel: ObservableObject {
     /// No PIN chosen yet: the set-PIN screen shows before the app (after sign-in).
     @Published private(set) var needsPinSetup: Bool
     private var backgroundedAt: Date?
+    /// Night 3 (SEC4): the phone's uptime when Hey went to the background (`LockTiming`: the clock setting can't move it).
+    private var backgroundedUptime: Double?
+    /// Night 3 (SEC4): why Face ID didn't unlock (the enrolment changed), for the lock screen; cleared on unlock.
+    @Published private(set) var lockHint: String?
+    private var foregroundObserver: NSObjectProtocol?
 
     // MARK: - sign-in
 
@@ -325,6 +330,15 @@ final class AppModel: ObservableObject {
         // Night 2: started before the phone was unlocked (e.g. by a VoIP push after a restart): nothing above could be
         // read, so none of it is believed — it is all read again once the phone is unlocked.
         awaitingFirstUnlock = sess.unavailable || lock.unavailable || ks.unavailable
+        // Night 3 (SEC4): the lock is decided as Hey STARTS to come back, before the first frame and before a `hey://`
+        // link or a notification tap is handed over. Deciding it only at scenePhase `.active` left a frame of the chats
+        // between the app-switcher cover going and the lock going up, and a link opened Hey to an unlocked screen.
+        foregroundObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.lockIfAwayLongEnough() }
+        }
+        // Night 3 (SEC4): decrypted files left by a crash / older version: tighten their protection, drop the expired.
+        Task.detached(priority: .utility) { MediaStore.housekeeping() }
         if awaitingFirstUnlock {
             firstUnlockObserver = NotificationCenter.default.addObserver(
                 forName: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil, queue: .main) { [weak self] _ in
@@ -383,14 +397,14 @@ final class AppModel: ObservableObject {
     /// Hey came to the foreground (scene active): lock if it was away long enough, then (re)start everything.
     func onForeground() {
         if awaitingFirstUnlock { reloadAfterFirstUnlock() } // Night 2: in case the notification came before we listened
-        if let at = backgroundedAt, appLock.hasPin, Date().timeIntervalSince(at) >= Double(appLock.lockAfterSeconds) {
-            locked = true
-        }
+        lockIfAwayLongEnough()
         backgroundedAt = nil
+        backgroundedUptime = nil
         resumed = true
         updateFlip()
         if let last = lastForeground, Date().timeIntervalSince(last) < 1 { return }
         lastForeground = Date()
+        Task.detached(priority: .utility) { MediaStore.sweepExpired() } // Night 3: disappearing files past their time
         resumeOnboarding()
         guard stage == .app, api.token != nil, !needsPinSetup else { return }
         signedInBefore = true
@@ -400,11 +414,22 @@ final class AppModel: ObservableObject {
     /// Hey went to the background: go offline (unless a call is running), stop timers and sensors.
     func onBackground() {
         backgroundedAt = Date()
+        backgroundedUptime = ProcessInfo.processInfo.systemUptime
+        // Night 3 (SEC4): "Immediately" locks now, not on the way back — nothing to race with when Hey returns.
+        if appLock.hasPin && appLock.lockAfterSeconds <= 0 && stage == .app && !needsPinSetup { locked = true }
         resumed = false
         lastForeground = nil
         updateFlip()
         if activeCall == nil { stopLive() }
         stopTicker()
+    }
+
+    /// Night 3 (SEC4): locks if Hey was in the background at least the lock time (`LockTiming`). Safe to call twice.
+    private func lockIfAwayLongEnough() {
+        if LockTiming.shouldLock(hasPin: appLock.hasPin, backgroundedAt: backgroundedAt, backgroundedUptime: backgroundedUptime,
+                                 now: Date(), uptimeNow: ProcessInfo.processInfo.systemUptime, after: appLock.lockAfterSeconds) {
+            locked = true
+        }
     }
 
     /// Registers this phone's keys first when needed (§4.1, the token changes then), then loads data and goes live.
@@ -460,8 +485,8 @@ final class AppModel: ObservableObject {
     /// Unlocks if `pin` is right.
     @discardableResult
     func unlock(pin: String) -> Bool {
-        let ok = appLock.checkPin(pin)
-        if ok { locked = false; catchUpRead() }
+        let ok = appLock.checkPin(pin) // Night 3: also records the Face ID enrolment as trusted
+        if ok { locked = false; lockHint = nil; catchUpRead() }
         return ok
     }
 
@@ -469,16 +494,27 @@ final class AppModel: ObservableObject {
     @discardableResult
     func unlockWithBiometrics() async -> Bool {
         guard appLock.biometrics, AppLock.biometricsAvailable else { return false }
-        let ok = await AppLock.authenticateWithBiometrics()
-        if ok { locked = false; catchUpRead() }
-        return ok
+        // Night 3 (SEC4): a face or finger added since the PIN was last typed (by whoever knows the phone's passcode)
+        // must not open Hey — the PIN, once, accepts the new enrolment.
+        guard appLock.biometricsTrusted(), let trusted = appLock.trustedBiometrics else {
+            lockHint = "\(AppLock.biometryName) changed on this phone. Enter your PIN once to use it again."
+            return false
+        }
+        let ok = await AppLock.authenticateWithBiometrics(trusted: trusted)
+        guard ok, locked else { return false }
+        locked = false; lockHint = nil; catchUpRead()
+        return true
     }
 
     /// Changes the PIN.
     func changePin(_ pin: String) { appLock.setPin(pin); showToast("PIN changed") }
 
     /// Turns Face ID unlock on/off.
-    func setBiometricsEnabled(_ on: Bool) { appLock.biometrics = on; objectWillChange.send() }
+    func setBiometricsEnabled(_ on: Bool) {
+        appLock.biometrics = on
+        if on && !locked { appLock.trustCurrentBiometrics() } // Night 3: switched on by whoever has Hey open
+        objectWillChange.send()
+    }
 
     /// Seconds in the background before Hey locks (0, 60, 300, 1800).
     func setLockAfter(seconds: Int) { appLock.lockAfterSeconds = seconds; objectWillChange.send() }
@@ -531,6 +567,7 @@ final class AppModel: ObservableObject {
         error = nil
         let address = Api.cleanAddress(server)
         guard !address.isEmpty else { error = "Enter the server address shown on the laptop."; return }
+        if let problem = Api.insecureAddressProblem(address) { error = problem; return } // Night 3: no http in release
         server = address
         busy = true
         Task { [self] in
@@ -929,6 +966,7 @@ final class AppModel: ObservableObject {
         avatarCache = [:]; avatarTasks.values.forEach { $0.cancel() }; avatarTasks = [:]
         imageCache.removeAllObjects()
         MediaStore.wipe()
+        SecureClipboard.clearIfOurs() // Night 3: a copied message of the old account
         avatarVersion += 1
         faceGatePassedFor = nil
         accountEpoch &+= 1 // background opens/downloads still in flight belong to the account that just left
@@ -1598,6 +1636,9 @@ final class AppModel: ObservableObject {
         } catch let e as ApiError where e.code == E2ee.noDevicesCode {
             lineDevices[userId] = []
             throw e
+        } catch let e as ApiError where e.code == KeyHold.code {
+            refreshLine(userId) // Night 3 (S4): the line page / pill show the hold
+            throw e
         }
     }
 
@@ -1650,13 +1691,13 @@ final class AppModel: ObservableObject {
         try await ensureDevice()
         if let gid = ref.groupId {
             let up = try await e2ee.uploadGroupFile(groupId: gid, bytes: bytes, kind: kind)
-            rememberSent(E2ee.fileCacheId(cipher: up.cipher), kind: kind, bytes: bytes, name: name)
+            rememberSent(E2ee.fileCacheId(cipher: up.cipher), kind: kind, bytes: bytes, name: name, ref: ref)
             let plain = E2ee.filePlain(kind: kind, cipher: up.cipher, name: name, mime: mime, size: bytes.count,
                                        durationMs: durationMs, caption: caption, voice: voice?.rawValue)
             try await sendGroupSealed(gid, kind: kind, attachmentId: up.attachmentId, plain: plain)
         } else if let uid = ref.userId {
             let up = try await e2ee.uploadFile(to: uid, bytes: bytes, kind: kind)
-            rememberSent(E2ee.fileCacheId(cipher: up.cipher), kind: kind, bytes: bytes, name: name)
+            rememberSent(E2ee.fileCacheId(cipher: up.cipher), kind: kind, bytes: bytes, name: name, ref: ref)
             let plain = E2ee.filePlain(kind: kind, cipher: up.cipher, name: name, mime: mime, size: bytes.count,
                                        durationMs: durationMs, caption: caption, voice: voice?.rawValue)
             try await sendSealed(uid, kind: kind, attachmentId: up.attachmentId, plain: plain)
@@ -1665,14 +1706,18 @@ final class AppModel: ObservableObject {
 
     /// What I just sent opens from the phone's own cache, without a download (never for view-once). Night 2 (N2-M2):
     /// kept under the sealed file's id (`E2ee.fileCacheId`), which the sent message's own plaintext gives back.
-    private func rememberSent(_ cacheId: String, kind: String, bytes: Data, name: String) {
+    /// Night 3 (SEC4): in a chat with a disappearing timer the copy is kept no longer than the timer from now (the
+    /// server's clock may start later, at reading; an earlier delete only means it is downloaded again).
+    private func rememberSent(_ cacheId: String, kind: String, bytes: Data, name: String, ref: ChatRef) {
+        let timer = disappearingOf(ref)
+        let expires: Date? = timer > 0 ? Date().addingTimeInterval(TimeInterval(timer)) : nil
         switch kind {
         case "viewonce": break
         case "image":
             if let img = ImageTools.downsample(bytes, maxPixel: 1400) { imageCache.setObject(img, forKey: cacheId as NSString, cost: bytes.count) }
-            MediaStore.write(bytes, attachmentId: cacheId, name: name)
+            MediaStore.write(bytes, attachmentId: cacheId, name: name, expiresAt: expires)
         default:
-            MediaStore.write(bytes, attachmentId: cacheId, name: name)
+            MediaStore.write(bytes, attachmentId: cacheId, name: name, expiresAt: expires)
         }
     }
 
@@ -1774,6 +1819,7 @@ final class AppModel: ObservableObject {
      * before night 2 carry no context and are shown as before (`ChatContext`).
      */
     private func inContext(_ o: Opened, _ m: Message, notice: Bool) -> Opened {
+        if isReplay(o, m.envelope, messageKey: "m:\(m.id)") { return .failed } // Night 3, S7
         guard inContext(o, filed: .direct(recipientId: m.recipientId), fromDevice: m.envelope?.fromDev) else {
             if notice {
                 let other = m.senderId == me?.id ? m.recipientId : m.senderId
@@ -1785,6 +1831,7 @@ final class AppModel: ObservableObject {
     }
 
     private func inContext(_ o: Opened, _ m: GroupMessage, notice: Bool) -> Opened {
+        if isReplay(o, m.envelope, messageKey: "g:\(m.id)") { return .failed } // Night 3, S7
         guard inContext(o, filed: .group(m.groupId), fromDevice: m.envelope?.fromDev) else {
             if notice { addNotice("g:\(m.groupId)", Self.movedNotice, danger: true) }
             return .failed
@@ -1792,14 +1839,28 @@ final class AppModel: ObservableObject {
         return o
     }
 
-    /// Night 2: `ChatContext.judge` for the sending device, remembering when it was first seen sealing a context.
+    /**
+     * Night 3 (SEC4, S6 — PROTOCOL.md §2.1, the same rule as Android): a message opens only if its sealed plaintext has
+     * exactly the field for the chat the server filed it under — 1:1: `to == recipient_id` and no `g`; group:
+     * `g == group_id` and no `to`. Neither field, both, or a mismatch → "Couldn't open", for every sender, device and
+     * `sent_at`. (The night-2 per-device first-context rule has nothing left to decide.)
+     */
     private func inContext(_ o: Opened, filed: ChatContext, fromDevice: String?) -> Bool {
         guard let p = o.plain else { return true }
-        guard let dev = fromDevice, !dev.isEmpty else { return ChatContext.agrees(p, with: filed) }
-        let known = keyStore.contextSince(device: dev)
-        let v = ChatContext.judge(p, filed: filed, deviceSince: known)
-        if let since = v.since, since != known { keyStore.setContextSince(device: dev, sentAt: since) }
-        return v.shown
+        return ChatContext.agrees(p, with: filed)
+    }
+
+    /// Night 3 (SEC4, S7): replays — see `NonceLedger`.
+    let nonceLedger = NonceLedger(file: NonceLedger.appFile())
+
+    /**
+     * Night 3 (SEC4, S7): the same envelope (sending device + nonce) under ANOTHER message id is the server sending it
+     * again — after "Clear chat", outside the loaded page, or a view-once photo once more. It does not open.
+     */
+    private func isReplay(_ o: Opened, _ env: Envelope?, messageKey: String) -> Bool {
+        guard o.plain != nil, let env, let owner = keyStore.owner else { return false }
+        let v = nonceLedger.check(nonceKey: NonceLedger.key(fromDev: env.fromDev, nonce: env.n), messageKey: messageKey, owner: owner)
+        return v == .replay
     }
 
     /// Night 2 (N2-M3): the red row for a message the server moved here from another chat.
@@ -1905,7 +1966,7 @@ final class AppModel: ObservableObject {
         guard let cid = E2ee.fileCacheId(plain) else { return nil }
         if let img = imageCache.object(forKey: cid as NSString) { return img }
         let a = api
-        guard let bytes = try? await attachmentBytes(plain: plain, persist: true, fetch: { try await a.attachment(id: id) }),
+        guard let bytes = try? await attachmentBytes(plain: plain, persist: true, expiresAt: m.expiresAt, fetch: { try await a.attachment(id: id) }),
               let img = ImageTools.downsample(bytes, maxPixel: 1400) else { return nil }
         imageCache.setObject(img, forKey: cid as NSString, cost: bytes.count)
         return img
@@ -1919,7 +1980,7 @@ final class AppModel: ObservableObject {
         guard let cid = E2ee.fileCacheId(plain) else { return nil } // Night 2, N2-M2
         if let img = imageCache.object(forKey: cid as NSString) { return img }
         let a = api, gid = m.groupId
-        guard let bytes = try? await attachmentBytes(plain: plain, persist: true, fetch: { try await a.groupAttachment(id: gid, attachmentId: id) }),
+        guard let bytes = try? await attachmentBytes(plain: plain, persist: true, expiresAt: m.expiresAt, fetch: { try await a.groupAttachment(id: gid, attachmentId: id) }),
               let img = ImageTools.downsample(bytes, maxPixel: 1400) else { return nil }
         imageCache.setObject(img, forKey: cid as NSString, cost: bytes.count)
         return img
@@ -1944,7 +2005,7 @@ final class AppModel: ObservableObject {
         // 8.1 (B1): a view-once photo relabelled as a file or video must not reach the disk this way either.
         guard SealedKind.mayKeepFile(plain, serverKind: m.serverKind) else { refuseKeep(id, plain); throw ApiError(Self.notAFile) }
         let a = api
-        return try await decryptedFile(plain: plain) { try await a.attachment(id: id) }
+        return try await decryptedFile(plain: plain, expiresAt: m.expiresAt) { try await a.attachment(id: id) }
     }
 
     /// Same for a group message.
@@ -1953,7 +2014,7 @@ final class AppModel: ObservableObject {
         guard let plain = await openNow(m).plain else { throw ApiError("Couldn't open this file.") }
         guard SealedKind.mayKeepFile(plain, serverKind: m.serverKind) else { refuseKeep(id, plain); throw ApiError(Self.notAFile) } // 8.1, B1
         let a = api, gid = m.groupId
-        return try await decryptedFile(plain: plain) { try await a.groupAttachment(id: gid, attachmentId: id) }
+        return try await decryptedFile(plain: plain, expiresAt: m.expiresAt) { try await a.groupAttachment(id: gid, attachmentId: id) }
     }
 
     /// 8.1 (B1): what a refused download says. Plain words: the person sees it in place of the file.
@@ -1974,25 +2035,31 @@ final class AppModel: ObservableObject {
         Task.detached(priority: .utility) { for id in ids { MediaStore.remove(attachmentId: id) } }
     }
 
-    private func decryptedFile(plain: Plain, fetch: @escaping () async throws -> Data) async throws -> URL {
+    private func decryptedFile(plain: Plain, expiresAt: Date? = nil, fetch: @escaping () async throws -> Data) async throws -> URL {
         let name = plain.name ?? "file"
         guard let cid = E2ee.fileCacheId(plain) else { throw ApiError("Couldn't open this file.") }
         let u = MediaStore.url(attachmentId: cid, name: name)
-        if MediaStore.read(attachmentId: cid, name: name) != nil { return u }
+        if MediaStore.read(attachmentId: cid, name: name) != nil { MediaStore.noteExpiry(attachmentId: cid, at: expiresAt); return u }
         let bytes = try await attachmentBytes(plain: plain, persist: false, fetch: fetch)
-        guard let written = MediaStore.write(bytes, attachmentId: cid, name: name) else { throw ApiError("Couldn't save this file on the phone.") }
+        guard let written = MediaStore.write(bytes, attachmentId: cid, name: name, expiresAt: expiresAt) else { throw ApiError("Couldn't save this file on the phone.") }
         return written
     }
 
     /// §2.2: the blob must hash to the value inside the sealed message, then it is decrypted with the key from it.
     /// Night 2 (N2-M2): the disk copy is found by the sealed file's id, so a hit is the very file that was sealed.
-    private func attachmentBytes(plain: Plain, persist: Bool, fetch: @escaping () async throws -> Data) async throws -> Data {
+    /// Night 3 (SEC4): `expiresAt` (a disappearing message's) goes with the disk copy, so it is deleted at that time even
+    /// if Hey is closed then — the message then never comes back from the server to be swept (`MediaStore.housekeeping`).
+    private func attachmentBytes(plain: Plain, persist: Bool, expiresAt: Date? = nil,
+                                 fetch: @escaping () async throws -> Data) async throws -> Data {
         let name = plain.name ?? "file"
         let cid = E2ee.fileCacheId(plain)
-        if persist, let cid, let cached = MediaStore.read(attachmentId: cid, name: name) { return cached }
+        if persist, let cid, let cached = MediaStore.read(attachmentId: cid, name: name) {
+            MediaStore.noteExpiry(attachmentId: cid, at: expiresAt)
+            return cached
+        }
         let blob = try await fetch()
         let bytes = try await Task.detached(priority: .userInitiated) { try E2ee.decryptAttachment(plain: plain, blob: blob) }.value
-        if persist, let cid { MediaStore.write(bytes, attachmentId: cid, name: name) }
+        if persist, let cid { MediaStore.write(bytes, attachmentId: cid, name: name, expiresAt: expiresAt) }
         return bytes
     }
 
@@ -2068,6 +2135,12 @@ final class AppModel: ObservableObject {
     }
 
     private func refreshLine(_ userId: String) { lines[userId] = keyStore.line(userId) }
+
+    /// Night 3 (SEC4, S4): messages to `userId` are on hold (their verified line's key changed).
+    func lineHeld(_ userId: String) -> Bool { !isSelf(userId) && lines[userId]?.isHeld == true }
+
+    /// Night 3 (SEC4, S4): "Accept new key" — messages to `userId` are sealed to the new key from now on (not sealed).
+    func acceptNewKey(_ userId: String) { keyStore.acceptNewKey(userId: userId); refreshLine(userId) }
 
     /// Fetches `userId`'s keys (and mine) for the lock line, the seal and the line page. Quiet on failure.
     func loadLine(_ userId: String, fresh: Bool = false) {
@@ -2189,12 +2262,26 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// After a reinstall the browsers' certs are void: "Confirm" certifies them again.
+    /**
+     * After a reinstall the browsers' certs are void: Linked devices offers "Confirm". Night 3 (SEC4, S2): a row in that
+     * list comes from the server, and one tap used to certify whatever key it carried — even one filed as this
+     * account's own phone. Confirm now needs the browser's QR scanned with the camera (`confirmDeviceScanned`); from the
+     * list alone it only says so.
+     */
     func confirmDevice(_ d: Device) {
+        showToast("Open Hey for web on \(d.name) and scan the QR code it shows to confirm it.")
+    }
+
+    /// Night 3 (SEC4, S2): Confirm for `d`, with the QR code read from the browser's screen by the camera.
+    func confirmDeviceScanned(_ d: Device, code: String) {
         run { [self] in
             try await ensureDevice()
             guard let pk = d.signPk else { throw ApiError("\(d.name) was linked without keys. Remove it and link it again.") }
-            _ = try await e2ee.certify(deviceId: d.id, signPkB64: pk)
+            let (_, binding) = LinkRules.split(code)
+            guard LinkRules.bindingMatches(binding, expected: LinkRules.keyHash(signPkB64: pk)) else {
+                throw ApiError("That QR code isn't from \(d.name), or this Hey for web is too old to confirm. Remove it and link it again.")
+            }
+            _ = try await e2ee.certify(deviceId: d.id, signPkB64: pk, kind: d.kind)
             refreshDevices()
             showToast("\(d.name) can read new messages")
         }
@@ -2204,6 +2291,9 @@ final class AppModel: ObservableObject {
     func revokeDevice(_ d: Device) {
         run { [self] in
             try await api.revokeDevice(id: d.id)
+            // Night 3 (SEC4, S5): remembered here, so my own messages skip it even if the server keeps listing it.
+            keyStore.recordRevoked(deviceId: d.id, signPk: d.signPk.flatMap(HeyCrypto.unb64).map(HeyCrypto.b64))
+            if let my = me?.id { e2ee.bundles.invalidate(my) }
             refreshDevices()
             showToast("\(d.name) signed out")
         }
@@ -2223,7 +2313,9 @@ final class AppModel: ObservableObject {
     /// Loads a group's members and details.
     func loadGroup(_ groupId: String) {
         run { [self] in
-            groupMembers[groupId] = try await api.groupMembers(id: groupId)
+            let list = try await api.groupMembers(id: groupId)
+            groupMembers[groupId] = list
+            keyStore.recordShownMembers(groupId, Set(list.map(\.id))) // Night 3, S10: what this phone shows
             let g = try await api.group(id: groupId)
             setGroup(groupId) { $0 = g }
         }
@@ -2250,6 +2342,8 @@ final class AppModel: ObservableObject {
             let g = try await api.createGroup(GroupIn(name: name.trimmingCharacters(in: .whitespaces),
                                                        description: description.trimmingCharacters(in: .whitespaces),
                                                        kind: community ? "community" : "group", parentId: parentId, members: members))
+            // Night 3 (S10): the people I picked are the members this phone has shown.
+            keyStore.recordShownMembers(g.id, Set(members + [me?.id].compactMap { $0 }))
             refreshGroups()
             done?(g)
         }
@@ -2279,7 +2373,9 @@ final class AppModel: ObservableObject {
     /// Adds members.
     func addGroupMembers(_ groupId: String, ids: [String]) {
         run { [self] in
-            groupMembers[groupId] = try await api.addGroupMembers(id: groupId, members: ids)
+            let list = try await api.addGroupMembers(id: groupId, members: ids)
+            groupMembers[groupId] = list
+            keyStore.recordShownMembers(groupId, Set(list.map(\.id))) // Night 3, S10
             refreshGroups()
             showToast("Added")
         }
@@ -2380,8 +2476,25 @@ final class AppModel: ObservableObject {
         try await ensureDevice()
         // Night 2 (N2-M5): sealed only to the members Hey shows — the same list group info shows, fetched now.
         let members = try await api.groupMembers(id: groupId)
-        let m = try await e2ee.sendGroup(groupId: groupId, kind: kind, attachmentId: attachmentId, plain: plain, deliverAt: deliverAt,
-                                         members: Set(members.map(\.id)))
+        let ids = Set(members.map(\.id))
+        groupMembers[groupId] = members
+        // Night 3 (SEC4, S10): someone in this answer this phone has never shown for the group — a server can add a
+        // reader to ONE answer and nowhere else. Said in the chat (written by this phone, not the server) and this send
+        // is held once; the next one goes to them, now that they are on record and announced.
+        let newcomers = GroupNewcomers.newcomers(current: ids, lastShown: keyStore.shownMembers(groupId), me: me?.id)
+        keyStore.recordShownMembers(groupId, ids)
+        if !newcomers.isEmpty {
+            let names = members.filter { newcomers.contains($0.id) }.map { $0.name.isEmpty ? "Someone" : $0.name }
+            addNotice("g:\(groupId)", GroupNewcomers.notice(names), danger: true)
+            throw ApiError(GroupNewcomers.held)
+        }
+        let (m, heldOut) = try await e2ee.sendGroup(groupId: groupId, kind: kind, attachmentId: attachmentId, plain: plain,
+                                                    deliverAt: deliverAt, members: ids)
+        // Night 3 (SEC4, S4): members whose verified line has a changed key got nothing.
+        for uid in heldOut {
+            refreshLine(uid)
+            addNotice("g:\(groupId)", KeyHold.groupNotice(members.first { $0.id == uid }?.name ?? "a member"), danger: true)
+        }
         opened["g:\(m.id)"] = .ok(plain)
         addGroupMessage(m)
         return m
@@ -2947,6 +3060,8 @@ final class AppModel: ObservableObject {
         placeLocks = [:]; placesInside = [:]
         imageCache.removeAllObjects(); avatarCache = [:]
         MediaStore.wipe()
+        SecureClipboard.clearIfOurs() // Night 3
+        nonceLedger.clear() // Night 3 (S7): goes with the keys
         for key in defaults.dictionaryRepresentation().keys where !PrefKey.survivesWipe.contains(key) {
             defaults.removeObject(forKey: key)
         }
@@ -3055,7 +3170,8 @@ final class AppModel: ObservableObject {
                     // Night 2 (V4): the same chat-context check as every other open — this result is cached in `opened`.
                     let filed: ChatContext = o.groupId.map { .group($0) } ?? .direct(recipientId: o.to ?? "")
                     let raw = await e2ee.open(o.envelope, senderId: my)
-                    let p: Opened = inContext(raw, filed: filed, fromDevice: o.envelope?.fromDev) ? raw : .failed
+                    let p: Opened = !isReplay(raw, o.envelope, messageKey: key)
+                        && inContext(raw, filed: filed, fromDevice: o.envelope?.fromDev) ? raw : .failed
                     guard epoch == accountEpoch else { return }
                     opened[key] = p
                     plain = p
@@ -3165,10 +3281,11 @@ final class AppModel: ObservableObject {
     func changeServer(_ input: String) {
         let address = Api.cleanAddress(input)
         guard !address.isEmpty else { showToast("Enter the server address shown on the laptop."); return }
+        if let problem = Api.insecureAddressProblem(address) { showToast(problem); return } // Night 3 (SEC4)
         run { [self] in
-            let old = api.base
+            // Night 3 (SEC4): checked first, without the session token; only a Hey server gets it, from here on.
+            _ = try await api.health(at: address)
             api.base = address
-            do { _ = try await api.health() } catch { api.base = old; throw error }
             server = address
             defaults.set(address, forKey: PrefKey.server)
             liveSocket.restart()

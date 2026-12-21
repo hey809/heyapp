@@ -285,9 +285,9 @@ final class SessionTests: XCTestCase {
         XCTAssertFalse(ChatContext.agrees(inFamily, with: .group("work")), "moved between groups")
         XCTAssertFalse(ChatContext.agrees(inFamily, with: .direct(recipientId: "bob")), "a group message moved into a 1:1 chat")
 
-        // a client from before night 2 seals neither: accepted anywhere, as before
-        XCTAssertTrue(ChatContext.agrees(base, with: .direct(recipientId: "bob")))
-        XCTAssertTrue(ChatContext.agrees(base, with: .group("family")))
+        // Night 3 (S6): one that seals neither is refused everywhere (it used to be accepted anywhere)
+        XCTAssertFalse(ChatContext.agrees(base, with: .direct(recipientId: "bob")))
+        XCTAssertFalse(ChatContext.agrees(base, with: .group("family")))
     }
 
     func testTheContextFieldsAreOptionalOnTheWire() throws {
@@ -394,25 +394,15 @@ final class SessionTests: XCTestCase {
     /// Once a sending device has been seen sealing `to` / `g`, a message from it WITHOUT them, sealed at or after that
     /// time, can't be genuine: the server can't strip a sealed field, so it would be a message with no context passed
     /// off as new. Devices never seen sending a context are still accepted (clients from before night 2).
-    func testAContextLessMessageFromADeviceThatSendsContextIsRefused() {
-        let withCtx = ChatContext.direct(recipientId: "bob").sealed(into: Plain(t: "text", text: "a", sentAt: 1_000))
-        let noCtx = { (t: Int64) in Plain(t: "text", text: "b", sentAt: t) }
-        // never seen with a context: accepted, nothing to remember
-        XCTAssertEqual(ChatContext.judge(noCtx(5_000), filed: .direct(recipientId: "bob"), deviceSince: nil),
-                       .init(shown: true, since: nil))
-        // first context seen: shown, and the time is remembered
-        XCTAssertEqual(ChatContext.judge(withCtx, filed: .direct(recipientId: "bob"), deviceSince: nil),
-                       .init(shown: true, since: 1_000))
-        // an earlier context lowers the remembered time
-        XCTAssertEqual(ChatContext.judge(withCtx, filed: .direct(recipientId: "bob"), deviceSince: 3_000),
-                       .init(shown: true, since: 1_000))
-        // a context-less message from before that time: an old client's message, shown
-        XCTAssertEqual(ChatContext.judge(noCtx(999), filed: .group("family"), deviceSince: 1_000), .init(shown: true, since: 1_000))
-        // at or after it: refused
-        XCTAssertEqual(ChatContext.judge(noCtx(1_000), filed: .group("family"), deviceSince: 1_000), .init(shown: false, since: 1_000))
-        XCTAssertEqual(ChatContext.judge(noCtx(9_000), filed: .direct(recipientId: "bob"), deviceSince: 1_000), .init(shown: false, since: 1_000))
-        // a context for another chat: refused, but the device still counts as one that sends contexts
-        XCTAssertEqual(ChatContext.judge(withCtx, filed: .direct(recipientId: "carol"), deviceSince: nil), .init(shown: false, since: 1_000))
+    /// Night 3 (S6): the context is required — a message with neither field opens nowhere, whoever sent it and when.
+    func testAContextLessMessageIsRefusedEverywhere() {
+        let noCtx = Plain(t: "text", text: "yes, I agree", sentAt: 1_000)
+        XCTAssertFalse(ChatContext.agrees(noCtx, with: .direct(recipientId: "bob")))
+        XCTAssertFalse(ChatContext.agrees(noCtx, with: .group("family")))
+        var both = ChatContext.direct(recipientId: "bob").sealed(into: noCtx)
+        both.g = "family"
+        XCTAssertFalse(ChatContext.agrees(both, with: .direct(recipientId: "bob")), "both fields: refused")
+        XCTAssertFalse(ChatContext.agrees(both, with: .group("family")))
     }
 
     func testTheDeviceContextTimesAreKeptWithTheKeysAndForgottenWithThem() throws {
