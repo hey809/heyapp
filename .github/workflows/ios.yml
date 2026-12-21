@@ -113,14 +113,19 @@ jobs:
           echo "name=$NAME" >> "$GITHUB_OUTPUT"
 
       - name: Compile for the Simulator
+        # Night 3 (CI time): ONE build, for the simulator the tests run on, app and unit tests together
+        # (build-for-testing). It used to be a generic build (every simulator architecture) followed by `test`, which
+        # compiled the app a second time for the concrete device inside the unit-test step (4 min on the 21 Dec run,
+        # simulator boot included) on a 10x-billed Mac. The unit tests below run on this build (test-without-building).
         run: |
           set -o pipefail
           xcodebuild \
             -project Hey.xcodeproj -scheme Hey -configuration Debug \
-            -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
+            -sdk iphonesimulator \
+            -destination "platform=iOS Simulator,name=${{ steps.sim.outputs.name }}" \
             -clonedSourcePackagesDirPath "$SPM_DIR" \
             CODE_SIGNING_ALLOWED=NO \
-            build 2>&1 | tee build.log | grep -E "error:|BUILD (SUCCEEDED|FAILED)" || true
+            build-for-testing 2>&1 | tee build.log | grep -E "error:|BUILD (SUCCEEDED|FAILED)" || true
           # Warnings into the log as well, grouped — artifacts may be unreachable for whoever is reading.
           echo "::group::Compiler warnings ($(grep -c 'warning:' build.log || true) lines)"
           grep -E "warning:" build.log | sed -E "s#.*/ios/##" | sort -u | head -300 || true
@@ -136,30 +141,14 @@ jobs:
             -destination "platform=iOS Simulator,name=${{ steps.sim.outputs.name }}" \
             -clonedSourcePackagesDirPath "$SPM_DIR" \
             CODE_SIGNING_ALLOWED=NO \
-            test 2>&1 | tee test.log | grep -E "error:|Test Case .* (passed|failed)|Executed .* tests|TEST (SUCCEEDED|FAILED)" || true
-          grep -q "TEST SUCCEEDED" test.log
+            test-without-building 2>&1 | tee test.log | grep -E "error:|Test Case .* (passed|failed)|Executed .* tests|TEST (EXECUTE )?(SUCCEEDED|FAILED)" || true
+          # test-without-building ends "** TEST EXECUTE SUCCEEDED **" (plain `test` said "** TEST SUCCEEDED **").
+          grep -qE "TEST (EXECUTE )?SUCCEEDED" test.log
 
-      - name: Screenshots in the simulator
-        # tools/ios-screens.sh: install the simulator build, launch it, capture the screen at the default and
-        # the largest text size. Printed into the log too (base64 between markers). Never fails the job.
-        if: success()
-        run: |
-          bash ../tools/ios-screens.sh "${{ steps.sim.outputs.name }}" || true
-          # Shrunk to a 600 px-wide JPEG and wrapped at 76 columns: a full-size PNG as one base64 line is several MB,
-          # and GitHub drops a log line that long (first run, 19 Dec).
-          for f in screens/*.png; do
-            [ -f "$f" ] || continue
-            j="${f%.png}.jpg"; sips -Z 1300 -s format jpeg -s formatOptions 70 "$f" --out "$j" >/dev/null 2>&1 || continue
-            echo "=====SHOT $(basename "$j")====="; base64 -b 76 -i "$j"; echo "=====END====="
-          done
-
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: success()
-        with:
-          name: ios-screenshots
-          path: ios/screens/
-          if-no-files-found: ignore
-          retention-days: 14
+      # Night 3: the launch-only screenshots (tools/ios-screens.sh: launch at the default and the largest text size) are
+      # no longer taken here. They cost ~4 minutes of a 10x-billed Mac per run, mostly waiting for the simulator, and the
+      # walk below now covers both: its first shot is the launch screen, and testSignUpLargestText walks the main
+      # screens at the largest accessibility size (screenshots ending in -xxxl). The script stays in tools/.
 
       # ---- The sign-up walk: a real account made in the simulator against a throwaway server on this Mac ----
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
@@ -193,6 +182,8 @@ jobs:
       - name: Sign-up walk (XCUITest) with screenshots
         # HeyUITests/SignUpWalkTests.swift. Its screenshots are exported from the result bundle and printed into
         # the log like the launch shots. Informational for now: a failing walk does not fail the job.
+        # Two test methods (night 3): testSignUpAndMessageYourself (the full walk, now with more screens for the UI team)
+        # and then testSignUpLargestText (a second account at Accessibility XXXL; screenshots walk-1NN-…-xxxl).
         if: success()
         continue-on-error: true
         run: |
@@ -291,6 +282,17 @@ jobs:
             echo "(no stall sample: walk.log never went quiet for 45 s while Hey was running)"
           fi
           grep -q "TEST SUCCEEDED" walk.log
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        # The walk's screenshots as files (full size PNG plus the JPEGs printed into the log), both test methods.
+        if: always()
+        with:
+          name: ios-walk-screenshots
+          path: |
+            ios/walkshots/*.png
+            ios/walkshots/*.jpg
+          if-no-files-found: ignore
+          retention-days: 14
 
       - name: Show the errors plainly
         if: failure()

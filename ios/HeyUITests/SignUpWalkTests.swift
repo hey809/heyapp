@@ -15,9 +15,20 @@ import XCTest
 /// the reply to open on this phone, then visits the profile, locks and unlocks Hey with the PIN, and signs out.
 /// Those steps are softer still: a missing control is a "missing-…" screenshot and a "WALK MISSING" line in the log
 /// (summed up at the end), never a test failure. Only the app no longer running (a crash) fails the test.
+///
+/// Night 3 (for the UI team, who see the redesign only through these screenshots): the walk also asks Meera for a longer
+/// conversation (~15 messages: long, emoji-only, links, Hindi — e2e_peer.py BURST), long-presses a bubble, opens the
+/// attachment sheet, the chat's ⋮ and the Line page, Group info, Edit profile, My code, every Settings row's first
+/// screen, and the Log in screen after signing out. All of it soft. `testSignUpLargestText` then signs a second
+/// account up at the largest accessibility text size and screenshots the main screens again (names end in -xxxl,
+/// numbered from 101 so they sort after the first walk).
 final class SignUpWalkTests: XCTestCase {
     private var app: XCUIApplication!
     private var step = 0
+    /// Appended to every screenshot name ("-xxxl" in the large-text walk).
+    private var suffix = ""
+    /// The large-text walk: a missing control during sign-up is a soft miss there too, not a failed test.
+    private var lenient = false
 
     override func setUp() {
         continueAfterFailure = true
@@ -145,6 +156,7 @@ final class SignUpWalkTests: XCTestCase {
             let quoted = element(containing: "Quote check", wait: 12) != nil
             shot("quote-check")
             print("WALK NOTE: quote-check: a message containing double quotes \(quoted ? "IS" : "is NOT") in the accessibility tree")
+            walkChatExtras()
             backToTabs()
         } else {
             soft("peer-chat")
@@ -156,8 +168,36 @@ final class SignUpWalkTests: XCTestCase {
         backToTabs()
 
         if halted() { return }
+        // 4c. The chat list with everything in it: Meera, Kiran (unread follow-ups), Message yourself, CI group.
+        openTab("Chats")
+        shot("chats-list-full")
+
+        if halted() { return }
         // 5. My profile.
-        if openMenuItem("My profile", step: "my-profile") { sleep(2); shot("my-profile"); backToTabs() }
+        if openMenuItem("My profile", step: "my-profile") {
+            sleep(2)
+            shot("my-profile")
+            if let edit = find(["Edit profile"], wait: 4) {
+                edit.tap()
+                sleep(2)
+                shot("edit-profile")
+                hideKeyboard()
+                app.swipeUp()
+                usleep(600_000)
+                shot("edit-profile-2")
+                softTap(["Back"], "back-from-edit-profile", shotAfter: false)
+            } else { soft("edit-profile") }
+            app.swipeUp()
+            usleep(600_000)
+            shot("my-profile-2")
+            backToTabs()
+        }
+
+        if halted() { return }
+        // 5b. My code (Invite code & QR), then every Settings row's first screen.
+        if openMenuItem("Invite code & QR", step: "my-code") { sleep(2); shot("my-code"); backToTabs() }
+        walkSettingsSections()
+        backToTabs()
 
         if halted() { return }
         // 6. Lock and unlock: App lock ▸ Immediately, leave Hey, come back, type the PIN.
@@ -202,6 +242,7 @@ final class SignUpWalkTests: XCTestCase {
                 sleep(4)
                 shot("signed-out")
                 if find(["Create account", "Log in"], wait: 8) == nil { soft("welcome-after-sign-out") }
+                walkSignedOut()
             } else { soft("sign-out") }
         }
 
@@ -241,6 +282,242 @@ final class SignUpWalkTests: XCTestCase {
         shot("group-chat")
         if softType(into: "Message", "Hello CI group, this is the CI iPhone") { softTap(["Send"], "group-sent") }
         if element(containing: "Meera here in CI group", wait: 30) != nil { shot("group-reply") } else { soft("group-reply-not-shown") }
+        if halted() { return }
+        // Group info, from the group chat's ⋮.
+        hideKeyboard()
+        if let more = find(["More options"], wait: 4) {
+            more.tap()
+            sleep(1)
+            if let info = find(["Group info"], wait: 3) {
+                info.tap()
+                sleep(2)
+                shot("group-info")
+                app.swipeUp()
+                usleep(600_000)
+                shot("group-info-2")
+            } else { soft("group-info"); closeMenu() }
+        } else { soft("group-menu") }
+    }
+
+    /// In Meera's chat, after her reply: a longer conversation (she sends ~15 messages when asked "more please"), the
+    /// long-press menu on a bubble, the attachment sheet, the chat's ⋮ and the Line & security code page.
+    private func walkChatExtras() {
+        if halted() { return }
+        print("WALK NOTE: chat extras: a longer conversation, message menu, attach sheet, chat menu, Line page")
+        if softType(into: "Message", "Send more please") { softTap(["Send"], "burst-sent", shotAfter: false) }
+        hideKeyboard()
+        if element(containing: "end of the burst", wait: 40) != nil { sleep(1); shot("peer-chat-many") } else { soft("burst-not-shown") }
+        if halted() { return }
+        app.swipeDown()
+        usleep(700_000)
+        shot("peer-chat-scrolled-up")
+        app.swipeDown()
+        usleep(700_000)
+        shot("peer-chat-scrolled-up-2")
+        app.swipeUp(); app.swipeUp(); app.swipeUp()
+        usleep(700_000)
+
+        if halted() { return }
+        // Long-press a bubble: its menu (Pin, Copy, What the server sees, Report…). A tap on the dimmed background closes it.
+        if let bubble = element(containing: "end of the burst", wait: 3) ?? element(containing: "reply from Meera", wait: 3) {
+            bubble.press(forDuration: 1.2)
+            sleep(1)
+            shot("message-menu")
+            closeMenu()
+        } else { soft("message-long-press") }
+
+        if halted() { return }
+        if let attach = find(["Attach"], wait: 4) {
+            attach.tap()
+            sleep(2)
+            shot("attach-sheet")
+            dismissSheet()
+        } else { soft("attach") }
+
+        if halted() { return }
+        hideKeyboard()
+        if let more = find(["More options"], wait: 4) {
+            more.tap()
+            sleep(1)
+            shot("chat-menu")
+            if let line = find(["Line & security code"], wait: 3) {
+                line.tap()
+                sleep(2)
+                shot("line-page")
+                app.swipeUp()
+                usleep(600_000)
+                shot("line-page-2")
+                softTap(["Back"], "back-from-line", shotAfter: false)
+            } else { soft("line-page"); closeMenu() }
+        } else { soft("chat-menu") }
+    }
+
+    /// Settings: the top level in four scroll positions, then the first screen of each row, each from a freshly opened
+    /// Settings (so nothing depends on where Back leaves the scroll position).
+    private func walkSettingsSections() {
+        if halted() { return }
+        if openMenuItem("Settings", step: "settings-all") {
+            sleep(2)
+            shot("settings-all")
+            for i in 2...4 { app.swipeUp(); usleep(600_000); shot("settings-all-\(i)") }
+        }
+        backToTabs()
+        for title in ["Verification", "Invite code & QR", "Linked devices", "Privacy & encryption", "Scheduled messages", "About Hey"] {
+            if halted() { return }
+            let slug = slugOf(title)
+            guard openMenuItem("Settings", step: "settings-for-\(slug)") else { backToTabs(); continue }
+            sleep(2)
+            if let row = scrollTo(prefix: title) {
+                row.tap()
+                sleep(2)
+                shot("settings-\(slug)")
+                if title == "Privacy & encryption" {
+                    for i in 2...3 { app.swipeUp(); usleep(600_000); shot("settings-\(slug)-\(i)") }
+                }
+                dismissSheet()
+            } else { soft("settings-\(slug)") }
+            backToTabs()
+        }
+    }
+
+    /// After signing out: the Log in screen, and back to the welcome screen.
+    private func walkSignedOut() {
+        if halted() { return }
+        guard let login = find(["Log in"], wait: 5) else { soft("log-in"); return }
+        login.tap()
+        sleep(2)
+        shot("log-in")
+        hideKeyboard()
+        if find(["Create account"], wait: 2) == nil { softTap(["Back"], "back-from-log-in", shotAfter: false) }
+        sleep(1)
+        shot("welcome-again")
+    }
+
+    // MARK: - the walk again, at the largest accessibility text size
+
+    /// A second account, signed up at Accessibility XXXL (the largest Dynamic Type size), and the main screens again.
+    /// Runs after testSignUpAndMessageYourself (XCTest runs a class's tests in alphabetical order), which ends signed
+    /// out. No peers here; everything is soft.
+    func testSignUpLargestText() {
+        lenient = true
+        suffix = "-xxxl"
+        step = 100
+        app.terminate()
+        app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+        app.launch()
+        sleep(2)
+        shot("launch")
+        if find(["Create account"], wait: 5) == nil {
+            // The first walk left Hey somewhere else: back to the welcome screen, or sign out.
+            print("WALK NOTE: xxxl: not on the welcome screen at launch; trying Back, then Sign out")
+            if let back = find(["Back"], wait: 2) { back.tap(); sleep(1) }
+            else if app.tabBars.buttons["Chats"].firstMatch.exists { signOut(step: "xxxl-pre-sign-out") }
+        }
+        if find(["Log in"], wait: 3) != nil {
+            softTap(["Log in"], "log-in")
+            hideKeyboard()
+            if find(["Create account"], wait: 2) == nil { softTap(["Back"], "back-from-log-in", shotAfter: false) }
+        }
+
+        tap(["Create account"], "welcome")
+        type(into: "Phone number", "9000000003")
+        tickTerms()
+        shot("phone-filled")
+        tap(["Continue"], "phone")
+        tap(["Fill in", "Skip for now"], "code", wait: 15)
+        type(into: "Full name", "Ravi Large")
+        type(into: "Username", "ravi_xl_ci")
+        tap(["Date of birth, required"], "dob")
+        dismissKeyboard()
+        shot("profile-filled")
+        tap(["Continue"], "profile")
+        tap(["Verify later", "Not now", "Skip for now"], "face", wait: 15)
+        tap(["Verify later", "Not now", "Skip for now"], "id", wait: 10)
+        enterPin("1357")
+        tap(["Continue"], "pin-1")
+        enterPin("1357")
+        tap(["Save PIN", "Continue"], "pin-2")
+        tap(["Not now"], "notifications", wait: 10)
+        shot("chats")
+
+        for tab in ["Groups", "People", "Calls", "Chats"] {
+            if halted() { break }
+            openTab(tab)
+            shot("tab-\(tab.lowercased())")
+        }
+        if !halted() {
+            softTap(["New chat"], "new-chat")
+            softTap(["Message yourself"], "message-yourself")
+            if softType(into: "Message", "Checking large text: this bubble should wrap, not clip.") { softTap(["Send"], "chat-sent") }
+            hideKeyboard()
+            backToTabs()
+        }
+        if !halted(), openMenuItem("My profile", step: "my-profile") {
+            sleep(2)
+            shot("my-profile")
+            softTap(["Edit profile"], "edit-profile")
+            backToTabs()
+        }
+        if !halted(), openMenuItem("Invite code & QR", step: "my-code") { sleep(2); shot("my-code"); backToTabs() }
+        if !halted(), openMenuItem("Settings", step: "settings") {
+            sleep(2)
+            shot("settings")
+            app.swipeUp()
+            usleep(600_000)
+            shot("settings-2")
+            if let p = scrollTo(prefix: "Privacy & encryption") { p.tap(); sleep(2); shot("settings-privacy-encryption") }
+            else { soft("settings-privacy-encryption") }
+        }
+        backToTabs()
+        // Signed out again, so the simulator is left as the first walk found it.
+        if !halted() { signOut(step: "sign-out") }
+
+        if halted() { return }
+        print("WALK SUMMARY (xxxl): " + (missing.isEmpty ? "every step found its control" : "missing: " + missing.joined(separator: ", ")))
+        XCTAssertEqual(app.state, .runningForeground, "Hey is not running at the end of the large-text walk (crash?)")
+    }
+
+    /// Settings ▸ Sign out ▸ confirm, softly.
+    private func signOut(step name: String) {
+        backToTabs()
+        guard openMenuItem("Settings", step: "settings-for-\(name)") else { return }
+        sleep(2)
+        guard let out = scrollTo(prefix: "Sign out") else { soft(name); return }
+        out.tap()
+        sleep(1)
+        let confirm = app.alerts.buttons["Sign out"].firstMatch
+        if confirm.waitForExistence(timeout: 4) { confirm.tap() } else { soft("\(name)-confirm-button") }
+        sleep(4)
+        shot("signed-out")
+    }
+
+    /// Closes an open menu or context menu: a tap on the dimmed background, high up, away from every control.
+    private func closeMenu() {
+        if stalledAt != nil { return }
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.03)).tap()
+        sleep(1)
+    }
+
+    /// Closes a sheet (heySheet: medium/large detents) or an alert, if one is up: an alert's OK/Close/Done, else the
+    /// sheet's dimmed-background region, else a drag down from the sheet's top edge. Does nothing on a plain screen.
+    private func dismissSheet() {
+        if stalledAt != nil { return }
+        for b in ["OK", "Close", "Done", "Cancel"] {
+            let e = app.alerts.buttons[b].firstMatch
+            if e.exists && e.isHittable { e.tap(); sleep(1); return }
+        }
+        let region = app.buttons["PopoverDismissRegion"].firstMatch
+        if region.exists && region.isHittable { region.tap(); sleep(1); return }
+        if app.sheets.count > 0 || app.otherElements["PopoverDismissRegion"].firstMatch.exists {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.56))
+                .press(forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.98)))
+            sleep(1)
+        }
+    }
+
+    private func slugOf(_ title: String) -> String {
+        let s = title.lowercased().map { $0.isLetter || $0.isNumber ? $0 : "-" }
+        return String(s).split(separator: "-").joined(separator: "-")
     }
 
     /// Switches tab through the tab bar itself (not any element labelled like the tab), keyboard out of the way first.
@@ -502,7 +779,7 @@ final class SignUpWalkTests: XCTestCase {
     private func shot(_ name: String) {
         step += 1
         let a = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
-        a.name = String(format: "%02d-%@", step, name)
+        a.name = String(format: "%02d-%@%@", step, name, suffix)
         a.lifetime = .keepAlways
         add(a)
     }
@@ -529,7 +806,14 @@ final class SignUpWalkTests: XCTestCase {
 
     /// Taps the first of `labels` that appears, then screenshots the next screen as `after`.
     private func tap(_ labels: [String], _ after: String, wait: TimeInterval = 8) {
-        guard let e = find(labels, wait: wait) else {
+        var found = find(labels, wait: wait)
+        if found == nil && lenient && stalledAt == nil {
+            // At the largest text size the button may be below the fold.
+            app.swipeUp()
+            found = find(labels, wait: 3)
+        }
+        guard let e = found else {
+            if lenient { soft(after); return }
             shot("missing-\(after)")
             XCTFail("No \(labels) on screen for step \(after)")
             return
@@ -552,6 +836,7 @@ final class SignUpWalkTests: XCTestCase {
             }
             usleep(400_000)
         }
+        if lenient { soft("field-\(label.lowercased().replacingOccurrences(of: " ", with: "-"))"); return }
         shot("missing-field-\(label.lowercased().replacingOccurrences(of: " ", with: "-"))")
         XCTFail("No field \(label)")
     }
@@ -560,7 +845,10 @@ final class SignUpWalkTests: XCTestCase {
     private func tickTerms() {
         let q = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'I agree to the'"))
         let e = q.firstMatch
-        guard e.waitForExistence(timeout: 5) else { shot("missing-terms"); XCTFail("No Terms checkbox"); return }
+        guard e.waitForExistence(timeout: 5) else {
+            if lenient { soft("terms"); return }
+            shot("missing-terms"); XCTFail("No Terms checkbox"); return
+        }
         dismissKeyboard()
         e.coordinate(withNormalizedOffset: CGVector(dx: 0.0, dy: 0.5)).withOffset(CGVector(dx: 14, dy: 0)).tap()
         sleep(1)
@@ -569,7 +857,10 @@ final class SignUpWalkTests: XCTestCase {
     private func enterPin(_ pin: String) {
         for d in pin {
             let key = app.buttons[String(d)].firstMatch
-            if key.waitForExistence(timeout: 8) { key.tap() } else { shot("missing-pin-key"); XCTFail("No PIN key \(d)"); return }
+            if key.waitForExistence(timeout: 8) { key.tap() } else {
+                if lenient { soft("pin-key-\(d)"); return }
+                shot("missing-pin-key"); XCTFail("No PIN key \(d)"); return
+            }
         }
         shot("pin-entered")
     }

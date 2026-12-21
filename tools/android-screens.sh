@@ -12,6 +12,12 @@
 # @peer_accepts and connects, opens the chat, sends a message and screenshots the peer's sealed reply; then the
 # profile, settings, locking and unlocking with the PIN, and signing out. A control that is not on screen costs
 # one "missing-…" screenshot and a line in the summary at the end; the walk carries on.
+#
+# Night 3 (the UI team sees the redesign only through these): also a longer conversation (Meera sends ~15 messages
+# when asked "more please": long, emoji-only, links, Hindi — e2e_peer.py BURST), the long-press menu on a bubble, the
+# attachment sheet, the chat's ⋮ and the Line page, Group info, the full chat list, Edit profile, My code, Settings in
+# four scroll positions and the first screen of each of its rows, then a second pass over the main screens at font
+# scale 1.3 (names end in -large), and after signing out the Log in screen (also at 1.3). Same soft-miss model.
 
 set -u
 OUT=screens
@@ -111,9 +117,12 @@ PY
 ui() { python3 "$UIPY" "$@"; }
 
 n=0
+# Name suffix for a second pass (the large-text pass sets SFX=-large): every screenshot and missing- line of that pass
+# carries it, so the UI team can put "tab-chats" and "tab-chats-large" side by side.
+SFX=""
 shot() {
   n=$((n + 1))
-  local name; name=$(printf '%02d-%s' "$n" "$1")
+  local name; name=$(printf '%02d-%s%s' "$n" "$1" "$SFX")
   sleep "${2:-3}"
   adb exec-out screencap -p > "$OUT/$name.png" 2>/dev/null && log "captured $name"
   adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1 && adb pull /sdcard/ui.xml "$OUT/$name.xml" >/dev/null 2>&1
@@ -221,7 +230,7 @@ walk_summary() {
 
 # ---- forgiving steps: a missing control = a "missing-<name>" screenshot + a line in the summary, never a stop ----
 MISSING=""
-missing() { log "MISSING: $1"; MISSING="$MISSING $1"; shot "missing-$1" 1; }
+missing() { log "MISSING: $1$SFX"; MISSING="$MISSING $1$SFX"; shot "missing-$1" 1; }
 step() { tap_text "$2" || { missing "$1"; return 1; }; }
 back() { adb shell input keyevent KEYCODE_BACK; sleep "${1:-2}"; }
 hide_keyboard() { adb shell dumpsys input_method | grep -q 'mInputShown=true' && adb shell input keyevent KEYCODE_BACK; sleep 1; }
@@ -244,6 +253,25 @@ step_scroll() {
   missing "$1"; return 1
 }
 
+# Swipe the content down by about half a screen (back up a scrolling screen, older messages in a chat).
+swipe_down() {
+  local size w h
+  size=$(adb shell wm size 2>/dev/null | grep -oE '[0-9]+x[0-9]+' | tail -1)
+  w=${size%x*}; h=${size#*x}; [ -n "$w" ] && [ -n "$h" ] || { w=1080; h=1920; }
+  adb shell input swipe $((w / 2)) $((h / 3)) $((w / 2)) $((h * 5 / 6)) 300; sleep 1
+}
+
+# Long-press the LAST node matching the regex (in a chat: the newest bubble that matches). Returns 1 if none.
+long_press() {
+  local coords
+  adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1 || return 1
+  coords=$(adb exec-out cat /sdcard/ui.xml 2>/dev/null | ui last "$1")
+  [ -n "$coords" ] || { log "no element matching /$1/ to long-press"; return 1; }
+  log "long-press /$1/ at $coords"
+  # shellcheck disable=SC2086
+  adb shell input swipe $coords $coords 1000
+}
+
 # Taps the LAST node matching the regex: a confirm dialog's button comes after the row that opened it.
 tap_last() {
   local re="$1" coords
@@ -258,6 +286,22 @@ tap_last() {
 on_screen() {
   adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1 || return 1
   adb exec-out cat /sdcard/ui.xml 2>/dev/null | ui has "$1"
+}
+
+# The lock screen, if it is up (a configuration change such as the font scale can bring it back): type the PIN.
+unlock_if_locked() {
+  on_screen '^enter your pin$' || return 0
+  log "lock screen is up; unlocking with the PIN"
+  for d in 1 3 5 7; do tap_last "^$d\$"; done
+  on_screen '^enter your pin$' && tap_text '^unlock$'
+  sleep 2
+}
+
+# ⋮ on the current tab, then one of its items. $1 = step name, $2 = item regex.
+menu_item() {
+  step "menu-for-$1" '^more options$' || return 1
+  sleep 1
+  step "$1" "$2"
 }
 
 # Other people: server/tools/e2e_peer.py runs two scripted users on the CI server. @peer_asks has asked this user to
@@ -310,6 +354,11 @@ group_walk() {
       for i in 1 2 3 4 5 6 7 8; do on_screen 'Meera here in CI group' && break; sleep 3; done
       if on_screen 'Meera here in CI group'; then shot group-reply 1; else missing group-reply-not-shown; fi
     fi
+    # Group info, from the group chat's ⋮.
+    if step group-menu '^more options$'; then
+      sleep 1
+      if step group-info '^group info$'; then shot group-info 3; swipe_up; shot group-info-2 1; back; fi
+    fi
   fi
 }
 
@@ -343,6 +392,7 @@ peer_walk() {
       for i in 1 2 3 4 5 6; do on_screen 'reply from Meera' && break; sleep 3; done
       if on_screen 'reply from Meera'; then shot peer-chat-reply 1; else missing peer-reply-not-shown; fi
       quote_probe
+      chat_extras_walk
     fi
   else
     missing peer-chat
@@ -350,9 +400,25 @@ peer_walk() {
   to_tabs
   group_walk
   to_tabs
-  # 5. My profile.
-  if step menu-for-profile '^more options$'; then sleep 1; step my-profile '^my profile$' && shot my-profile 3; fi
+  # The chat list with everything in it: Meera, Kiran (unread follow-ups), Message yourself, CI group.
+  step chats-tab-full '^chats$' && shot chats-list-full 3
   to_tabs
+  # 5. My profile.
+  if step menu-for-profile '^more options$'; then
+    sleep 1
+    if step my-profile '^my profile$'; then
+      shot my-profile 3
+      # Edit profile (a button on My profile; its ⋮ has it too), then the rest of My profile.
+      if step edit-profile '^edit profile$'; then shot edit-profile 3; hide_keyboard; swipe_up; shot edit-profile-2 1; back; fi
+      on_screen '^edit profile$' && { swipe_up; shot my-profile-2 1; }
+    fi
+  fi
+  to_tabs
+  # My code (Invite code & QR), from the ⋮.
+  menu_item my-code '^invite code & qr$|^my code$|^invite code' && shot my-code 3
+  to_tabs
+  settings_sections
+  large_text_pass
   # 6. Lock and unlock: App lock ▸ Immediately, leave the app, come back, type the PIN.
   if step menu-for-lock '^more options$'; then
     sleep 1
@@ -390,6 +456,126 @@ peer_walk() {
       fi
     fi
   fi
+  signed_out_walk
+}
+
+# After sign-out: the Log in screen, then welcome and Log in again at font scale 1.3.
+signed_out_walk() {
+  on_screen '^create account$|^log in$' || { log "not on the welcome screen; no signed-out screens"; return; }
+  if step log-in '^log in$'; then
+    shot log-in 3
+    hide_keyboard
+    on_screen '^create account$' || back
+  fi
+  adb shell settings put system font_scale 1.3 >/dev/null 2>&1; sleep 4
+  SFX=-large
+  shot welcome 2
+  if step log-in '^log in$'; then shot log-in 3; hide_keyboard; on_screen '^create account$' || back; fi
+  SFX=""
+  adb shell settings put system font_scale 1.0 >/dev/null 2>&1; sleep 2
+}
+
+# In Meera's chat, after her reply: a longer conversation (she sends ~15 messages when asked "more please":
+# long, emoji-only, links, Hindi, line breaks — server/tools/e2e_peer.py BURST), the message long-press menu, the
+# attachment sheet, the chat's ⋮ menu and the Line & security code page. Each step is soft.
+chat_extras_walk() {
+  log "chat extras: a longer conversation, message menu, attach sheet, chat menu, Line page"
+  if step burst-message-field '^message$'; then
+    adb shell input text 'Send%smore%splease'
+    step burst-send '^send'
+    hide_keyboard
+    for i in 1 2 3 4 5 6 7 8 9 10 11 12; do on_screen 'end of the burst' && break; sleep 3; done
+    if on_screen 'end of the burst'; then shot peer-chat-many 1; else missing burst-not-shown; fi
+    swipe_down; shot peer-chat-scrolled-up 1
+    swipe_down; shot peer-chat-scrolled-up-2 1
+    swipe_up; swipe_up; swipe_up
+  fi
+  # Long-press a bubble: its menu (Pin, Copy, What the server sees, Report…).
+  if long_press 'end of the burst|reply from Meera|Quote check'; then
+    shot message-menu 2
+    back 1
+  else
+    missing message-long-press
+  fi
+  in_meera_chat || return
+  if step attach '^attach$'; then shot attach-sheet 2; back 1; fi
+  in_meera_chat || return
+  if step chat-menu '^more options$'; then
+    shot chat-menu 1
+    if step line-page '^line & security code$|security code'; then shot line-page 3; swipe_up; shot line-page-2 1; back; fi
+  fi
+}
+
+# True if Meera's chat is open (its composer is on screen); otherwise reopens it from the chat list.
+in_meera_chat() {
+  on_screen '^message$' && return 0
+  log "not in Meera's chat any more; reopening it"
+  to_tabs
+  step chats-tab-reopen '^chats$' && sleep 1
+  tap_text "^$PEER_A_NAME" && sleep 3
+  on_screen '^message$' || { missing meera-chat-reopen; return 1; }
+}
+
+# Settings: the top level in three scroll positions, then the first screen of each section's rows. Each row is opened
+# from a freshly opened Settings (the walk does not rely on where BACK leaves the scroll position).
+open_settings() {
+  to_tabs
+  menu_item "settings-for-$1" '^settings$'
+}
+settings_sections() {
+  log "settings: every section's first level"
+  if open_settings top; then
+    shot settings-all 3
+    swipe_up; shot settings-all-2 1
+    swipe_up; shot settings-all-3 1
+    swipe_up; shot settings-all-4 1
+  fi
+  local label slug
+  for label in 'Invite code & QR' 'Linked devices' 'Verification' 'Privacy & encryption' 'Flip to hide' 'Blocked people' 'Scheduled messages'; do
+    slug=$(echo "$label" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9]+/-/g; s/-$//')
+    open_settings "$slug" || continue
+    sleep 1
+    if step_scroll "settings-$slug" "^$label\$"; then
+      shot "settings-$slug" 3
+      if [ "$slug" = privacy-encryption ]; then swipe_up; shot "settings-$slug-2" 1; swipe_up; shot "settings-$slug-3" 1; fi
+    fi
+  done
+  to_tabs
+}
+
+# Large text: font scale 1.3 and a second look at the main screens (names end in -large), then back to 1.0.
+# Changing the font scale recreates the activity; Hey may come back on its lock screen, which is unlocked with the PIN.
+large_text_pass() {
+  log "large text: font scale 1.3, a second pass over the main screens"
+  adb shell settings put system font_scale 1.3 >/dev/null 2>&1; sleep 4
+  SFX=-large
+  unlock_if_locked
+  to_tabs
+  local tab lc
+  for tab in Chats Groups People Calls; do
+    lc=$(echo "$tab" | tr '[:upper:]' '[:lower:]')
+    step "tab-$lc" "^$tab\$" && shot "tab-$lc" 2
+  done
+  step chats-tab '^chats$' && sleep 1
+  if step peer-chat "^$PEER_A_NAME"; then shot peer-chat 3; hide_keyboard; fi
+  to_tabs
+  if step groups-tab '^groups$'; then sleep 1; step group-chat '^CI group$' && shot group-chat 3; fi
+  to_tabs
+  if menu_item my-profile '^my profile$'; then
+    shot my-profile 3
+    step edit-profile '^edit profile$' && shot edit-profile 3
+  fi
+  to_tabs
+  menu_item my-code '^invite code & qr$|^my code$|^invite code' && shot my-code 3
+  to_tabs
+  if menu_item settings '^settings$'; then shot settings 3; swipe_up; shot settings-2 1; fi
+  to_tabs
+  step chats-tab-new '^chats$' && sleep 1
+  step new-chat '^new chat$' && shot new-chat 2
+  to_tabs
+  SFX=""
+  adb shell settings put system font_scale 1.0 >/dev/null 2>&1; sleep 4
+  unlock_if_locked
 }
 
 adb shell am start -W -n "$PKG/.MainActivity" >/dev/null 2>&1

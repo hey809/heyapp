@@ -190,6 +190,37 @@ def call(server: str, method: str, path: str, body: dict | None = None, token: s
     return json.loads(raw) if raw else None
 
 
+# ---- a longer conversation, for the UI team's screenshots -------------------------------------------------------
+
+# When the walk's user writes a message containing BURST_TRIGGER, Meera answers with these, in order, so the chat
+# screenshots show a real conversation: short and long bubbles, an emoji-only one, links, another script, line breaks.
+# No ASCII double quotes (see tick()). The last one is what the walks wait for (BURST_END).
+BURST_TRIGGER = "more please"
+BURST_END = "end of the burst"
+BURST = [
+    "Sure - here is a longer conversation for the screenshots.",
+    "How was your day?",
+    "Mine was busy. We spent the whole morning moving the office to the new floor, and by lunch nobody could find "
+    "the kettle, the spare chargers or the box with the good pens. In the afternoon the network went down twice, so "
+    "we finally sat outside with tea and planned next week on paper instead. Honestly, it was the best meeting we "
+    "have had all month.",
+    "\U0001F600\U0001F389\U0001F44D",
+    "Have a look at this: https://example.com/hey-ci",
+    "Ok",
+    "Line one\nLine two\nLine three",
+    "Did you see the new design?",
+    "Call me at 10:30 tomorrow, or after 6 pm.",
+    "\u2764\ufe0f",
+    "\u0928\u092e\u0938\u094d\u0924\u0947! Hindi text check.",
+    "Let's meet at the caf\u00e9 on Friday.",
+    "One more link: https://example.org/docs?a=1&b=2",
+    "Almost done\u2026",
+    "That's all from Meera - end of the burst.",
+]
+# Kiran's two follow-ups after the greeting: the chat list then shows an unread count, not a single line.
+FOLLOW_UPS = ["Are you free this evening?", "\U0001F44B"]
+
+
 # ---- a scripted person ------------------------------------------------------------------------------------------
 
 
@@ -207,6 +238,8 @@ class Peer:
         self.log_all = log_all
         self.greeted: set[str] = set()
         self.probed: set[str] = set()
+        self.bursts: set[str] = set()             # users this peer has sent the BURST to (once each)
+        self.follow_ups = False                   # peer B sends FOLLOW_UPS after its greeting
         self.groups: dict[str, str] = {}          # group id -> name, groups this peer is a member of
         self.group_seen: set[int] = set()
         self.group_received: list[dict] = []
@@ -463,6 +496,10 @@ class Peer:
                 self.greeted.add(uid)
                 time.sleep(1)
                 self.send_text(uid, f"Hi {c['name'].split(' ')[0]}, it's {self.name.split(' ')[0]}. This message was sealed by the CI peer.")
+                if self.follow_ups:
+                    for t in FOLLOW_UPS:
+                        time.sleep(0.5)
+                        self.send_text(uid, t)
             for text in self.read_new(uid):
                 short = text if len(text) <= 60 else text[:57] + "..."
                 # No ASCII double quotes here: on the 87a0c18 CI run Android's uiautomator dump left out exactly the
@@ -473,6 +510,12 @@ class Peer:
                     self.probed.add(uid)
                     time.sleep(1)
                     self.send_text(uid, 'Quote check: she said "hi" and \'bye\'')
+                if BURST_TRIGGER in text.lower() and uid not in self.bursts and uid not in self.ignore_senders:
+                    self.bursts.add(uid)
+                    self.log(f"sending the {len(BURST)}-message burst")
+                    for t in BURST:
+                        time.sleep(0.4)  # distinct sent_at, so both apps keep the order
+                        self.send_text(uid, t)
         self.group_tick()
 
     def status(self) -> dict:
@@ -509,6 +552,7 @@ def write_status(path: str | None, peers: list[Peer], extra: dict) -> None:
 def pair_up(a: "Peer", b: "Peer") -> None:
     """Peer A answers in groups; neither answers the other (two scripts replying to each other would never stop)."""
     a.group_replies = True
+    b.follow_ups = True
     a.ignore_senders.add(b.user_id)
     b.ignore_senders.add(a.user_id)
 
@@ -568,7 +612,19 @@ def selftest(server: str, phone_base: int) -> bool:
     g_late = [t for s_, t in user.read_group_new(gid) if s_ == a.user_id]
     print(f"selftest: group reply={group_reply}; Kiran read={[r['text'] for r in b_got]}; "
           f"group tamper refused by {len(g_refused)} peer(s), answered={bool(g_late)}")
-    ok = bool(group_reply) and bool(b_got) and len(g_refused) == 2 and not g_late
+    # The burst (BURST_TRIGGER): a reply, then the whole conversation in order; and only once.
+    user.send_text(a.user_id, "Send more please")
+    a.tick(None, asks=False, accepts=True)
+    burst = user.read_new(a.user_id)
+    user.send_text(a.user_id, "Send more please, again")
+    a.tick(None, asks=False, accepts=True)
+    again = user.read_new(a.user_id)
+    burst_ok = (len(burst) == len(BURST) + 1 and burst[0].startswith("Got it - reply from") and burst[1:] == BURST
+                and burst[-1].endswith(BURST_END + ".") and len(again) == 1)
+    follow_ok = got_b[-len(FOLLOW_UPS):] == FOLLOW_UPS
+    print(f"selftest: burst of {len(burst)} (want {len(BURST) + 1}) in order={burst[1:] == BURST}, not repeated={len(again) == 1}; "
+          f"Kiran follow-ups={follow_ok}")
+    ok = bool(group_reply) and bool(b_got) and len(g_refused) == 2 and not g_late and burst_ok and follow_ok
     ok = ok and bool(refused) and not late and bool(got_a) and bool(got_b) and any(t.startswith("Got it - reply from") for t in reply) and any("Quote check" in t for t in reply) and not (a.errors or b.errors or user.errors)
     print(f"selftest: greetings A={got_a} B={got_b}; reply={reply}; errors={a.errors + b.errors + user.errors}")
     print("selftest:", "PASS" if ok else "FAIL")
