@@ -509,7 +509,7 @@ fun ProfileScreen(vm: HeyViewModel, userId: String) {
             ProfileSection("Connection") {
                 // Night 3: the pair alias is a card that says why it matters and opens the line page (it was a bare code
                 // and "Not verified yet"). The "Line & security code" row below stays: the CI walk opens the line by it.
-                LineCard(first, pairAlias, lineSealed, reissued = vm.lineReissued(userId)) { vm.open(Screen.Line(userId)) }
+                LineCard(first, pairAlias, lineSealed, reissued = vm.lineReissued(userId), held = vm.lineHeld(userId)) { vm.open(Screen.Line(userId)) }
                 Column(
                     Modifier.fillMaxWidth().padding(start = HeySpace.Gutter, end = HeySpace.Gutter, top = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -590,13 +590,13 @@ fun ProfileScreen(vm: HeyViewModel, userId: String) {
  * codes matters. Tapping it opens the line page, where the comparing is done.
  */
 @Composable
-private fun LineCard(first: String, alias: String?, sealed: Boolean, reissued: Boolean, onClick: () -> Unit) {
+private fun LineCard(first: String, alias: String?, sealed: Boolean, reissued: Boolean, held: Boolean, onClick: () -> Unit) {
     Column(
         Modifier
             .padding(horizontal = HeySpace.Gutter)
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
-            .background(if (reissued) HeyColors.DangerBg else HeyColors.Ground)
+            .background(if (reissued || held) HeyColors.DangerBg else HeyColors.Ground)
             .clickable(onClickLabel = "Open the line page", role = Role.Button, onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -613,14 +613,15 @@ private fun LineCard(first: String, alias: String?, sealed: Boolean, reissued: B
         }
         T(
             when {
+                held -> "Key changed — on hold. Hey sends $first nothing until you compare codes again or accept the new key."
                 reissued -> "$first's line was re-issued. Compare codes again before you trust it."
                 sealed -> "Sealed on this phone: you compared codes in person."
                 else -> "Not verified yet. Compare codes in person to be sure nobody, not even the server, is in the middle."
             },
-            size = HeyType.Secondary, color = if (reissued) HeyColors.Danger else HeyColors.Slate, lineHeight = 19.sp,
+            size = HeyType.Secondary, color = if (reissued || held) HeyColors.Danger else HeyColors.Slate, lineHeight = 19.sp,
         )
         T(
-            if (sealed && !reissued) "View line" else "Compare codes",
+            if (sealed && !reissued && !held) "View line" else "Compare codes",
             Modifier.padding(top = 2.dp),
             size = HeyType.Secondary, weight = FontWeight.SemiBold, color = HeyColors.Cobalt,
         )
@@ -630,7 +631,7 @@ private fun LineCard(first: String, alias: String?, sealed: Boolean, reissued: B
 // ---- my profile -------------------------------------------------------------------------------------
 
 /**
- * Change / remove my profile photo: pick → try the system crop → upload. With no photo yet it goes straight to the
+ * Change / remove my profile photo: pick → upload (centre-cropped to a square by the view model). With no photo yet it goes straight to the
  * picker; with one it offers Choose / Remove first. Returns what a tap on the photo does. Used by My profile and by
  * Edit profile, so the photo can be changed from either.
  *
@@ -641,47 +642,16 @@ private class AvatarEditor(val open: () -> Unit, val uploading: Boolean)
 
 @Composable
 private fun rememberAvatarEditor(vm: HeyViewModel, hasAvatar: Boolean): AvatarEditor {
-    val context = LocalContext.current
     var uploading by remember { mutableStateOf(false) }
     fun upload(uri: android.net.Uri) {
         uploading = true
         vm.setAvatar(uri).invokeOnCompletion { uploading = false }
     }
-    // Crop flow: pick → try system crop → setAvatar. If the system crop intent is unavailable,
-    // the view model's compressSquare does a centre-crop to square automatically.
-    var pendingCropUri by remember { mutableStateOf<android.net.Uri?>(null) }
-    val cropLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-        // Some crop intents return the bitmap inline instead of a URI: then the original is used (centre-cropped).
-        val uri = result.data?.data ?: pendingCropUri
-        if (uri != null) upload(uri)
-        pendingCropUri = null
-    }
+    // Night 3 (SEC3): no "com.android.camera.action.CROP" any more. It was an implicit intent: any installed app could
+    // claim it and hand back a URI of its choosing — a file private to Hey or to another app — which Hey then uploaded
+    // as the photo. The picked photo goes straight to setAvatar, whose compressSquare centre-crops it to a square.
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        // Try the system crop intent
-        try {
-            val cropIntent = android.content.Intent("com.android.camera.action.CROP").apply {
-                setDataAndType(uri, "image/*")
-                addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                putExtra("crop", "true")
-                putExtra("aspectX", 1)
-                putExtra("aspectY", 1)
-                putExtra("outputX", 512)
-                putExtra("outputY", 512)
-                putExtra("return-data", false)
-                // Write the cropped image to a temp file
-                val out = android.net.Uri.fromFile(java.io.File(context.cacheDir, "crop_avatar.jpg"))
-                putExtra(android.provider.MediaStore.EXTRA_OUTPUT, out)
-            }
-            if (cropIntent.resolveActivity(context.packageManager) != null) {
-                pendingCropUri = uri // keep the original in case crop fails
-                cropLauncher.launch(cropIntent)
-            } else {
-                upload(uri) // no system cropper — compressSquare centre-crops
-            }
-        } catch (_: Exception) {
-            upload(uri)
-        }
+        if (uri != null) upload(uri)
     }
     var photoSheet by remember { mutableStateOf(false) }
     var confirmRemove by remember { mutableStateOf(false) }
@@ -1253,7 +1223,7 @@ fun LinkedDevicesScreen(vm: HeyViewModel) {
                 // while one is waiting, next to the Confirm buttons.
                 if (devices.any { it.kind != "phone" && !it.active && it.signPk != null }) {
                     T(
-                        "Confirm only browsers you recognise",
+                        "Confirm only browsers you recognise: you'll scan the code on its screen",
                         Modifier.padding(horizontal = HeySpace.Gutter, vertical = 4.dp),
                         size = HeyType.Secondary, weight = FontWeight.Medium, color = HeyColors.Danger,
                     )
@@ -1310,10 +1280,12 @@ fun LinkedDevicesScreen(vm: HeyViewModel) {
     if (c != null) {
         ConfirmDialog(
             title = "Confirm ${c.name}?",
-            body = "This phone's keys changed, so ${c.name} can't read new messages until you confirm it. " +
-                "Its code is ${vm.fingerprintShort(c.signPk) ?: "unknown"}: it should match the code shown in that browser.",
-            confirmLabel = "Confirm",
-            onConfirm = { vm.confirmDevice(c) },
+            // Night 3 (SEC3/SEC2): confirming from this list no longer certifies a browser — a tap can't tell your
+            // browser from one someone else linked. Scanning the QR on its screen proves it's the one in front of you.
+            body = "Open Hey for web on ${c.name} and scan the QR code it shows. Scanning proves it's your browser, not one someone else linked. " +
+                "Its code should read ${vm.fingerprintShort(c.signPk) ?: "unknown"}.",
+            confirmLabel = "Scan its code",
+            onConfirm = { vm.open(Screen.Scan("confirm", c.id)) },
             onDismiss = { confirmFor = null },
             danger = false,
         )

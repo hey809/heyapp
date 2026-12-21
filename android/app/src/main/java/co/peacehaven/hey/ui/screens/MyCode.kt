@@ -269,11 +269,14 @@ fun MyCodeScreen(vm: HeyViewModel) {
  * mode "alias": someone's invite QR → sends them a request (and records their key as verified if the QR carries it).
  * mode "link": the web app's QR → links that device and certifies it.
  * mode "verify": [target]'s verify QR on their line page → seals the line on this phone if the key matches.
+ * mode "confirm": the QR of an already-linked browser (device id [target]) → certifies it (Night 3, SEC3/SEC2 S2: a
+ * browser is confirmed only by reading its screen, never by a button in the list).
  */
 @Composable
 fun ScanScreen(vm: HeyViewModel, mode: String = "alias", target: String? = null) {
     val linking = mode == "link"
     val verifying = mode == "verify"
+    val confirming = mode == "confirm"
     StatusBarIcons(darkIcons = false)
     val context = LocalContext.current
     var granted by remember { mutableStateOf(context.hasCameraPermission()) }
@@ -294,6 +297,10 @@ fun ScanScreen(vm: HeyViewModel, mode: String = "alias", target: String? = null)
         val code = found ?: return@LaunchedEffect
         when {
             linking -> vm.approveLink(code)
+            confirming -> {
+                val d = vm.devices.firstOrNull { it.id == target }
+                if (d != null) vm.confirmDeviceScanned(d, code) else vm.showToast("That browser isn't linked any more")
+            }
             // N2-V3: read by the camera, face to face, so the line is sealed — the whole point of a verify scan.
             verifying && target != null -> vm.verifyScanned(target, code, scannedInPerson = true)
             // Read by the camera, so the two phones were face to face: the line is sealed, as on iPhone.
@@ -317,7 +324,7 @@ fun ScanScreen(vm: HeyViewModel, mode: String = "alias", target: String? = null)
                         val text = decodeQr(image)
                         val wanted = when {
                             text == null -> false
-                            linking -> text.startsWith("hey://link/")
+                            linking || confirming -> text.startsWith("hey://link/")
                             verifying -> text.startsWith("hey://verify/")
                             else -> text.startsWith("hey://invite/") || text.uppercase().startsWith("HEY-")
                         }
@@ -351,7 +358,7 @@ fun ScanScreen(vm: HeyViewModel, mode: String = "alias", target: String? = null)
                 Spacer(Modifier.height(4.dp))
                 if (!cameraFailed) {
                     HeyButton("Allow camera", onClick = { permission.launch(Manifest.permission.CAMERA) }, variant = Variant.WHITE)
-                } else if (!linking && !verifying) {
+                } else if (!linking && !verifying && !confirming) {
                     HeyButton("Type a code", onClick = {
                         vm.back()
                         if (vm.top != Screen.MyCode) vm.open(Screen.MyCode)
@@ -374,6 +381,7 @@ fun ScanScreen(vm: HeyViewModel, mode: String = "alias", target: String? = null)
             T(
                 when {
                     linking -> "Link a device"
+                    confirming -> "Confirm a browser"
                     verifying -> "Scan their code"
                     else -> "Scan a QR code"
                 },
@@ -399,9 +407,10 @@ fun ScanScreen(vm: HeyViewModel, mode: String = "alias", target: String? = null)
                 T(
                     when {
                         code != null && linking -> "Code found. Linking…"
+                        code != null && confirming -> "Code found. Checking…"
                         code != null && verifying -> "Code found. Comparing…"
                         code != null -> "Code found. Sending request…"
-                        linking -> "Point at the QR code on the web app"
+                        linking || confirming -> "Point at the QR code on the web app"
                         verifying -> "Point at the code on their line page"
                         else -> "Point at someone's Hey QR code"
                     },

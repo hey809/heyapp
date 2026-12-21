@@ -98,6 +98,7 @@ import co.peacehaven.hey.net.GroupMessage
 import co.peacehaven.hey.net.Message
 import co.peacehaven.hey.net.parseTime
 import co.peacehaven.hey.radiusLabel
+import co.peacehaven.hey.ui.ChoiceChip
 import co.peacehaven.hey.ui.ConfirmDialog
 import co.peacehaven.hey.ui.HeyButton
 import co.peacehaven.hey.ui.HeySheet
@@ -358,7 +359,7 @@ fun PlaceLockedView(vm: HeyViewModel, modifier: Modifier = Modifier) {
             Icon(Icons.Outlined.LocationOn, contentDescription = null, tint = HeyColors.Slate, modifier = Modifier.size(28.dp))
         }
         T("This chat opens only at the place you chose.", size = HeyType.Body, weight = FontWeight.SemiBold, color = HeyColors.Ink, align = TextAlign.Center)
-        HeyButton(if (vm.placeChecking) "Checking…" else "Check again", onClick = { vm.checkPlaces() }, enabled = !vm.placeChecking, small = true, variant = Variant.OUTLINE)
+        HeyButton("Check again", onClick = { vm.checkPlaces() }, loading = vm.placeChecking, small = true, variant = Variant.OUTLINE)
     }
 }
 
@@ -422,7 +423,18 @@ fun LinkChips(links: List<LinkSpan>, onDark: Boolean, onCheck: (String) -> Unit,
 
 /** Renders whichever [sheet] is open for [ref]. [onMask] receives the picked voice style. */
 @Composable
-fun ChatToolSheets(vm: HeyViewModel, host: ChatToolHost, sheet: ToolSheet?, show: (ToolSheet) -> Unit, close: () -> Unit) {
+fun ChatToolSheets(
+    vm: HeyViewModel,
+    host: ChatToolHost,
+    sheet: ToolSheet?,
+    show: (ToolSheet) -> Unit,
+    close: () -> Unit,
+    /**
+     * Night 3: called once a message has really been scheduled — the chat clears its composer THEN, not when the
+     * Send button is held (closing the sheet used to throw the typed words away).
+     */
+    onScheduled: () -> Unit = {},
+) {
     when (sheet) {
         null -> Unit
         ToolSheet.Disappear -> DisappearSheet(vm, host.ref, close)
@@ -436,7 +448,7 @@ fun ChatToolSheets(vm: HeyViewModel, host: ChatToolHost, sheet: ToolSheet?, show
             onConfirm = { vm.clearChat(host.ref) },
             onDismiss = close,
         )
-        is ToolSheet.Schedule -> ScheduleSheet(sheet.text, sheet.time, onSchedule = { text, at -> vm.scheduleText(host.ref, text, at); close() }, onDismiss = close)
+        is ToolSheet.Schedule -> ScheduleSheet(sheet.text, sheet.time, onSchedule = { text, at -> vm.scheduleText(host.ref, text, at); onScheduled(); close() }, onDismiss = close)
         is ToolSheet.Link -> LinkCheckSheet(vm, sheet.url, close)
     }
 }
@@ -541,18 +553,18 @@ private fun LocateSheet(vm: HeyViewModel, ref: ChatRef, close: () -> Unit) {
             }
             SheetNote("Elsewhere, this chat is hidden on this phone and its notifications stay silent. It isn't encryption, and it isn't sent to anyone.")
             HeyButton(
-                if (vm.placeChecking) "Finding you…" else "Lock to where I am now",
+                "Lock to where I am now",
                 onClick = { withLocation { vm.lockToHere(ref, radius); close() } },
-                enabled = !vm.placeChecking,
+                loading = vm.placeChecking, // Night 3: AU1's busy state — the words stay, a spinner shows
                 icon = Icons.Outlined.LocationOn,
                 modifier = Modifier.fillMaxWidth().padding(horizontal = HeySpace.Gutter, vertical = 8.dp),
             )
         } else {
             SheetNote("This chat opens only within ${radiusLabel(existing.radiusM)} of the place you chose. You can remove the lock only there.")
             HeyButton(
-                if (vm.placeChecking) "Checking…" else "Remove lock",
+                "Remove lock",
                 onClick = { withLocation { vm.removePlaceLock(ref); close() } },
-                enabled = !vm.placeChecking,
+                loading = vm.placeChecking,
                 variant = Variant.DANGER,
                 modifier = Modifier.fillMaxWidth().padding(horizontal = HeySpace.Gutter, vertical = 8.dp),
             )
@@ -614,15 +626,8 @@ fun ScheduleSheet(initialText: String, initialTime: LocalTime?, onSchedule: (Str
             ) {
                 for (d in 0..7) {
                     val label = when (d) { 0 -> "Today"; 1 -> "Tomorrow"; else -> today.plusDays(d.toLong()).format(DayFmt) }
-                    val on = d == dayOffset
-                    Box(
-                        // Night 2: a 48 dp touch area round a pill that grows with the text (it was exactly 36 dp:
-                        // under the touch minimum, and "Tomorrow" was cut at large text). Row padding 12 → 6 dp keeps
-                        // the sheet the same height.
-                        Modifier.minimumInteractiveComponentSize().heightIn(min = 36.dp).clip(CircleShape).background(if (on) HeyColors.Ink else HeyColors.Ground)
-                            .selectable(selected = on, role = Role.Tab) { dayOffset = d }.padding(horizontal = 14.dp),
-                        contentAlignment = Alignment.Center,
-                    ) { T(label, size = HeyType.Secondary, weight = FontWeight.Medium, color = if (on) Color.White else HeyColors.Ink, maxLines = 1) }
+                    // Night 3: AU1's ChoiceChip (the same pill, 48 dp touch, a tick on change), as the Chats filters
+                    ChoiceChip(label, selected = d == dayOffset, onClick = { dayOffset = d })
                 }
             }
             Row(

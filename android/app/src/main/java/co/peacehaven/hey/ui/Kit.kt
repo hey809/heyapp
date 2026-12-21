@@ -35,7 +35,9 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.TextSelectionColors
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Close
@@ -46,11 +48,15 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.TextFieldColors
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
@@ -71,6 +77,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -79,7 +86,9 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -105,8 +114,17 @@ import kotlin.math.sin
  * and private-account moments. Never as decoration.
  */
 @Composable
-fun SealBadge(size: Dp = 16.dp, modifier: Modifier = Modifier, color: Color = HeyColors.Brass) {
-    Canvas(modifier.size(size).semantics { contentDescription = "Verified" }) {
+fun SealBadge(
+    size: Dp = 16.dp,
+    modifier: Modifier = Modifier,
+    color: Color = HeyColors.Brass,
+    /**
+     * Night 3 (AU5): false when text next to the seal already says it ("Verified", "Face and ID verified") — TalkBack
+     * then hears it once, not "Verified, Verified". The seal is then pure decoration and is skipped.
+     */
+    describe: Boolean = true,
+) {
+    Canvas(modifier.size(size).then(if (describe) Modifier.semantics { contentDescription = "Verified" } else Modifier.clearAndSetSemantics { })) {
         val r = this.size.minDimension / 2f
         val c = Offset(r, r)
         // scalloped edge: 12 bumps
@@ -447,6 +465,110 @@ fun SearchField(value: String, onChange: (String) -> Unit, placeholder: String, 
     }
 }
 
+// ---- text fields ----------------------------------------------------------------------------------------
+
+/**
+ * Night 3: the house field style, shared. The tokens are the ones `heyFieldColors()` (screens/SignIn.kt) has used
+ * since 8.0 — Ink border when focused, Slate (5.95:1) when not, Cobalt cursor and selection, red for errors — so
+ * adopting [HeyTextField] changes nothing a user can see on the sign-up form, and the other forms (Groups, Profile)
+ * stop being a second style.
+ */
+object HeyFieldDefaults {
+    /** 16 sp Figtree Ink, 22 sp lines (so a multi-line field does not crowd). */
+    val textStyle = TextStyle(fontFamily = Body, fontSize = HeyType.Body, lineHeight = 22.sp, color = HeyColors.Ink)
+    val shape = RoundedCornerShape(HeyRadius.Md)
+
+    @Composable
+    fun colors(): TextFieldColors = OutlinedTextFieldDefaults.colors(
+        focusedTextColor = HeyColors.Ink,
+        unfocusedTextColor = HeyColors.Ink,
+        disabledTextColor = HeyColors.Slate,
+        focusedContainerColor = HeyColors.Surface,
+        unfocusedContainerColor = HeyColors.Surface,
+        disabledContainerColor = HeyColors.Ground,
+        cursorColor = HeyColors.Cobalt,
+        errorCursorColor = HeyColors.Danger,
+        selectionColors = TextSelectionColors(handleColor = HeyColors.Cobalt, backgroundColor = HeyColors.Cobalt.copy(alpha = 0.22f)),
+        focusedBorderColor = HeyColors.Ink,
+        // The outline is the only thing that shows where a field IS: it needs 3:1 (WCAG 1.4.11). Slate is 5.95:1.
+        unfocusedBorderColor = HeyColors.Slate,
+        disabledBorderColor = HeyColors.Line,
+        errorBorderColor = HeyColors.Danger,
+        focusedLabelColor = HeyColors.Ink,
+        unfocusedLabelColor = HeyColors.Slate,
+        errorLabelColor = HeyColors.Danger,
+        focusedPlaceholderColor = HeyColors.SlateLight,
+        unfocusedPlaceholderColor = HeyColors.SlateLight,
+        focusedLeadingIconColor = HeyColors.Slate,
+        unfocusedLeadingIconColor = HeyColors.Slate,
+        focusedSupportingTextColor = HeyColors.Slate,
+        unfocusedSupportingTextColor = HeyColors.Slate,
+        errorSupportingTextColor = HeyColors.Danger,
+        focusedPrefixColor = HeyColors.Slate,
+        unfocusedPrefixColor = HeyColors.Slate,
+    )
+}
+
+/**
+ * Night 3: THE text field. Outlined, 14 dp corners, floating [label] (which is also the field's TalkBack name — keep
+ * the words a test looks for, e.g. "Full name", in [label]), optional [placeholder] once focused.
+ *
+ * Under the box, in this order of priority: [error] (red, the field is marked wrong, read out by TalkBack when it
+ * appears), else [help] (one quiet line). With [maxLength] > 0 the text is capped there and "n/max" appears once
+ * you are within 20 characters of the limit — never cut silently.
+ */
+@Composable
+fun HeyTextField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    label: String,
+    modifier: Modifier = Modifier,
+    placeholder: String? = null,
+    help: String? = null,
+    error: String? = null,
+    singleLine: Boolean = true,
+    maxLines: Int = if (singleLine) 1 else 5,
+    maxLength: Int = 0,
+    enabled: Boolean = true,
+    keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
+    keyboardActions: KeyboardActions = KeyboardActions.Default,
+    visualTransformation: VisualTransformation = VisualTransformation.None,
+    leadingIcon: ImageVector? = null,
+    trailingIcon: (@Composable () -> Unit)? = null,
+) {
+    val counter = if (maxLength > 0 && value.length >= maxLength - 20) "${value.length}/$maxLength" else null
+    val under = error ?: help
+    OutlinedTextField(
+        value = value,
+        onValueChange = { onValueChange(if (maxLength > 0) it.take(maxLength) else it) },
+        modifier = modifier.fillMaxWidth(),
+        enabled = enabled,
+        textStyle = HeyFieldDefaults.textStyle,
+        label = { Text(label, fontFamily = Body, fontSize = HeyType.Secondary, maxLines = 1) },
+        placeholder = if (placeholder != null) ({ Text(placeholder, fontFamily = Body, fontSize = HeyType.Body, maxLines = 1) }) else null,
+        leadingIcon = if (leadingIcon != null) ({ Icon(leadingIcon, contentDescription = null, modifier = Modifier.size(HeySpace.IconSmall)) }) else null,
+        trailingIcon = trailingIcon,
+        supportingText = if (under != null || counter != null) ({
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(HeySpace.Sm)) {
+                Text(
+                    under ?: "",
+                    Modifier.weight(1f).then(if (error != null) Modifier.semantics { liveRegion = LiveRegionMode.Polite } else Modifier),
+                    fontFamily = Body, fontSize = HeyType.Caption, lineHeight = 17.sp,
+                )
+                if (counter != null) Text(counter, fontFamily = Body, fontSize = HeyType.Caption, maxLines = 1)
+            }
+        }) else null,
+        isError = error != null,
+        visualTransformation = visualTransformation,
+        keyboardOptions = keyboardOptions,
+        keyboardActions = keyboardActions,
+        singleLine = singleLine,
+        maxLines = maxLines,
+        shape = HeyFieldDefaults.shape,
+        colors = HeyFieldDefaults.colors(),
+    )
+}
+
 // ---- empty states / FAB -----------------------------------------------------------------------------
 
 /** Night 3: what an [EmptyState] is saying. Empty = nothing here yet (calm); Error = something went wrong (red seal). */
@@ -737,6 +859,17 @@ fun ConfirmDialog(
         title = { Text(title, Modifier.semantics { heading() }, fontFamily = Body, fontWeight = FontWeight.SemiBold, fontSize = 18.sp, color = HeyColors.Ink, lineHeight = 24.sp) },
         text = { Text(body, fontFamily = Body, fontSize = 15.sp, color = HeyColors.Slate, lineHeight = 21.sp) },
         confirmButton = {
+            // Night 3 (SEC3): on Android 8–11 another app can draw a see-through overlay over this dialog and trick a
+            // tap onto "Delete" / "Block" / "Sign out" (tapjacking; 12+ blocks such overlays itself). A destructive
+            // confirm drops touches that arrive through another window. LocalView here is the dialog's own window.
+            if (danger) {
+                val dialogView = LocalView.current
+                DisposableEffect(dialogView) {
+                    val before = dialogView.filterTouchesWhenObscured
+                    dialogView.filterTouchesWhenObscured = true
+                    onDispose { dialogView.filterTouchesWhenObscured = before }
+                }
+            }
             // Night 3: a destructive confirm (block, delete, sign out) gets the heavier "reject" tick, anything else the
             // light "confirm" one — the hand feels which kind of thing it just did.
             TextButton(onClick = { haptics.perform(if (danger) HeyHaptic.Reject else HeyHaptic.Confirm); onDismiss(); onConfirm() }) {

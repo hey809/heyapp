@@ -66,6 +66,7 @@ import androidx.compose.material.icons.outlined.Done
 import androidx.compose.material.icons.outlined.DoneAll
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.Flag
 import androidx.compose.material.icons.outlined.Image
@@ -85,6 +86,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -106,15 +108,15 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
@@ -550,6 +552,15 @@ fun ChatScreen(vm: HeyViewModel, userId: String) {
                 )
             }
 
+            // ---- Night 3 (SEC3): their key changed and my messages to them are held until I decide ----
+            if (vm.lineHeld(userId)) {
+                KeyHeldBanner(
+                    first = first,
+                    onCompare = { vm.open(Screen.Line(userId)) },
+                    onAccept = { confirm = "accept-key" },
+                )
+            }
+
             // ---- messages ----
             Box(Modifier.weight(1f).fillMaxWidth()) {
             LazyColumn(
@@ -649,6 +660,7 @@ fun ChatScreen(vm: HeyViewModel, userId: String) {
                             else vm.showToast("Send or clear what you're writing first")
                         },
                         onDiscard = { outgoing.remove(o) },
+                        onCopy = { vm.copySensitive(o.text) },
                         modifier = Modifier.animateItem().padding(top = if (joined) 2.dp else 10.dp),
                     )
                 }
@@ -769,7 +781,8 @@ fun ChatScreen(vm: HeyViewModel, userId: String) {
                                     ComposerAction.SEND -> HoldButton(
                                         Icons.AutoMirrored.Outlined.Send, "Send", "Send later",
                                         onTap = { send() },
-                                        onHold = { sheet = ToolSheet.Schedule(if (text.trim().startsWith("/")) "" else text.trim()); text = "" },
+                                        // Night 3: the words stay in the composer until the message is really scheduled (onScheduled below)
+                                        onHold = { sheet = ToolSheet.Schedule(if (text.trim().startsWith("/")) "" else text.trim()) },
                                     )
                                     // long-press the mic → voice style (5.1 §2)
                                     ComposerAction.MIC -> Box {
@@ -798,7 +811,11 @@ fun ChatScreen(vm: HeyViewModel, userId: String) {
         Toast(vm.toast, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().imePadding().padding(bottom = 84.dp))
     }
 
-    ChatToolSheets(vm, host, sheet, show = { sheet = it }, close = { sheet = null })
+    ChatToolSheets(
+        vm, host, sheet, show = { sheet = it }, close = { sheet = null },
+        // the held-Send text is cleared once it is scheduled, not when the sheet opens (closing it lost the words)
+        onScheduled = { if ((sheet as? ToolSheet.Schedule)?.text?.isNotEmpty() == true) text = "" },
+    )
     report?.let { t -> ReportSheet(vm, t, onDismiss = { report = null }) }
     val cancelId = cancelScheduledId
     if (cancelId != null) ScheduledCancelDialog(vm, ref, cancelId, onDismiss = { cancelScheduledId = null })
@@ -843,6 +860,15 @@ fun ChatScreen(vm: HeyViewModel, userId: String) {
     }
 
     when (confirm) {
+        // Night 3 (SEC3): accepting a new key is a security decision, so it is said once more before it happens.
+        "accept-key" -> ConfirmDialog(
+            title = "Accept $first's new key?",
+            body = "Messages you send will be sealed to $first's new phone. If you weren't expecting this, compare codes on the Line page first — in person if you can.",
+            confirmLabel = "Accept new key",
+            onConfirm = { vm.acceptNewKey(userId) },
+            onDismiss = { confirm = null },
+            danger = false,
+        )
         "block" -> ConfirmDialog(
             title = "Block $first?",
             body = "They can't message, call or find you. Your pair alias is deleted.",
@@ -884,6 +910,42 @@ fun ChatScreen(vm: HeyViewModel, userId: String) {
 // ---- small pieces --------------------------------------------------------------------------------
 
 private enum class ComposerAction { SEND, MIC, NONE }
+
+/**
+ * Night 3 (SEC3): "Key changed — messages on hold". Their phone presented a new key; what I send is held, not sealed
+ * to it, until I accept it here or verify the line again. Two ways on: compare codes (the safe one, first) or accept.
+ * Ink on DangerBg (the words carry it; Danger-on-DangerBg is only 4.46:1, ACCESSIBILITY.md A7).
+ */
+@Composable
+private fun KeyHeldBanner(first: String, onCompare: () -> Unit, onAccept: () -> Unit) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(start = 10.dp, end = 10.dp, top = 8.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(HeyColors.DangerBg)
+            .padding(start = 14.dp, end = 6.dp, top = 10.dp, bottom = 2.dp),
+    ) {
+        Row(
+            Modifier.semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
+            verticalAlignment = Alignment.Top,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Icon(Icons.Outlined.Key, contentDescription = null, tint = HeyColors.Danger, modifier = Modifier.padding(top = 2.dp).size(18.dp))
+            Column(Modifier.weight(1f).padding(end = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                T("Key changed — messages on hold", size = HeyType.Secondary, weight = FontWeight.SemiBold, color = HeyColors.Ink)
+                T(
+                    "$first's phone has a new key. Compare codes on the Line page to be sure it's them.",
+                    size = HeyType.Caption, color = HeyColors.Ink, lineHeight = 17.sp,
+                )
+            }
+        }
+        Row(Modifier.align(Alignment.End), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            TextButton(onClick = onCompare) { T("Compare codes", size = HeyType.Secondary, weight = FontWeight.SemiBold, color = HeyColors.Ink) }
+            TextButton(onClick = onAccept) { T("Accept new key", size = HeyType.Secondary, weight = FontWeight.SemiBold, color = HeyColors.Ink) }
+        }
+    }
+}
 
 /** The composer's lock line (§6): small lock + who can read what you send. */
 @Composable
@@ -1079,10 +1141,10 @@ private fun OutgoingBubble(
     onRetry: () -> Unit,
     onEdit: () -> Unit,
     onDiscard: () -> Unit,
+    onCopy: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var menu by remember { mutableStateOf(false) }
-    val clipboard = LocalClipboardManager.current
     val failed = o.failed
     Column(modifier.fillMaxWidth().padding(start = 48.dp), horizontalAlignment = Alignment.End) {
         Box {
@@ -1126,7 +1188,7 @@ private fun OutgoingBubble(
                 DropdownMenuItem(
                     text = { T("Copy") },
                     leadingIcon = { Icon(Icons.Outlined.ContentCopy, contentDescription = null, tint = HeyColors.Slate) },
-                    onClick = { menu = false; clipboard.setText(AnnotatedString(o.text)) },
+                    onClick = { menu = false; onCopy() },
                 )
                 DropdownMenuItem(
                     text = { T("Delete", color = HeyColors.Danger) },
@@ -1196,7 +1258,6 @@ private fun MessageRow(
     modifier: Modifier = Modifier,
 ) {
     var menu by remember { mutableStateOf(false) }
-    val clipboard = LocalClipboardManager.current
     val body = (vm.openedOf(m) as? Opened.Ok)?.plain?.text
     val canCopy = !m.deleted && m.kind == "text" && !body.isNullOrEmpty()
     val canDelete = mine && !m.deleted && !m.scheduled
@@ -1224,7 +1285,7 @@ private fun MessageRow(
                     DropdownMenuItem(
                         text = { T("Copy") },
                         leadingIcon = { Icon(Icons.Outlined.ContentCopy, contentDescription = null, tint = HeyColors.Slate) },
-                        onClick = { menu = false; clipboard.setText(AnnotatedString(body)) },
+                        onClick = { menu = false; vm.copySensitive(body) }, // Night 3 (SEC): kept out of keyboard clipboard suggestions
                     )
                 }
                 DropdownMenuItem(

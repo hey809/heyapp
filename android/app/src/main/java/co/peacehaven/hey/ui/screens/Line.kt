@@ -27,6 +27,11 @@ import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import co.peacehaven.hey.ui.ConfirmDialog
+import co.peacehaven.hey.ui.Variant
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -81,6 +86,8 @@ fun LineScreen(vm: HeyViewModel, userId: String) {
     val line = vm.lines[userId]
     val sealed = vm.lineVerified(userId)
     val reissued = vm.lineReissued(userId)
+    val held = vm.lineHeld(userId)
+    var confirmAccept by remember { mutableStateOf(false) }
     val theirDevices = vm.lineDevices[userId]
     val myDevices = myId?.let { vm.lineDevices[it] }
     val qrText = vm.myVerifyQr()
@@ -118,7 +125,28 @@ fun LineScreen(vm: HeyViewModel, userId: String) {
                         },
                         size = HeyType.Secondary, color = HeyColors.Slate, align = TextAlign.Center,
                     )
-                    if (reissued) {
+                    if (held) {
+                        // Night 3 (SEC3, SEC2 S4): a VERIFIED line whose key changed is on hold — nothing is sealed to
+                        // the new key until you compare codes again or accept it knowingly.
+                        Column(
+                            Modifier.padding(top = 4.dp).fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(HeyColors.DangerBg).padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            T("Key changed — on hold", Modifier.semantics { heading() }, size = HeyType.Body, weight = FontWeight.SemiBold, color = HeyColors.Danger)
+                            T(
+                                "$first's key changed after you verified it. Hey sends $first nothing until you compare codes again, " +
+                                    "or accept the new key without comparing.",
+                                size = HeyType.Secondary, color = HeyColors.Ink, lineHeight = 20.sp,
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                HeyButton(
+                                    "Compare codes", onClick = { vm.open(Screen.Scan("verify", userId)) },
+                                    small = true, enabled = alias != null, modifier = Modifier.weight(1f),
+                                )
+                                HeyButton("Accept new key", onClick = { confirmAccept = true }, variant = Variant.OUTLINE, small = true, modifier = Modifier.weight(1f))
+                            }
+                        }
+                    } else if (reissued) {
                         T(
                             "⟳ $first's line was re-issued — verify again",
                             Modifier.clip(RoundedCornerShape(12.dp)).background(HeyColors.DangerBg).padding(horizontal = 12.dp, vertical = 6.dp),
@@ -186,6 +214,16 @@ fun LineScreen(vm: HeyViewModel, userId: String) {
             }
         }
         Toast(vm.toast, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 24.dp))
+    }
+    if (confirmAccept) {
+        ConfirmDialog(
+            title = "Accept $first's new key?",
+            body = "Messages will go to the new key, but the line won't be sealed. If the key isn't really $first's — if the server " +
+                "or someone else swapped it — they could read what you send. Comparing codes in person is the safe way.",
+            confirmLabel = "Accept new key",
+            onConfirm = { vm.acceptNewKey(userId) },
+            onDismiss = { confirmAccept = false },
+        )
     }
 }
 

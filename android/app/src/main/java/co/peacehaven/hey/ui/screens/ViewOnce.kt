@@ -27,6 +27,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CameraAlt
 import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.HourglassEmpty
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material.icons.outlined.Warning
@@ -319,7 +320,8 @@ fun ViewOnceScreen(vm: HeyViewModel, userId: String, messageId: Long) {
                             T("The photo has not been opened. It is still in the chat.", size = 13.sp, color = HeyColors.OnDarkMuted, align = TextAlign.Center)
                             HeyButton("Back to chat", onClick = { vm.back() }, variant = Variant.GHOST_LIGHT, modifier = Modifier.fillMaxWidth())
                         }
-                        null -> T("The timer is paused while the photo is hidden.", size = 13.sp, color = HeyColors.OnDarkMuted)
+                        // Night 3: there has been no timer since Night 2 (the photo stays until it's closed); this said one was paused.
+                        null -> T("It shows again as soon as the checks pass.", size = 13.sp, color = HeyColors.OnDarkMuted, align = TextAlign.Center)
                     }
                 }
             }
@@ -403,6 +405,8 @@ fun ViewOnceScreen(vm: HeyViewModel, userId: String, messageId: Long) {
                         else -> "No camera pointed at the screen"
                     },
                     running && closedBy != ViewOnceFail.CAMERA,
+                    // Night 3: before the first frame the detector is starting, not failing — no red ✗ for that.
+                    pending = running && frames == 0 && closedBy == null,
                 )
                 CheckLine("Screenshots blocked", true)
             }
@@ -418,12 +422,24 @@ fun ViewOnceScreen(vm: HeyViewModel, userId: String, messageId: Long) {
 }
 
 @Composable
-private fun CheckLine(label: String, ok: Boolean) {
+private fun CheckLine(label: String, ok: Boolean, pending: Boolean = false) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Icon(
-            if (ok) Icons.Outlined.Check else Icons.Outlined.Close,
-            contentDescription = if (ok) "Passed" else "Failed",
-            tint = if (ok) HeyColors.Ok else HeyColors.Alert,
+            when {
+                pending -> Icons.Outlined.HourglassEmpty
+                ok -> Icons.Outlined.Check
+                else -> Icons.Outlined.Close
+            },
+            contentDescription = when {
+                pending -> "Checking"
+                ok -> "Passed"
+                else -> "Failed"
+            },
+            tint = when {
+                pending -> HeyColors.OnDarkMuted
+                ok -> HeyColors.Ok
+                else -> HeyColors.Alert
+            },
             modifier = Modifier.size(16.dp),
         )
         T("  $label", size = 13.sp, color = Color(0xFFD2DBF2), lineHeight = 18.sp)

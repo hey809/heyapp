@@ -5,6 +5,8 @@ import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -44,6 +46,10 @@ import androidx.compose.material.icons.automirrored.outlined.InsertDriveFile
 import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.AdminPanelSettings
 import androidx.compose.material.icons.outlined.AttachFile
 import androidx.compose.material.icons.outlined.CameraAlt
@@ -81,6 +87,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -90,12 +99,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -148,6 +159,7 @@ import co.peacehaven.hey.ui.IconBtn
 import co.peacehaven.hey.ui.ListBottomPadding
 import co.peacehaven.hey.ui.ListRow
 import co.peacehaven.hey.ui.longPressOnly
+import co.peacehaven.hey.ui.rememberHaptics
 import co.peacehaven.hey.ui.MainMenuButton
 import co.peacehaven.hey.ui.RemoteImage
 import co.peacehaven.hey.ui.ReportSheet
@@ -168,6 +180,7 @@ import co.peacehaven.hey.ui.hasMicPermission
 import co.peacehaven.hey.ui.theme.Body
 import co.peacehaven.hey.ui.theme.Display
 import co.peacehaven.hey.ui.theme.HeyColors
+import co.peacehaven.hey.ui.theme.HeyRadius
 import co.peacehaven.hey.ui.theme.HeySpace
 import co.peacehaven.hey.ui.theme.HeyType
 import co.peacehaven.hey.ui.toneFor
@@ -271,6 +284,9 @@ private fun GroupField(
     modifier: Modifier = Modifier,
     maxLength: Int = 0,
 ) {
+    // Night 3 (AU1's field style, as SearchField): an Ink outline while focused, so it's clear which box you're typing in.
+    var focused by remember { mutableStateOf(false) }
+    val box = RoundedCornerShape(HeyRadius.Md)
     Column(modifier.fillMaxWidth()) {
         BasicTextField(
             value = value,
@@ -278,8 +294,10 @@ private fun GroupField(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = 52.dp)
-                .clip(RoundedCornerShape(14.dp))
+                .clip(box)
                 .background(HeyColors.Ground)
+                .then(if (focused) Modifier.border(1.5.dp, HeyColors.Ink, box) else Modifier)
+                .onFocusChanged { focused = it.isFocused }
                 .semantics { contentDescription = placeholder },
             textStyle = InputText,
             keyboardOptions = KeyboardOptions(capitalization = capitalization),
@@ -457,7 +475,8 @@ fun GroupsScreen(vm: HeyViewModel) {
     }
 
     if (newSheet) {
-        HeySheet(onDismiss = { newSheet = false }) {
+        // AU1's sheet heading: says what the choice is about before the two rows.
+        HeySheet(onDismiss = { newSheet = false }, title = "Create") {
             // Night 3: what each one is, in the iPhone's words (GroupsTab.swift) — "community" means nothing to a first-timer.
             SettingsRow(Icons.Outlined.GroupAdd, "New group", subtitle = "Chat with a few people", onClick = { newSheet = false; vm.open(Screen.CreateGroup(null, false)) })
             SettingsRow(Icons.Outlined.Campaign, "New community", subtitle = "Groups and announcements under one name", onClick = { newSheet = false; vm.open(Screen.CreateGroup(null, true)) })
@@ -750,7 +769,12 @@ fun GroupInfoScreen(vm: HeyViewModel, groupId: String) {
                                 horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
                             ) {
                                 val share = Modifier.weight(1f).widthIn(max = 112.dp)
-                                SheetAction(Icons.Outlined.ChatBubbleOutline, if (g.isCommunity) "Announcements" else "Message", HeyColors.Cobalt, { openChat() }, share)
+                                // "Announcements" (13 sp ≈ 94 dp) was cut to "Announcem…" in a third of 272 dp (320 dp phone,
+                                // admin: 3 actions). It gets a larger share; "Add members" and "Mute" still fit theirs.
+                                SheetAction(
+                                    Icons.Outlined.ChatBubbleOutline, if (g.isCommunity) "Announcements" else "Message", HeyColors.Cobalt, { openChat() },
+                                    if (g.isCommunity) Modifier.weight(1.3f).widthIn(max = 124.dp) else share,
+                                )
                                 if (g.isAdmin) SheetAction(Icons.Outlined.PersonAdd, "Add members", HeyColors.Cobalt, { toAdd.clear(); addOpen = true }, share)
                                 SheetAction(
                                     if (isMuted) Icons.Outlined.Notifications else Icons.Outlined.NotificationsOff,
@@ -816,12 +840,11 @@ fun GroupInfoScreen(vm: HeyViewModel, groupId: String) {
 
                 // ---- sheets & dialogs (need the group) ----
                 if (editOpen) {
-                    HeySheet(onDismiss = { editOpen = false }) {
+                    HeySheet(onDismiss = { editOpen = false }, title = if (g.isCommunity) "Edit community" else "Edit group") {
                         Column(
                             Modifier.fillMaxWidth().imePadding().padding(horizontal = HeySpace.Gutter),
                             verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            T(if (g.isCommunity) "Edit community" else "Edit group", size = HeyType.Headline, weight = FontWeight.SemiBold, color = HeyColors.Ink)
                             GroupField(editName, { editName = it }, "Name", singleLine = true, capitalization = KeyboardCapitalization.Words, maxLength = 100)
                             GroupField(editDescription, { editDescription = it }, "Description (optional)", singleLine = false, capitalization = KeyboardCapitalization.Sentences, maxLength = 1000)
                             HeyButton(
@@ -836,8 +859,7 @@ fun GroupInfoScreen(vm: HeyViewModel, groupId: String) {
 
                 if (addOpen) {
                     val candidates = vm.conversations.map { it.contact }.filter { c -> c.id != myId && members.none { it.id == c.id } }
-                    HeySheet(onDismiss = { addOpen = false }) {
-                        T("Add members", Modifier.padding(horizontal = HeySpace.Gutter, vertical = 4.dp), size = HeyType.Headline, weight = FontWeight.SemiBold, color = HeyColors.Ink)
+                    HeySheet(onDismiss = { addOpen = false }, title = "Add members") {
                         if (candidates.isEmpty()) {
                             T("All your connections are already here.", Modifier.padding(horizontal = HeySpace.Gutter, vertical = 16.dp), size = HeyType.Secondary, color = HeyColors.Slate)
                         } else {
@@ -919,7 +941,6 @@ fun GroupInfoScreen(vm: HeyViewModel, groupId: String) {
 fun GroupChatScreen(vm: HeyViewModel, groupId: String) {
     StatusBarIcons(darkIcons = false, darkNavIcons = true) // Ink top bar, white body
     val context = LocalContext.current
-    val clipboard = LocalClipboardManager.current
     LaunchedEffect(groupId) { vm.loadGroup(groupId) } // members: names in the header, sender photos
 
     val g = vm.group(groupId)
@@ -951,8 +972,68 @@ fun GroupChatScreen(vm: HeyViewModel, groupId: String) {
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) vm.sendGroupFromUri(groupId, uri, "file") }
 
     // header item + messages + bottom spacer -> scroll to the spacer
-    LaunchedEffect(list.size, notices.size) { if (list.isNotEmpty() || notices.isNotEmpty()) listState.animateScrollToItem(list.size + 1) }
+    // ---- Night 3 (mirrors AU3's Chat.kt): texts on their way out, the unread divider, following the end, "jump to latest" ----
+    val outgoing = remember(groupId) { mutableStateListOf<GroupOutgoing>() }
+    val shownOut = unsettledGroup(outgoing, list, myId, vm)
+    LaunchedEffect(shownOut.size, outgoing.size) {
+        // a pending text whose real message has arrived is done
+        if (shownOut.size < outgoing.size) outgoing.retainAll(shownOut.toSet())
+    }
+    // Read before the thread loads (loading it marks the group read), as in the 1:1 chat.
+    val initialUnread = remember(groupId) { g?.unread ?: 0 }
+    var unreadStart by remember(groupId) { mutableStateOf<Long?>(null) }
+    var unreadCount by remember(groupId) { mutableIntStateOf(0) }
+    var didInitialScroll by remember(groupId) { mutableStateOf(false) }
+    var newBelow by remember(groupId) { mutableIntStateOf(0) }
+    val tracker = remember(groupId) { GroupEndTracker() }
+    // item 0 = the encryption header; then the messages, the pending texts, the footer
+    val endIndex = 1 + list.size + shownOut.size
+
+    LaunchedEffect(listState) {
+        snapshotFlow { listState.layoutInfo.let { (it.visibleItemsInfo.lastOrNull()?.index ?: -1) to it.totalItemsCount } }
+            .collect { (last, total) ->
+                // A change in length is the list growing under a still screen, not the person scrolling: ignore it.
+                if (total == tracker.count) tracker.atEnd = last >= total - 2
+                tracker.count = total
+                if (tracker.atEnd && newBelow != 0) newBelow = 0
+            }
+    }
+    LaunchedEffect(messages != null, list.lastOrNull()?.id, shownOut.size, notices.size) {
+        if (messages == null) return@LaunchedEffect
+        if (!didInitialScroll) {
+            // First look: straight to the first unread message under its "N unread messages" line, or to the end.
+            val start = groupUnreadStartOf(list, myId, initialUnread)
+            unreadStart = start
+            unreadCount = if (start != null) initialUnread else 0
+            val at = if (start != null) list.indexOfFirst { it.id == start } else -1
+            listState.scrollToItem(if (at >= 0) at else endIndex)
+            tracker.seen = list.size
+            tracker.outSeen = shownOut.size
+            didInitialScroll = true
+            return@LaunchedEffect
+        }
+        val added = if (list.size > tracker.seen) list.subList(tracker.seen, list.size) else emptyList()
+        val sentNow = shownOut.size > tracker.outSeen || added.any { it.senderId != null && it.senderId == myId }
+        tracker.seen = list.size
+        tracker.outSeen = shownOut.size
+        // Follow the end when I sent something or was already there; someone reading back stays put and the new
+        // messages are counted on the "jump to latest" button instead.
+        if (sentNow || tracker.atEnd) listState.animateScrollToItem(endIndex)
+        else newBelow += added.count { it.kind != "system" && it.senderId != myId && !it.scheduled }
+    }
+    val showJump by remember {
+        derivedStateOf {
+            val info = listState.layoutInfo
+            val last = info.visibleItemsInfo.lastOrNull()?.index ?: -1
+            info.totalItemsCount > 0 && last < info.totalItemsCount - 3
+        }
+    }
     FollowEndWhileKeyboardOpens(listState) // Night 2: the keyboard no longer hides the newest messages
+    val heyHaptics = rememberHaptics()
+    fun sendOut(o: GroupOutgoing) {
+        o.failed = false
+        vm.sendGroupText(groupId, o.text) { o.failed = true; heyHaptics.perform(HeyHaptic.Reject) }
+    }
 
     // ---- voice notes (with a voice style: raw PCM in memory, masked before encryption, 5.1 §2) ----
     val recorder = remember { VoiceRecorder(context) }
@@ -1002,8 +1083,12 @@ fun GroupChatScreen(vm: HeyViewModel, groupId: String) {
         if (value.isEmpty()) return
         // a slash command runs on this phone and is never sent (5.1 §4)
         if (runSlash(vm, host, value, { text = it }, { sheet = it })) return
-        // If the send fails the words come back to the composer instead of being lost (8.0; there is no outbox).
-        vm.sendGroupText(groupId, value) { failed -> if (text.isBlank()) text = failed }
+        // Night 3 (as in the 1:1 chat): the text shows in the thread at once with a clock; if the send fails it stays
+        // there, red, "Not sent · Tap to retry", with Edit/Copy/Delete on a long press. Still no outbox: nothing is
+        // retried on its own, and nothing here is written to disk.
+        val o = GroupOutgoing(System.nanoTime(), value, list.mapTo(HashSet()) { it.id }, clockTime(java.time.Instant.now().toString()))
+        outgoing.add(o)
+        sendOut(o)
         text = ""
     }
 
@@ -1097,7 +1182,8 @@ fun GroupChatScreen(vm: HeyViewModel, groupId: String) {
             }
 
             // ---- messages ----
-            LazyColumn(state = listState, modifier = Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)) {
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+            LazyColumn(state = listState, modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)) {
                 item(key = "top") {
                     // Night 2, as on iPhone: who the messages are encrypted for (N = the other members). Not "only you
                     // and…": group membership isn't signed yet (security N2-M5).
@@ -1115,11 +1201,18 @@ fun GroupChatScreen(vm: HeyViewModel, groupId: String) {
                     val next = list.getOrNull(i + 1)
                     val day = dayLabel(m.createdAt)
                     val newDay = prev == null || dayLabel(prev.createdAt) != day
-                    val firstOfRun = newDay || prev == null || prev.kind == "system" || prev.senderId != m.senderId
-                    val lastOfRun = next == null || next.kind == "system" || next.senderId != m.senderId || dayLabel(next.createdAt) != day
-                    Column(Modifier.fillMaxWidth()) {
+                    val mineHere = m.senderId != null && m.senderId == myId
+                    // A run: one sender, one day; a system line or the unread line starts a new one.
+                    val firstOfRun = newDay || prev == null || prev.kind == "system" || prev.senderId != m.senderId || m.id == unreadStart
+                    val lastOfRun = when {
+                        // my last message, with my pending texts right after it (today): they continue the run
+                        next == null -> !(mineHere && shownOut.isNotEmpty() && day == "Today" && !m.scheduled)
+                        else -> next.kind == "system" || next.senderId != m.senderId || dayLabel(next.createdAt) != day || next.id == unreadStart
+                    }
+                    Column(Modifier.fillMaxWidth().animateItem()) {
                         slots.before[m.id]?.forEach { NoticePill(it.text, danger = it.danger) }
                         if (newDay) Pill(day, Modifier.padding(top = 10.dp, bottom = 6.dp))
+                        if (m.id == unreadStart) GroupUnreadDivider(unreadCount)
                         if (m.kind == "system") {
                             Pill(m.text.orEmpty(), Modifier.padding(vertical = 6.dp))
                         } else {
@@ -1137,6 +1230,25 @@ fun GroupChatScreen(vm: HeyViewModel, groupId: String) {
                         }
                     }
                 }
+                // Night 3: my texts on their way out (or failed), straight after the thread
+                itemsIndexed(shownOut, key = { _, o -> "out-${o.key}" }) { i, o ->
+                    val last = list.lastOrNull()
+                    val joined = if (i > 0) true else last != null && last.kind != "system" && last.senderId != null && last.senderId == myId &&
+                        !last.scheduled && dayLabel(last.createdAt) == "Today"
+                    GroupOutgoingBubble(
+                        o,
+                        joinedAbove = joined,
+                        tail = i == shownOut.lastIndex,
+                        onRetry = { sendOut(o) },
+                        onEdit = {
+                            if (text.isBlank()) { text = o.text; outgoing.remove(o) }
+                            else vm.showToast("Send or clear what you're writing first")
+                        },
+                        onDiscard = { outgoing.remove(o) },
+                        onCopy = { vm.copySensitive(o.text) },
+                        modifier = Modifier.animateItem().padding(top = if (joined) 2.dp else 6.dp),
+                    )
+                }
                 item(key = "bottom") {
                     Column(Modifier.fillMaxWidth()) {
                         slots.after.forEach { NoticePill(it.text, danger = it.danger) }
@@ -1144,6 +1256,26 @@ fun GroupChatScreen(vm: HeyViewModel, groupId: String) {
                     }
                 }
             }
+            // Night 3: "jump to latest", once the newest messages are off screen, with how many arrived meanwhile.
+            val jump by animateFloatAsState(if (showJump && didInitialScroll) 1f else 0f, tween(180), label = "jump")
+            if (jump > 0f) {
+                GroupJumpToLatest(
+                    count = newBelow,
+                    onClick = {
+                        newBelow = 0
+                        scope.launch {
+                            // far away: jump most of the way first, so the animation is a short glide
+                            if (endIndex - listState.firstVisibleItemIndex > 30) listState.scrollToItem(endIndex - 10)
+                            listState.animateScrollToItem(endIndex)
+                        }
+                    },
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(end = 12.dp, bottom = 12.dp)
+                        .graphicsLayer { alpha = jump; scaleX = 0.85f + 0.15f * jump; scaleY = 0.85f + 0.15f * jump },
+                )
+            }
+            } // messages box
 
             // ---- composer / notices ----
             when {
@@ -1282,7 +1414,7 @@ fun GroupChatScreen(vm: HeyViewModel, groupId: String) {
             if (!act.deleted && act.kind == "text" && !actText.isNullOrEmpty()) {
                 SettingsRow(Icons.Outlined.ContentCopy, "Copy", onClick = {
                     actionsFor = null
-                    clipboard.setText(AnnotatedString(actText))
+                    vm.copySensitive(actText) // Night 3 (SEC): kept out of keyboard clipboard suggestions, as in the 1:1 chat
                     vm.showToast("Copied")
                 })
             }
@@ -1330,6 +1462,147 @@ fun GroupChatScreen(vm: HeyViewModel, groupId: String) {
             onConfirm = { vm.deleteGroupMessage(groupId, del.id) },
             onDismiss = { confirmDelete = null },
         )
+    }
+}
+
+// ---- Night 3: pending texts, unread line, jump to latest (mirrors AU3's Chat.kt; names differ so the JVM classes don't clash) ----
+
+/**
+ * One of my texts on its way out to the group, shown at once in the thread. It leaves when the real message arrives;
+ * if the send fails it stays, red, with Retry. Lives only on this screen (Hey has no outbox; nothing is written to disk).
+ */
+private class GroupOutgoing(val key: Long, val text: String, val before: Set<Long>, val time: String) {
+    var failed by mutableStateOf(false)
+}
+
+/** The [outgoing] texts not yet matched, one to one, by a message of mine in [messages] that wasn't there before. */
+private fun unsettledGroup(outgoing: List<GroupOutgoing>, messages: List<GroupMessage>, myId: String?, vm: HeyViewModel): List<GroupOutgoing> {
+    if (outgoing.isEmpty()) return emptyList()
+    val used = HashSet<Long>()
+    return outgoing.filter { o ->
+        if (o.failed) return@filter true
+        val hit = messages.lastOrNull { m ->
+            m.id !in used && m.id !in o.before && m.senderId != null && m.senderId == myId &&
+                (vm.openedOf(m) as? Opened.Ok)?.plain?.text == o.text
+        }
+        if (hit != null) used += hit.id
+        hit == null
+    }
+}
+
+/** The first of the [n] newest messages from other members — where "N unread messages" goes. */
+private fun groupUnreadStartOf(list: List<GroupMessage>, myId: String?, n: Int): Long? {
+    if (n <= 0) return null
+    val incoming = list.filter { it.kind != "system" && it.senderId != myId && !it.scheduled }
+    if (incoming.isEmpty()) return null
+    return incoming[maxOf(0, incoming.size - n)].id
+}
+
+/** Scroll bookkeeping kept out of Compose state on purpose: writing it redraws nothing. */
+private class GroupEndTracker {
+    var atEnd = true
+    var count = -1
+    var seen = 0
+    var outSeen = 0
+}
+
+/** "3 unread messages" above the first message that arrived since the group was last open (same look as Chat.kt). */
+@Composable
+private fun GroupUnreadDivider(count: Int) {
+    if (count <= 0) return
+    Box(Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 8.dp), contentAlignment = Alignment.Center) {
+        T(
+            if (count == 1) "1 unread message" else "$count unread messages",
+            Modifier.fillMaxWidth().background(HeyColors.Surface.copy(alpha = 0.85f)).padding(vertical = 6.dp),
+            size = HeyType.Caption, weight = FontWeight.SemiBold, color = HeyColors.Cobalt, align = TextAlign.Center, maxLines = 1,
+        )
+    }
+}
+
+/** The round "jump to latest" button over the bottom of the thread, with the new-message count on it. */
+@Composable
+private fun GroupJumpToLatest(count: Int, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    Box(modifier) {
+        Box(
+            Modifier
+                .padding(top = 6.dp)
+                .size(44.dp)
+                .shadow(3.dp, CircleShape)
+                .clip(CircleShape)
+                .background(HeyColors.Surface)
+                .clickable(role = Role.Button, onClickLabel = "Go to the newest message", onClick = onClick)
+                .semantics {
+                    contentDescription = when {
+                        count == 1 -> "Newest messages, 1 new message"
+                        count > 1 -> "Newest messages, $count new messages"
+                        else -> "Newest messages"
+                    }
+                },
+            contentAlignment = Alignment.Center,
+        ) { Icon(Icons.Outlined.KeyboardArrowDown, contentDescription = null, tint = HeyColors.Ink, modifier = Modifier.size(26.dp)) }
+        // the badge says its own count; the button above already says it, so it is hidden from TalkBack
+        if (count > 0) Box(Modifier.align(Alignment.TopCenter).clearAndSetSemantics {}) { UnreadBadge(count) }
+    }
+}
+
+/** My pending (clock) or failed (red, "Not sent · Tap to retry") text. Failed: tap = retry; long press = Retry, Edit, Copy, Delete. */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun GroupOutgoingBubble(
+    o: GroupOutgoing,
+    joinedAbove: Boolean,
+    tail: Boolean,
+    onRetry: () -> Unit,
+    onEdit: () -> Unit,
+    onDiscard: () -> Unit,
+    onCopy: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var menu by remember { mutableStateOf(false) }
+    val failed = o.failed
+    val shape = RoundedCornerShape(topStart = 18.dp, topEnd = if (joinedAbove) 6.dp else 18.dp, bottomEnd = if (tail) 4.dp else 6.dp, bottomStart = 18.dp)
+    Column(modifier.fillMaxWidth().padding(start = 48.dp), horizontalAlignment = Alignment.End) {
+        Box {
+            Box(
+                Modifier
+                    .widthIn(max = 300.dp)
+                    .clip(shape)
+                    .background(HeyColors.Ink)
+                    .then(
+                        if (failed) Modifier.combinedClickable(
+                            onClickLabel = "Retry", role = Role.Button, onClick = onRetry,
+                            onLongClickLabel = "More actions", onLongClick = { menu = true },
+                        )
+                        else Modifier.semantics(mergeDescendants = true) {},
+                    ),
+            ) {
+                Column(Modifier.padding(start = 12.dp, end = 10.dp, top = 7.dp, bottom = 6.dp)) {
+                    T(o.text, size = 16.sp, lineHeight = 22.sp, color = Color.White)
+                    Row(
+                        Modifier.align(Alignment.End).padding(start = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        T(o.time, size = 12.sp, color = Color.White.copy(alpha = 0.7f), maxLines = 1)
+                        if (failed) Icon(Icons.Outlined.ErrorOutline, contentDescription = "Not sent", tint = HeyColors.Alert, modifier = Modifier.size(15.dp))
+                        else Icon(Icons.Outlined.Schedule, contentDescription = "Waiting to go", tint = Color.White.copy(alpha = 0.7f), modifier = Modifier.size(13.dp))
+                    }
+                }
+            }
+            DropdownMenu(expanded = menu && failed, onDismissRequest = { menu = false }) {
+                DropdownMenuItem(text = { T("Retry") }, leadingIcon = { Icon(Icons.Outlined.Refresh, contentDescription = null, tint = HeyColors.Slate) }, onClick = { menu = false; onRetry() })
+                DropdownMenuItem(text = { T("Edit") }, leadingIcon = { Icon(Icons.Outlined.Edit, contentDescription = null, tint = HeyColors.Slate) }, onClick = { menu = false; onEdit() })
+                DropdownMenuItem(text = { T("Copy") }, leadingIcon = { Icon(Icons.Outlined.ContentCopy, contentDescription = null, tint = HeyColors.Slate) }, onClick = { menu = false; onCopy() })
+                DropdownMenuItem(text = { T("Delete", color = HeyColors.Danger) }, leadingIcon = { Icon(Icons.Outlined.Delete, contentDescription = null, tint = HeyColors.Danger) }, onClick = { menu = false; onDiscard() })
+            }
+        }
+        if (failed) {
+            Row(Modifier.padding(top = 4.dp, end = 2.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Icon(Icons.Outlined.ErrorOutline, contentDescription = null, tint = HeyColors.Danger, modifier = Modifier.size(14.dp))
+                // Danger on Wallpaper: 5.7:1
+                T("Not sent · Tap to retry", size = HeyType.Caption, weight = FontWeight.Medium, color = HeyColors.Danger, maxLines = 1)
+            }
+        }
     }
 }
 

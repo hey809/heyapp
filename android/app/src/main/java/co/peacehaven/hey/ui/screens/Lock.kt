@@ -109,6 +109,8 @@ import co.peacehaven.hey.ui.theme.Mono
 import kotlinx.coroutines.delay
 
 private const val PIN_MIN = 4
+/** Night 3 (SEC3, AppLock.pinUnreadable): what the lock screen says when the stored PIN can't be read on this phone. */
+private const val PIN_LOST = "Hey can't check your PIN on this phone any more. Tap Forgot your PIN? to see the way back."
 private const val PIN_MAX = 6
 
 /**
@@ -204,7 +206,12 @@ fun LockScreen(vm: HeyViewModel) {
     var pin by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
     val haptics = rememberHaptics()
-    val canBio = remember { vm.lock.biometrics && biometricsAvailable(context) }
+    // Night 3 (SEC3): the fingerprint / face prompt only when a success would actually unlock — not after a biometric
+    // was added to the phone, until Hey's PIN has been entered once (vm.biometricUsable, security/LockRules.kt).
+    val canBio = remember { vm.biometricUsable && biometricsAvailable(context) }
+    // Night 3 (SEC3): the PIN's encrypted store can't be read any more, so no PIN can be checked. Every try would be
+    // "Wrong PIN" and feed the wait; instead the keys rest and the screen points at "Forgot your PIN?".
+    val pinLost = vm.lock.pinUnreadable
     var bioShown by remember { mutableStateOf(false) }
     var forgotOpen by remember { mutableStateOf(false) }
     // Too many wrong tries: a pause between attempts. Night 2 (N2-L4): the pause is AppLock's, kept on disk with the
@@ -216,7 +223,7 @@ fun LockScreen(vm: HeyViewModel) {
     val cooling = waitMs > 0
 
     fun tryPin() {
-        if (cooling) return
+        if (cooling || pinLost) return
         if (vm.unlockWithPin(pin)) return
         haptics.perform(HeyHaptic.Reject)
         pin = ""
@@ -241,7 +248,14 @@ fun LockScreen(vm: HeyViewModel) {
         subtitle = null,
         pin = pin,
         // The iPhone's words (PinWait); the count ticks on screen, TalkBack hears it once (pinWaitSpoken).
-        error = if (cooling) PinWait.message(waitMs, wrong = lastWasMiss) else error,
+        error = when {
+            pinLost -> PIN_LOST
+            cooling -> PinWait.message(waitMs, wrong = lastWasMiss)
+            else -> error
+        },
+        // Night 3 (SEC3): why a fingerprint that was recognised still didn't open Hey (toasts aren't drawn over this
+        // screen). A wrong PIN or a wait, said in the same line, comes first.
+        hint = vm.lockNotice,
         errorSpoken = pinWaitSpoken(vm, misses, cooling, lastWasMiss),
         onDigit = {
             if (!cooling && pin.length < PIN_MAX) {
@@ -252,14 +266,14 @@ fun LockScreen(vm: HeyViewModel) {
         },
         onDelete = { pin = pin.dropLast(1) },
         primary = "Unlock",
-        primaryEnabled = pin.length >= PIN_MIN && !cooling,
+        primaryEnabled = pin.length >= PIN_MIN && !cooling && !pinLost,
         onPrimary = { tryPin() },
         onBiometric = if (canBio) ({ askBiometric() }) else null,
         footer = "Forgot your PIN?",
         onFooter = { forgotOpen = true },
         // Night 3 (as on iPhone): during a wait the keys look as unavailable as they are — they used to look
         // tappable and do nothing.
-        keysEnabled = !cooling,
+        keysEnabled = !cooling && !pinLost,
         shakes = misses,
     )
     // Night 2: there was no way out of a forgotten PIN at all — not even the truth about what to do. Same words as

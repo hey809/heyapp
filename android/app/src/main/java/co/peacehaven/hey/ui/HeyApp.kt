@@ -175,7 +175,20 @@ fun HeyApp(vm: HeyViewModel) {
     // default, and the switch promises "Chats come out blank in screenshots and recordings") a group conversation
     // could still be screenshotted or screen-recorded in full.
     val top = vm.top
-    SecureWindow(vm.locked || top is Screen.ViewOnce || ((top is Screen.Chat || top is Screen.GroupChat) && vm.blockScreenshots))
+    // Night 3 (SEC3): "Block screenshots" now covers every surface that shows who you talk to or what was said, not
+    // only an open conversation: the chat and group lists (names + last-message previews — the same text the chat
+    // shows), group info (members), a call in progress (who, with video), and the face and ID checks (a live face, a
+    // photo of an identity document). With the switch off nothing here is blocked — the CI walk turns it off before its chat shots.
+    // Locked and view-once stay blocked whatever the switch says.
+    val inApp = vm.stage == Stage.APP
+    val chatSurface = inApp && (
+        top is Screen.Chat || top is Screen.GroupChat || top is Screen.GroupInfo ||
+            (top == null && (vm.tab == Tab.CHATS || vm.tab == Tab.GROUPS))
+        )
+    val inCall = vm.activeCall != null
+    // The face check streams the user's face the same way; it goes with the ID check.
+    val idCheck = vm.stage == Stage.ID || vm.stage == Stage.FACE || (inApp && (top is Screen.VerifyId || top is Screen.VerifyFace))
+    SecureWindow(vm.locked || top is Screen.ViewOnce || (vm.blockScreenshots && (chatSurface || inCall || idCheck)))
 
     Box(Modifier.fillMaxSize().background(HeyColors.Surface)) {
         when {

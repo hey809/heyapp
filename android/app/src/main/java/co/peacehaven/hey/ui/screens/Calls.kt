@@ -268,8 +268,7 @@ private fun NewCallSheet(vm: HeyViewModel, onDismiss: () -> Unit) {
     val people = vm.conversations.map { it.contact }.filter { !vm.isSelf(it.id) }.sortedBy { it.name.lowercase() }
     val q = query.trim()
     val shown = if (q.isEmpty()) people else people.filter { it.name.contains(q, ignoreCase = true) || (it.username ?: "").contains(q, ignoreCase = true) }
-    HeySheet(onDismiss = onDismiss) {
-        T("New call", Modifier.padding(horizontal = HeySpace.Gutter, vertical = 4.dp).semantics { heading() }, size = HeyType.Headline, weight = FontWeight.SemiBold, color = HeyColors.Ink)
+    HeySheet(onDismiss = onDismiss, title = "New call") {
         if (people.isEmpty()) {
             T(
                 "You can call people you're connected with. Connect with someone on the People tab first.",

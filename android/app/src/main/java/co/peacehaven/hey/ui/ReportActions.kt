@@ -128,6 +128,7 @@ fun ReportSheet(vm: HeyViewModel, target: ReportTarget, onDismiss: () -> Unit) {
     var reason by remember { mutableStateOf<ReportReason?>(null) }
     var note by remember { mutableStateOf("") }
     var sending by remember { mutableStateOf(false) }
+    var blocking by remember { mutableStateOf(false) } // which of the two buttons is busy
     var error by remember { mutableStateOf<String?>(null) }
     val count = remember(target) { reportMessages(vm, target).size }
     val first = target.name.trim().substringBefore(' ').ifBlank { "them" }
@@ -136,6 +137,7 @@ fun ReportSheet(vm: HeyViewModel, target: ReportTarget, onDismiss: () -> Unit) {
         val r = reason ?: return
         if (sending) return
         sending = true
+        blocking = block
         error = null
         vm.report(
             reportBody(vm, target, r, note),
@@ -211,8 +213,13 @@ fun ReportSheet(vm: HeyViewModel, target: ReportTarget, onDismiss: () -> Unit) {
                 Modifier.fillMaxWidth().padding(start = HeySpace.Gutter, end = HeySpace.Gutter, top = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                HeyButton(if (sending) "Sending…" else "Report", onClick = { send(block = false) }, enabled = reason != null && !sending, modifier = Modifier.fillMaxWidth())
-                HeyButton("Report and block", onClick = { send(block = true) }, variant = Variant.DANGER, enabled = reason != null && !sending, modifier = Modifier.fillMaxWidth())
+                // Night 3: until a reason is picked the buttons are dimmed — and now the sheet says why.
+                if (reason == null) {
+                    T("Choose a reason to continue.", size = HeyType.Caption, color = HeyColors.Slate, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+                }
+                // Night 3: AU1's loading state — the pressed button keeps its words and shows a spinner (was "Sending…").
+                HeyButton("Report", onClick = { send(block = false) }, enabled = reason != null && (!sending || !blocking), loading = sending && !blocking, modifier = Modifier.fillMaxWidth())
+                HeyButton("Report and block", onClick = { send(block = true) }, variant = Variant.DANGER, enabled = reason != null && (!sending || blocking), loading = sending && blocking, modifier = Modifier.fillMaxWidth())
             }
         }
     }

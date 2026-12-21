@@ -48,8 +48,10 @@ import co.peacehaven.hey.HeyViewModel
 import co.peacehaven.hey.Screen
 import co.peacehaven.hey.net.ConnRequest
 import co.peacehaven.hey.net.Person
+import co.peacehaven.hey.net.shortTime
 import co.peacehaven.hey.ui.AvatarImage
 import co.peacehaven.hey.ui.ConfirmDialog
+import co.peacehaven.hey.ui.Divider
 import co.peacehaven.hey.ui.EmptyState
 import co.peacehaven.hey.ui.HeyButton
 import co.peacehaven.hey.ui.HeyHaptic
@@ -120,16 +122,6 @@ fun PeopleScreen(vm: HeyViewModel) {
         )
 
         LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = ListBottomPadding) {
-            if (!searching) {
-                item(key = "invite-code") {
-                    SettingsRow(
-                        Icons.Outlined.QrCode, "Have an invite code?",
-                        onClick = { codeSheet = true },
-                        subtitle = "Send a request with someone's code",
-                    )
-                }
-            }
-
             if (!searching && incoming.isNotEmpty()) {
                 item(key = "h-requests") { SectionHeader("Requests · ${incoming.size}") }
                 items(incoming, key = { "in-" + it.id }) { r -> IncomingRow(vm, r) }
@@ -139,7 +131,8 @@ fun PeopleScreen(vm: HeyViewModel) {
                 item(key = "h-sent") { SectionHeader("Sent · ${outgoing.size}") }
                 items(outgoing, key = { "out-" + it.id }) { r ->
                     val p = r.person
-                    PersonRow(vm, p, subtitle = personLine(p), state = RelationState.SENT) {
+                    // iPhone parity (IU5): who you're waiting for, and since when.
+                    PersonRow(vm, p, subtitle = listOf("Waiting for ${p.first}", shortTime(r.createdAt)).filter { it.isNotBlank() }.joinToString(" · "), state = RelationState.NONE) {
                         HeyButton(
                             "Pending",
                             onClick = { cancelTarget = PendingCancel(r.id, p.name, p.first) },
@@ -147,6 +140,18 @@ fun PeopleScreen(vm: HeyViewModel) {
                             small = true,
                         )
                     }
+                }
+            }
+
+            // After the requests, as on iPhone (PeopleTab.swift): answering someone comes before inviting someone.
+            if (!searching) {
+                if (incoming.isNotEmpty() || outgoing.isNotEmpty()) item(key = "invite-divider") { Divider(Modifier.fillMaxWidth().padding(top = 8.dp)) }
+                item(key = "invite-code") {
+                    SettingsRow(
+                        Icons.Outlined.QrCode, "Have an invite code?",
+                        onClick = { codeSheet = true },
+                        subtitle = "Type it or scan their QR to send a request",
+                    )
                 }
             }
 
@@ -236,7 +241,7 @@ private fun relationState(relation: String, online: Boolean): RelationState = wh
 
 /** Icon + word under the name: "Connected", "Request sent", "Blocked"… Nothing for someone you haven't met. */
 @Composable
-private fun RelationLine(state: RelationState) {
+private fun RelationLine(state: RelationState, since: String = "") {
     val (icon: ImageVector, text: String, color: Color) = when (state) {
         RelationState.NONE -> return
         RelationState.CONNECTED -> Triple(Icons.Outlined.Check, "Connected", HeyColors.Success)
@@ -248,13 +253,20 @@ private fun RelationLine(state: RelationState) {
     }
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         Icon(icon, contentDescription = null, tint = color, modifier = Modifier.size(14.dp))
-        T(text, size = 13.sp, weight = FontWeight.Medium, color = color, maxLines = 1)
+        T(if (since.isBlank()) text else "$text · $since", size = 13.sp, weight = FontWeight.Medium, color = color, maxLines = 1)
     }
 }
 
 @Composable
 private fun IncomingRow(vm: HeyViewModel, r: ConnRequest) {
     val p = r.person
+    // Night 3: one answer per request — a second tap while the first is on its way did the action twice (as iPhone).
+    var working by remember(r.id) { mutableStateOf(false) }
+    fun act(run: () -> kotlinx.coroutines.Job) {
+        if (working) return
+        working = true
+        run().invokeOnCompletion { working = false }
+    }
     ListRow(
         title = { RowTitle(p.name, p.verified) },
         onClick = { vm.open(Screen.Profile(p.id)) },
@@ -264,10 +276,10 @@ private fun IncomingRow(vm: HeyViewModel, r: ConnRequest) {
         // not see whom you were accepting.
         subtitle = {
             if (p.roleLine.isNotBlank()) RowSubtitle(p.roleLine)
-            RelationLine(if (r.via == "alias") RelationState.INVITED else RelationState.WANTS)
+            RelationLine(if (r.via == "alias") RelationState.INVITED else RelationState.WANTS, since = shortTime(r.createdAt))
             Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                HeyButton("Decline", onClick = { vm.decline(r.id) }, variant = Variant.OUTLINE, small = true)
-                HeyButton("Accept", onClick = { vm.accept(r.id, p.name) }, small = true, haptic = HeyHaptic.Confirm)
+                HeyButton("Decline", onClick = { act { vm.decline(r.id) } }, variant = Variant.OUTLINE, small = true, enabled = !working)
+                HeyButton("Accept", onClick = { act { vm.accept(r.id, p.name) } }, small = true, loading = working, haptic = HeyHaptic.Confirm)
             }
         },
     )

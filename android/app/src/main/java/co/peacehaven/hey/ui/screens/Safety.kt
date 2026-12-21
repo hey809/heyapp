@@ -74,6 +74,7 @@ import co.peacehaven.hey.ui.RowTitle
 import co.peacehaven.hey.ui.ScreenTopBar
 import co.peacehaven.hey.ui.SectionHeader
 import co.peacehaven.hey.ui.SettingsRow
+import co.peacehaven.hey.ui.SkeletonList
 import co.peacehaven.hey.ui.StatusBarIcons
 import co.peacehaven.hey.ui.SwitchRow
 import co.peacehaven.hey.ui.T
@@ -346,7 +347,7 @@ fun FlipHideScreen(vm: HeyViewModel) {
                 }
                 val list = apps
                 if (list == null) {
-                    item(key = "loading") { T("Loading apps…", Modifier.padding(HeySpace.Gutter), size = HeyType.Secondary, color = HeyColors.Slate) }
+                    item(key = "loading") { SkeletonList(count = 6, avatar = false, lines = 1, label = "Loading apps…") }
                 } else {
                     items(list, key = { it.packageName }) { a ->
                         DecoyRow(a, a.label, vm.decoyPackage == a.packageName) { vm.setDecoy(a.packageName, a.label) }

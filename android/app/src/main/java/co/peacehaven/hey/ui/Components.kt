@@ -467,8 +467,8 @@ fun RemoteImage(
 
 /** Verified: the brass seal (face check + ID photo done). */
 @Composable
-fun VerifiedBadge(size: Dp = 16.dp, modifier: Modifier = Modifier) {
-    SealBadge(size, modifier)
+fun VerifiedBadge(size: Dp = 16.dp, modifier: Modifier = Modifier, describe: Boolean = true) {
+    SealBadge(size, modifier, describe = describe)
 }
 
 @Composable

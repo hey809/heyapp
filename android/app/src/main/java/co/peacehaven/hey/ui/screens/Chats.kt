@@ -267,6 +267,7 @@ private fun ChatRow(vm: HeyViewModel, conv: Conversation, myId: String?, onLongP
         title = { RowTitle(displayName(vm, c), verified = vm.lineVerified(c.id)) },
         onClick = { vm.open(Screen.Chat(c.id)) },
         onLongClick = onLongPress,
+        divider = true, // Night 3 (AU1): hairline under each chat, from the text on, as on iPhone
         leading = { ChatAvatar(vm, c, 50.dp, showOnline = true) },
         subtitle = {
             when {
@@ -481,6 +482,8 @@ private fun NewChatSheet(vm: HeyViewModel, onDismiss: () -> Unit) {
                         onClick = { onDismiss(); vm.open(Screen.Chat(c.id)) },
                         leading = { AvatarImage(c.id, c.name, c.hasAvatar, { vm.avatar(it) }, 50.dp, online = vm.isOnline(c)) },
                         subtitle = if (c.roleLine.isNotBlank()) ({ RowSubtitle(c.roleLine) }) else null,
+                        modifier = Modifier.animateItem(),
+                        divider = true,
                     )
                 }
             }
