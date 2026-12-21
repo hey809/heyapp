@@ -19,6 +19,8 @@ struct ChatView: View {
     @State private var recording = false
     @State private var initialUnread: Int? = nil
     @State private var atBottom = true
+    /// Bookkeeping for the follow-the-bottom scrolling, kept OUT of SwiftUI state on purpose (see `ScrollKeeper`).
+    @State private var keeper = ScrollKeeper()
     @State private var didInitialScroll = false
     @State private var olderAnchor: String? = nil
     @State private var loadingOlder = false
@@ -389,8 +391,8 @@ struct ChatView: View {
                     HStack { TypingBubble(); Spacer(minLength: 48) }.padding(.top, 10).id("typing")
                 }
                 Color.clear.frame(height: 6).id("bottom")
-                    .onAppear { atBottom = true }
-                    .onDisappear { atBottom = false }
+                    .onAppear { bottomMarker(visible: true) }
+                    .onDisappear { bottomMarker(visible: false) }
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 8)
@@ -414,12 +416,19 @@ struct ChatView: View {
                 .transition(.opacity)
             }
         }
-        .onAppear { if threadLoaded { initialScroll(proxy) } }
-        .onChange(of: list.last?.id) { _ in
+        .onAppear {
+            keeper.lastId = list.last?.id
+            if threadLoaded { initialScroll(proxy) }
+        }
+        .onChange(of: list.last?.id) { newId in
+            // Only a NEWER last message moves the list (not a deletion, an older page or a re-sort).
+            let previous = keeper.lastId
+            keeper.lastId = newId
             if !didInitialScroll {
                 initialScroll(proxy)
-            } else if atBottom || list.last.map({ isMine($0) }) == true {
-                withAnimation(HeyMotion.medium) { proxy.scrollTo("bottom", anchor: .bottom) }
+            } else if let newId, previous.map({ newId > $0 }) ?? true,
+                      atBottom || keeper.bottomVisible || list.last.map({ isMine($0) }) == true {
+                followBottom(proxy)
             }
         }
         .onChange(of: list.first?.id) { _ in
@@ -430,7 +439,51 @@ struct ChatView: View {
             loadingOlder = false
         }
         .onChange(of: typing) { on in
-            if on && atBottom { withAnimation(HeyMotion.small) { proxy.scrollTo("bottom", anchor: .bottom) } }
+            if on && atBottom { followBottom(proxy) }
+        }
+    }
+
+    /*
+     * Night 2 (CI walk stalls, 2 runs in 5): a message arriving in the open chat with the keyboard up could keep the app
+     * from ever going idle. The bottom marker's onAppear / onDisappear wrote `atBottom` straight away — during layout,
+     * while an animated scroll and the keyboard's own resize were both moving the marker across the edge — and every
+     * write re-ran this whole body (rows rebuilt, the jump button toggled), which moved things again. Now:
+     *  - the marker's raw visibility goes into `keeper` (a plain object: writing it re-renders nothing);
+     *  - `atBottom` follows it only after it has stayed the same for 250 ms, and never in the middle of a scroll;
+     *  - only one animated scroll to the bottom runs at a time; a request made during it is folded into one quiet,
+     *    unanimated scroll when it ends.
+     * What the user sees is unchanged: the list follows new messages at the bottom, the button shows when scrolled up.
+     */
+
+    /// The bottom marker came into view or left it.
+    private func bottomMarker(visible: Bool) {
+        keeper.bottomVisible = visible
+        keeper.generation &+= 1
+        let gen = keeper.generation
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { settleAtBottom(gen) }
+    }
+
+    /// Copies the marker's visibility into `atBottom` once it has held still (and no scroll is running).
+    private func settleAtBottom(_ gen: Int) {
+        guard gen == keeper.generation, !keeper.scrolling else { return }
+        if atBottom != keeper.bottomVisible { atBottom = keeper.bottomVisible }
+    }
+
+    /// Scrolls to the newest message — one animated scroll at a time.
+    private func followBottom(_ proxy: ScrollViewProxy) {
+        if keeper.scrolling {
+            keeper.pending = true
+            return
+        }
+        keeper.scrolling = true
+        withAnimation(HeyMotion.medium) { proxy.scrollTo("bottom", anchor: .bottom) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
+            if keeper.pending {
+                keeper.pending = false
+                proxy.scrollTo("bottom", anchor: .bottom)
+            }
+            keeper.scrolling = false
+            settleAtBottom(keeper.generation)
         }
     }
 
@@ -718,9 +771,7 @@ struct ChatView: View {
         .background(HeyColors.surface.ignoresSafeArea(edges: .bottom))
         .onChange(of: composerFocused) { focused in
             if focused && atBottom {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-                    withAnimation(HeyMotion.medium) { proxy.scrollTo("bottom", anchor: .bottom) }
-                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { followBottom(proxy) }
             }
         }
     }
@@ -996,4 +1047,19 @@ struct ChatView: View {
         model.sendDocument(url, to: ref)
         Haptics.tap()
     }
+}
+
+/// ChatView's scroll bookkeeping. A class held in `@State` so the view keeps the same one across renders, and NOT an
+/// ObservableObject: changing these must never re-render the chat (that was the loop; see `bottomMarker`).
+private final class ScrollKeeper {
+    /// The bottom marker is on screen right now (raw, as last reported).
+    var bottomVisible = true
+    /// Bumped on every marker change; a settle that finds a newer one does nothing.
+    var generation = 0
+    /// An animated scroll to the bottom is running.
+    var scrolling = false
+    /// Another scroll to the bottom was asked for while one was running.
+    var pending = false
+    /// The id of the last message the list has scrolled for.
+    var lastId: Int?
 }
