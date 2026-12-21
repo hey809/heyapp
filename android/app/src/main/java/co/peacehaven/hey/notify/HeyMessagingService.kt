@@ -53,7 +53,8 @@ class HeyMessagingService : FirebaseMessagingService() {
         fun session(context: Context): Pair<String, String>? {
             val prefs = context.getSharedPreferences("hey", Context.MODE_PRIVATE)
             val server = prefs.getString("server", null)?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-            val token = prefs.getString("token", null)?.takeIf { it.isNotEmpty() } ?: return null
+            // Night 3 (SEC3): the token is in the Keystore-encrypted store now (net/SessionStore.kt).
+            val token = co.peacehaven.hey.net.SessionStore.read(context)?.takeIf { it.isNotEmpty() } ?: return null
             return server to token
         }
     }

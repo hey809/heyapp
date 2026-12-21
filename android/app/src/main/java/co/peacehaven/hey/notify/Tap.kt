@@ -32,6 +32,23 @@ sealed interface Tap {
         const val INCOMING_CALL = "incoming_call"
 
         /**
+         * Night 3 (SEC3): the extra that proves an intent came from one of Hey's OWN notifications. MainActivity is
+         * exported (it is the launcher), so any app on the phone could start it with `open_chat` / `decline_call`
+         * extras: decline a ringing call by id, or push a chat with any user id over whatever the person was doing.
+         * Each notification's intent now carries this install's random secret (notify/HeyNotifications.kt `tapSecret`),
+         * held in Hey's private storage. Other apps can't read it: a PendingIntent's extras are not visible to the apps
+         * that can fire it (a notification listener can press the notification, which is the person's own tap anyway).
+         */
+        const val PROOF = "hey_tap"
+
+        /** The extras carry [secret] (compared in constant time). A missing or blank secret proves nothing. */
+        fun proven(extras: Map<String, String?>, secret: String?): Boolean {
+            val given = extras[PROOF]?.trim().orEmpty()
+            if (secret.isNullOrBlank() || given.isEmpty()) return false
+            return java.security.MessageDigest.isEqual(given.toByteArray(), secret.toByteArray())
+        }
+
+        /**
          * Night 2: whether an intent's extras are a tap that just happened. Not when the activity is being RESTORED
          * ([restored]: process death, or a theme / font-size / language change — `configChanges` does not cover those):
          * getIntent() is then the original launch intent again, extras and all, because removeExtra() only changed the

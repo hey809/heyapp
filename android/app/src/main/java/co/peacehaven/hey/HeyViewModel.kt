@@ -28,6 +28,11 @@ import co.peacehaven.hey.crypto.SealDecision
 import co.peacehaven.hey.crypto.SealProof
 import co.peacehaven.hey.crypto.SealRule
 import co.peacehaven.hey.crypto.SealedContext
+import co.peacehaven.hey.media.UriGuard
+import co.peacehaven.hey.net.SessionStore
+import co.peacehaven.hey.security.BiometricKey
+import co.peacehaven.hey.security.BiometricRule
+import co.peacehaven.hey.security.LockTimer
 import co.peacehaven.hey.crypto.Opened
 import co.peacehaven.hey.crypto.Plain
 import co.peacehaven.hey.crypto.VerifiedBundle
@@ -194,7 +199,8 @@ fun disappearLabel(seconds: Int): String = DisappearOptions.firstOrNull { it.fir
 class HeyViewModel(app: Application) : AndroidViewModel(app) {
 
     private val prefs = app.getSharedPreferences("hey", Context.MODE_PRIVATE)
-    private val api = Api(savedOrBuiltInServer(), prefs.getString("token", null))
+    // Night 3 (SEC3): the token is read from the Keystore-encrypted store (net/SessionStore.kt; moved there on first read).
+    private val api = Api(savedOrBuiltInServer(), SessionStore.read(app))
 
     /** True while the app is visible on screen. Used to decide between in-app toast and system notification. */
     var isInForeground = false
@@ -261,24 +267,67 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var needsPinSetup by mutableStateOf(!lock.hasPin)
         private set
+    /** Night 3 (SEC3): SystemClock.elapsedRealtime() when Hey left the screen; 0 = it hasn't (security/LockRules.kt LockTimer). */
     private var backgroundedAt = 0L
+
+    /** Night 3 (SEC3): ties fingerprint / face unlock to the biometrics enrolled when Hey's PIN was last entered. */
+    private val bioKey = BiometricKey(app)
+
+    /** Night 3 (SEC3): the Hey PIN was just entered or chosen: biometrics enrolled now are the person's (BiometricRule). */
+    private fun renewBiometricKey() {
+        val app = getApplication<Application>()
+        viewModelScope.launch(Dispatchers.Default) {
+            val enrolled = runCatching {
+                androidx.biometric.BiometricManager.from(app)
+                    .canAuthenticate(androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_STRONG) ==
+                    androidx.biometric.BiometricManager.BIOMETRIC_SUCCESS
+            }.getOrDefault(false)
+            runCatching { bioKey.renewAfterPin(enrolled) }
+        }
+    }
+
+    /**
+     * Night 3 (SEC3): would a fingerprint / face success unlock Hey right now? False after a biometric was added to the
+     * phone, until Hey's PIN is entered once. The lock screen can use it to skip the prompt (request to the UI owner).
+     */
+    val biometricUsable: Boolean get() = lock.biometrics && BiometricRule.allow(bioKey.state())
 
     fun setPin(pin: String) {
         lock.setPin(pin)
         needsPinSetup = false
         locked = false
+        renewBiometricKey()
         afterOpened()
     }
 
     fun unlockWithPin(pin: String): Boolean {
         val ok = lock.checkPin(pin)
-        if (ok) { locked = false; afterOpened() }
+        if (ok) { lockNotice = null; locked = false; renewBiometricKey(); afterOpened() }
         return ok
     }
 
-    fun unlocked() { locked = false; afterOpened() }
+    /**
+     * A fingerprint / face success on the lock screen. Night 3 (SEC3): it unlocks only if the biometric key is still
+     * valid ([BiometricRule]) — a fingerprint added to the phone since Hey's PIN was last entered, e.g. by a thief who
+     * knows the phone's own screen-lock PIN, no longer walks past Hey's lock. Refused: Hey stays locked and says why.
+     */
+    fun unlocked() {
+        if (!lock.biometrics) return
+        val state = bioKey.state()
+        if (!BiometricRule.allow(state)) { lockNotice = BiometricRule.refusedMessage(state); return }
+        lockNotice = null
+        locked = false
+        afterOpened()
+    }
 
-    fun changePin(pin: String) { lock.setPin(pin); showToast("PIN changed") }
+    /**
+     * Night 3 (SEC3): why a fingerprint / face success did not unlock, for the lock screen to show (toasts are not drawn
+     * over the lock screen). Request to the UI owner: show it under the PIN dots in ui/screens/Lock.kt LockScreen.
+     */
+    var lockNotice by mutableStateOf<String?>(null)
+        private set
+
+    fun changePin(pin: String) { lock.setPin(pin); renewBiometricKey(); showToast("PIN changed") }
 
     // ---- sign-in -----------------------------------------------------------------------
     var server by mutableStateOf(savedOrBuiltInServer())
@@ -684,7 +733,7 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
                     prefs.edit().putString(SOS_HANDLED, out.user.sosWipedAt).apply()
                 }
                 saveMe(out.user)
-                prefs.edit().putString("token", out.token).apply()
+                SessionStore.write(getApplication(), out.token)
                 // Show notification permission prompt on Android 13+ after sign-in
                 if (android.os.Build.VERSION.SDK_INT >= 33) {
                     showNotificationPrompt = true
@@ -953,6 +1002,8 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
         // already built — Main.immediate runs it up to its first suspension — so it does carry the token.
         api.endSession()
         prefs.edit().apply { HeyPrefs.ACCOUNT_KEYS.forEach { remove(it) } }.apply()
+        SessionStore.clear(getApplication())
+        deleteDecryptedMedia()
         me = null
         conversations = emptyList(); threads.clear(); requests = Requests(); people = emptyList()
         profiles.clear(); permissions.clear(); callHistory = emptyList(); blocked = emptyList(); alias = null
@@ -1220,6 +1271,7 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun setAvatar(uri: Uri) = launchSafe {
+        requireForeignUri(uri)
         val bytes = withContext(Dispatchers.IO) { compressSquare(uri, 512, 85) } ?: throw ApiError("Couldn't read that photo.")
         saveMe(api.setAvatar(bytes))
         avatars.remove(me?.id ?: "")
@@ -1573,6 +1625,7 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Sends a photo (optionally view-once), a file or a video picked from the phone. */
     fun sendFromUri(userId: String, uri: Uri, kind: String) {
+        if (!isForeignUri(uri)) { showToast(FOREIGN_URI_ONLY); return }
         sending = when (kind) { "image", "viewonce" -> "photo"; "video" -> "video"; else -> "file" }
         launchSafe {
             try {
@@ -1768,6 +1821,18 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
         return decode(bytes, 1400) ?: throw ApiError("This photo couldn't be shown.")
     }
 
+    /**
+     * Night 3 (SEC3, media/UriGuard.kt): a URI another app handed back (a picker, the crop screen) is read only if it is
+     * someone else's `content://` — never a `file://` path or Hey's own provider, which would let that app have Hey
+     * upload or send one of Hey's private files.
+     */
+    private fun isForeignUri(uri: Uri): Boolean =
+        UriGuard.isForeignContent(uri.scheme, uri.authority, getApplication<Application>().packageName)
+
+    private fun requireForeignUri(uri: Uri) {
+        if (!isForeignUri(uri)) throw ApiError(FOREIGN_URI_ONLY)
+    }
+
     /** A file / voice note / video: downloaded, checked, decrypted into the app's private cache, and returned. */
     suspend fun download(m: Message): File {
         val id = m.attachmentId ?: throw ApiError("This file is no longer available.")
@@ -1880,7 +1945,7 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
                     ),
                 )
                 api.token = out.token
-                prefs.edit().putString("token", out.token).apply()
+                SessionStore.write(getApplication(), out.token)
                 keyStore.markRegistered(user.id)
                 e2ee.bundles.invalidate(user.id)
                 // the live connection is per device: reopen it with the new token so this phone's envelopes arrive
@@ -2502,6 +2567,7 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun setGroupPhoto(groupId: String, uri: Uri) = launchSafe {
+        requireForeignUri(uri)
         val bytes = withContext(Dispatchers.IO) { compress(uri, 900) } ?: throw ApiError("Couldn't read that photo.")
         api.setGroupAvatar(groupId, bytes)
         groupAvatars.remove(groupId); avatarVersion++
@@ -2612,6 +2678,7 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun sendGroupFromUri(groupId: String, uri: Uri, kind: String) {
+        if (!isForeignUri(uri)) { showToast(FOREIGN_URI_ONLY); return }
         sending = when (kind) { "image" -> "photo"; "video" -> "video"; else -> "file" }
         launchSafe {
             try {
@@ -2695,7 +2762,8 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
     /** Called when the app comes to the foreground. */
     fun onForeground() {
         isInForeground = true
-        if (lock.hasPin && backgroundedAt > 0 && System.currentTimeMillis() - backgroundedAt >= lock.lockAfterSeconds * 1000L) locked = true
+        // Night 3 (SEC3): time since boot, not the wall clock — setting the date back no longer stops Hey locking.
+        if (LockTimer.shouldLock(lock.hasPin, backgroundedAt, android.os.SystemClock.elapsedRealtime(), lock.lockAfterSeconds)) locked = true
         backgroundedAt = 0
         // 8.0: the person is looking at Hey, so the "New message" notifications have done their job. They used to
         // stay in the shade (and on the icon) until 49 more arrived.
@@ -2708,7 +2776,7 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
     /** Called when the app goes to the background: go offline (unless a call is running). */
     fun onBackground() {
         isInForeground = false
-        backgroundedAt = System.currentTimeMillis()
+        backgroundedAt = android.os.SystemClock.elapsedRealtime().coerceAtLeast(1L)
         if (!Live.wanted(inForeground = false, inCall = activeCall != null)) stopLive()
         stopTicker()
     }
@@ -3262,6 +3330,39 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
         signOut("Your emergency wipe ran. Everything Hey kept on this phone was erased.")
     }
 
+    /**
+     * Night 3 (SEC3): the decrypted copies of photos, videos, files and voice notes in the private cache, and the
+     * profile-photo crop. They used to outlive a sign-out — readable plaintext of the old account's chats on the phone
+     * for as long as the cache lasted. A later sign-in downloads and decrypts again what it needs.
+     */
+    private fun deleteDecryptedMedia() {
+        val cache = getApplication<Application>().cacheDir
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { File(cache, "files").deleteRecursively() }
+            runCatching { File(cache, "voice").deleteRecursively() }
+            runCatching { File(cache, "crop_avatar.jpg").delete() }
+        }
+    }
+
+    /**
+     * Night 3 (SEC3): copies a message (or anything from a chat) to the clipboard marked as SENSITIVE. Android 13+ then
+     * hides it in the "copied" preview, and keyboards that honour the flag keep it out of their clipboard history and
+     * suggestions — a decrypted message used to sit in plain sight there. For the UI owner: use this instead of
+     * LocalClipboardManager.setText for message text (ui/screens/Chat.kt, Groups.kt).
+     */
+    fun copySensitive(text: String) {
+        val app = getApplication<Application>()
+        val cm = app.getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager ?: return
+        val clip = android.content.ClipData.newPlainText("Hey", text)
+        runCatching {
+            clip.description.extras = android.os.PersistableBundle().apply {
+                // ClipDescription.EXTRA_IS_SENSITIVE (API 33); the same key, spelled out, is what keyboards read below that.
+                putBoolean("android.content.extra.IS_SENSITIVE", true)
+            }
+        }
+        runCatching { cm.setPrimaryClip(clip) }
+    }
+
     /** Keys, encrypted stores, decrypted media, caches and local settings. The server address and the app PIN stay. */
     private fun wipeLocalData() {
         endCallLocally()
@@ -3275,6 +3376,7 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
         val server = prefs.getString("server", "") ?: ""
         val cc = prefs.getString("cc", "+91") ?: "+91"
         val handled = prefs.getString(SOS_HANDLED, null)
+        runCatching { SessionStore.clear(app) } // Night 3 (SEC3): the token lives in its own encrypted store now
         val edit = prefs.edit().clear().putString("server", server).putString("cc", cc)
         if (handled != null) edit.putString(SOS_HANDLED, handled)
         edit.commit()
@@ -3610,6 +3712,8 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
         // These names are also listed in [HeyPrefs], which decides what a sign-out takes away and what the phone
         // keeps. Change a name here and change it there — Bugs80Test pins the strings down.
         const val NOTIFY_HIDDEN = "hidden"
+        /** Night 3 (SEC3): a URI Hey won't read (UriGuard). */
+        private const val FOREIGN_URI_ONLY = "Couldn't read that. Pick it again from your photos or files."
         const val NOTIFY_SENDER = "sender"
         private const val NOTIFY_MODE = "notifyMode"
         private const val VOICE_MASK = "voiceMask"

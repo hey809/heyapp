@@ -62,3 +62,12 @@
 -keepattributes SourceFile,LineNumberTable
 -renamesourcefileattribute SourceFile
 -keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod
+
+# ---- Night 3 (SEC3): no debug logging in a minified release -------------------------------------------------------
+# Hey logs no secrets today (checked: every Log call is a warning with a fixed text or an exception class name), but a
+# future Log.d/Log.v of a token or a message would ship. With R8 on, these calls are removed from the release build.
+# Warnings and errors stay: they are what a crash report needs.
+-assumenosideeffects class android.util.Log {
+    public static int v(...);
+    public static int d(...);
+}

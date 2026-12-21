@@ -43,6 +43,27 @@ object HeyNotifications {
     private var messageCounter = 0
     private var groupCounter = 0
 
+    /**
+     * Night 3 (SEC3): this install's random secret, put on every notification intent as [Tap.PROOF] so MainActivity
+     * acts only on taps that came from Hey's own notifications (see Tap.PROOF). Kept in Hey's private storage so it
+     * outlives the process (a notification can be tapped after Hey was killed); made once.
+     */
+    @Synchronized
+    fun tapSecret(context: Context): String {
+        val prefs = context.getSharedPreferences("hey.tap", Context.MODE_PRIVATE)
+        prefs.getString("secret", null)?.takeIf { it.length >= 32 }?.let { return it }
+        val bytes = ByteArray(16).also { java.security.SecureRandom().nextBytes(it) }
+        val secret = bytes.joinToString("") { "%02x".format(it) }
+        prefs.edit().putString("secret", secret).commit()
+        return secret
+    }
+
+    /** A launch of Hey from one of its notifications, carrying the proof. */
+    private fun tapIntent(context: Context): Intent = Intent(context, MainActivity::class.java).apply {
+        flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        putExtra(Tap.PROOF, tapSecret(context))
+    }
+
     /** Create the notification channels on app start. Safe to call multiple times. */
     fun createChannels(context: Context) {
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -93,8 +114,7 @@ object HeyNotifications {
     fun showMessageNotification(context: Context, title: String, chatId: String?, isGroup: Boolean = false) {
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 
-        val intent = Intent(context, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        val intent = tapIntent(context).apply {
             if (chatId != null) {
                 putExtra(Tap.OPEN_CHAT, chatId)
                 // 8.0: groups are opened by the same extra; this says which kind of chat the id is.
@@ -117,6 +137,17 @@ object HeyNotifications {
             .setAutoCancel(true)
             .setContentIntent(pending)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            // Night 3 (SEC3): with "Show sender's name" on, the title is a person or group name. On a lock screen set to
+            // hide sensitive content, Android shows this public version instead: no name, ever.
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(
+                NotificationCompat.Builder(context, channel)
+                    .setSmallIcon(SMALL_ICON)
+                    .setContentTitle("Hey")
+                    .setContentText("New message")
+                    .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+                    .build(),
+            )
 
         nm.notify(id, builder.build())
     }
@@ -129,8 +160,7 @@ object HeyNotifications {
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         ringingCallId = callId
 
-        val fullScreenIntent = Intent(context, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        val fullScreenIntent = tapIntent(context).apply {
             putExtra(Tap.INCOMING_CALL, callId)
         }
         val fullScreenPending = PendingIntent.getActivity(
@@ -138,8 +168,7 @@ object HeyNotifications {
             fullScreenIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
-        val answerIntent = Intent(context, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        val answerIntent = tapIntent(context).apply {
             putExtra(Tap.ANSWER_CALL, callId)
         }
         val answerPending = PendingIntent.getActivity(
@@ -147,8 +176,7 @@ object HeyNotifications {
             answerIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
-        val declineIntent = Intent(context, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        val declineIntent = tapIntent(context).apply {
             putExtra(Tap.DECLINE_CALL, callId)
         }
         val declinePending = PendingIntent.getActivity(
@@ -167,6 +195,16 @@ object HeyNotifications {
             .setAutoCancel(true)
             .setOngoing(true)
             .setFullScreenIntent(fullScreenPending, true)
+            // Night 3 (SEC3): who is calling is not shown on a lock screen set to hide sensitive content.
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(
+                NotificationCompat.Builder(context, CHANNEL_CALLS)
+                    .setSmallIcon(SMALL_ICON)
+                    .setContentTitle("Hey")
+                    .setContentText("Incoming $kind call")
+                    .setCategory(NotificationCompat.CATEGORY_CALL)
+                    .build(),
+            )
             .addAction(0, "Decline", declinePending)
             .addAction(0, "Answer", answerPending)
             // Night 2: the server stops ringing after 45 s (server/app/routers/calls.py RING_SECONDS) and sends a

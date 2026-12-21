@@ -1,14 +1,30 @@
 package co.peacehaven.hey.security
 
 import android.content.Context
-import java.security.MessageDigest
+import android.content.SharedPreferences
 import java.security.SecureRandom
 
-/** App PIN, stored as a salted hash. Fingerprint / face unlock come from the phone (BiometricPrompt). */
+/**
+ * App PIN, stored as a salted hash. Fingerprint / face unlock come from the phone (BiometricPrompt).
+ *
+ * Night 3 (SEC3): the hash and the miss counter are in a Keystore-encrypted store, and a store that can't be read
+ * keeps Hey locked — the rules, and why, are in [PinVault]. Only the settings that are not secret stay in the plain
+ * "hey.lock" file.
+ */
 class AppLock(context: Context) {
     private val prefs = context.getSharedPreferences("hey.lock", Context.MODE_PRIVATE)
+    private val vault = PinVault(openSecure(context)?.let { PrefsStore(it) }, PrefsStore(prefs)) { n ->
+        ByteArray(n).also { SecureRandom().nextBytes(it) }
+    }
 
-    val hasPin: Boolean get() = prefs.contains("hash")
+    val hasPin: Boolean get() = vault.hasPin
+
+    /**
+     * A PIN was chosen but can no longer be checked on this phone (its encrypted store is unreadable): nothing unlocks
+     * Hey; "Forgot your PIN?" is the way back. The lock screen may say so (request to the UI owner).
+     */
+    val pinUnreadable: Boolean get() = vault.storeLost
+
     var biometrics: Boolean
         get() = prefs.getBoolean("biometrics", true)
         set(value) = prefs.edit().putBoolean("biometrics", value).apply()
@@ -19,8 +35,7 @@ class AppLock(context: Context) {
         set(value) = prefs.edit().putInt("lockAfter", value).apply()
 
     fun setPin(pin: String) {
-        val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }
-        prefs.edit().putString("salt", hex(salt)).putString("hash", hex(hash(pin, salt))).putInt("failed", 0).remove("failedAt").remove("failedAtElapsed").apply()
+        vault.setPin(pin)
     }
 
     /**
@@ -28,34 +43,25 @@ class AppLock(context: Context) {
      * ([cooldownRemainingMs]) — the pause used to live only in the lock screen's state, so killing the app skipped
      * it. A refusal during the cool-down is not counted as another wrong PIN.
      */
-    fun checkPin(pin: String, now: Long = System.currentTimeMillis(), nowElapsed: Long = android.os.SystemClock.elapsedRealtime()): Boolean {
-        if (cooldownRemainingMs(now, nowElapsed) > 0) return false
-        val salt = prefs.getString("salt", null)?.let { unhex(it) } ?: return false
-        val ok = hex(hash(pin, salt)) == prefs.getString("hash", "")
-        // commit(): the count and the time must be on disk before the app can be killed to skip the pause.
-        if (ok) prefs.edit().putInt("failed", 0).remove("failedAt").remove("failedAtElapsed").commit()
-        else prefs.edit().putInt("failed", failedAttempts + 1).putLong("failedAt", now).putLong("failedAtElapsed", nowElapsed).commit()
-        return ok
-    }
+    fun checkPin(pin: String, now: Long = System.currentTimeMillis(), nowElapsed: Long = android.os.SystemClock.elapsedRealtime()): Boolean =
+        vault.checkPin(pin, now, nowElapsed)
 
-    val failedAttempts: Int get() = prefs.getInt("failed", 0)
+    val failedAttempts: Int get() = vault.failedAttempts
 
     /**
      * Night 2: milliseconds left before the next PIN attempt is allowed; 0 = go ahead. Survives the app being killed
      * (security/PinCooldown.kt: the iPhone schedule, 3 s up to 1 h).
      */
     fun cooldownRemainingMs(now: Long = System.currentTimeMillis(), nowElapsed: Long = android.os.SystemClock.elapsedRealtime()): Long =
-        PinCooldown.remainingMs(failedAttempts, prefs.getLong("failedAt", 0L), now, prefs.getLong("failedAtElapsed", -1L), nowElapsed)
+        vault.cooldownRemainingMs(now, nowElapsed)
 
-    fun clear() = prefs.edit().clear().apply()
+    private companion object {
+        const val SECURE_FILE = "hey.lock.secure"
 
-    private fun hash(pin: String, salt: ByteArray): ByteArray {
-        val md = MessageDigest.getInstance("SHA-256")
-        var out = md.digest(salt + pin.toByteArray())
-        repeat(5000) { out = md.digest(out + salt) } // slow down guessing a little
-        return out
+        /**
+         * The encrypted store, or null if the Keystore can't open it right now. Unlike crypto/KeyStore.kt this NEVER
+         * deletes an unreadable file and starts again: that would turn "can't read the PIN" into "no PIN" (PinVault).
+         */
+        fun openSecure(context: Context): SharedPreferences? = openEncryptedPrefs(context, SECURE_FILE)
     }
-
-    private fun hex(b: ByteArray) = b.joinToString("") { "%02x".format(it) }
-    private fun unhex(s: String) = ByteArray(s.length / 2) { s.substring(it * 2, it * 2 + 2).toInt(16).toByte() }
 }

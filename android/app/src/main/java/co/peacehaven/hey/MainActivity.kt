@@ -66,7 +66,11 @@ class MainActivity : FragmentActivity() {
         val keys = listOf(Tap.OPEN_CHAT, Tap.OPEN_GROUP, Tap.ANSWER_CALL, Tap.DECLINE_CALL, Tap.INCOMING_CALL)
         val map = keys.associateWith { runCatching { extras.getString(it) }.getOrNull() }
         if (map.values.all { it.isNullOrBlank() }) return
-        keys.forEach { intent?.removeExtra(it) }  // `intent` is nullable; the early return above was on `extras`
+        val proof = runCatching { extras.getString(Tap.PROOF) }.getOrNull()
+        (keys + Tap.PROOF).forEach { intent?.removeExtra(it) }  // `intent` is nullable; the early return above was on `extras`
+        // Night 3 (SEC3): only Hey's own notifications carry this install's secret. Another app that starts this exported
+        // activity with `decline_call` / `open_chat` extras is ignored: Hey just opens, as from the launcher.
+        if (!Tap.proven(mapOf(Tap.PROOF to proof), co.peacehaven.hey.notify.HeyNotifications.tapSecret(this))) return
         Tap.of(map)?.let { vm.onNotificationTap(it) }
     }
 
