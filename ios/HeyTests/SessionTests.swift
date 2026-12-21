@@ -421,7 +421,12 @@ final class SessionTests: XCTestCase {
         _ = try ks.ensureKeys(userId: "me")
         XCTAssertNil(ks.contextSince(device: "dev-a"))
         ks.setContextSince(device: "dev-a", sentAt: 2_000)
-        XCTAssertEqual(KeyStore(store: store).contextSince(device: "dev-a"), 2_000, "kept across starts")
+        ks.setContextSince(device: "dev-a", sentAt: 5_000)
+        XCTAssertEqual(ks.contextSince(device: "dev-a"), 2_000, "the EARLIEST time is kept: a later one changes nothing")
+        ks.setContextSince(device: "dev-a", sentAt: 1_500)
+        XCTAssertEqual(ks.contextSince(device: "dev-a"), 1_500, "an earlier one lowers it")
+        ks.flush() // written in the background (never on the main thread)
+        XCTAssertEqual(KeyStore(store: store).contextSince(device: "dev-a"), 1_500, "kept across starts")
         ks.wipe()
         XCTAssertNil(KeyStore(store: store).contextSince(device: "dev-a"))
     }

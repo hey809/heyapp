@@ -127,6 +127,8 @@ final class KeyStore: @unchecked Sendable {
 
     private let store: SecretStore
     private let lock = NSLock()
+    /// Night 2: Keychain writes, in order, off the caller's thread (`persist`).
+    private let persistQueue = DispatchQueue(label: "co.peacehaven.hey.keys.persist")
     private var device: DeviceState?
     private var tofu: [String: Line] = [:]
     private var viewOnce: Set<Int> = []
@@ -166,30 +168,49 @@ final class KeyStore: @unchecked Sendable {
     /// Night 2: the earliest sealed time device `device` was seen sealing a chat context, or nil.
     func contextSince(device: String) -> Int64? { locked { contextSince[device] } }
 
-    /// Night 2: remembers it (kept in the Keychain with the keys; at most 2,000 devices, the newest kept).
+    /// Night 2: remembers it — only when it is the first time for that device or EARLIER than the time kept (it is the
+    /// earliest). Kept in the Keychain with the keys, at most 2,000 devices. Written in the background (`persist`):
+    /// this runs on the main actor for incoming messages, and a Keychain call that stalls (securityd) must never
+    /// block the main thread.
     func setContextSince(device: String, sentAt: Int64) {
         locked {
-            guard contextSince[device] != sentAt else { return }
+            if let known = contextSince[device], known <= sentAt { return }
             contextSince[device] = sentAt
             if contextSince.count > 2000, let oldest = contextSince.min(by: { $0.value < $1.value })?.key { contextSince[oldest] = nil }
-            if let d = try? JSONEncoder().encode(contextSince) { store.set(d, for: Self.contextAccount) }
+            persist(Self.contextAccount, try? JSONEncoder().encode(contextSince))
         }
     }
+
+    /**
+     * Night 2 (CI stall: the main thread blocked while securityd was slow): Keychain writes happen on one serial
+     * queue, in order, outside the lock — so a slow write blocks neither the caller nor anyone waiting for the lock.
+     * `durable`: the caller waits until it (and every write queued before it) is done — for the device keys and the
+     * opened-view-once record, which must be on disk before anything acts on them. Called with the lock held.
+     */
+    private func persist(_ account: String, _ data: Data?, durable: Bool = false) {
+        let store = self.store
+        let write = {
+            if let data { store.set(data, for: account) } else { store.remove(account) }
+        }
+        if durable { persistQueue.sync(execute: write) } else { persistQueue.async(execute: write) }
+    }
+
+    /// Waits until every queued Keychain write is done (tests; and before a wipe).
+    func flush() { persistQueue.sync {} }
 
     /// Night 2: the Keychain can't be read yet (the phone hasn't been unlocked since it started).
     var unavailable: Bool { locked { !loaded } }
 
     private func saveViewOnceLocked() {
-        if let v = try? JSONEncoder().encode(viewOnce.sorted()) { store.set(v, for: Self.viewOnceAccount) }
+        if let v = try? JSONEncoder().encode(viewOnce.sorted()) { persist(Self.viewOnceAccount, v, durable: true) }
     }
 
     private func saveDeviceLocked() {
-        if let device, let d = try? JSONEncoder().encode(device) { store.set(d, for: Self.deviceAccount) }
-        else { store.remove(Self.deviceAccount) }
+        persist(Self.deviceAccount, device.flatMap { try? JSONEncoder().encode($0) }, durable: true)
     }
 
     private func saveTofuLocked() {
-        if let t = try? JSONEncoder().encode(tofu) { store.set(t, for: Self.tofuAccount) }
+        if let t = try? JSONEncoder().encode(tofu) { persist(Self.tofuAccount, t) } // Night 2: in the background
     }
 
     private func locked<T>(_ body: () throws -> T) rethrows -> T {
@@ -244,7 +265,7 @@ final class KeyStore: @unchecked Sendable {
                                  spkId: 1, spkPk: HeyCrypto.b64(spk.pk), spkSk: HeyCrypto.b64(spk.sk), spkAt: now)
             tofu = [:]
             contextSince = [:] // Night 2: goes with the TOFU table
-            store.remove(Self.contextAccount)
+            persist(Self.contextAccount, nil)
             idxCache = nil
             saveDeviceLocked()
             saveTofuLocked()
@@ -396,7 +417,8 @@ final class KeyStore: @unchecked Sendable {
             viewOnce = []
             contextSince = [:]
             idxCache = nil
-            store.removeAll()
+            let store = self.store
+            persistQueue.sync { store.removeAll() } // after every write queued before it
         }
     }
 
