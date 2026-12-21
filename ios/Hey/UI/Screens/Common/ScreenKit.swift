@@ -18,6 +18,10 @@ import UIKit
  *  - `success`   something important worked (connected, sealed, PIN saved, unlocked)
  *  - `warning`   about to do something that can't be undone (the confirm appears)
  *  - `error`     something was refused (wrong PIN, send failed)
+ *
+ * Pass 2 — the SHARED names (Android's `HeyHaptic`): `confirm` = sent / accepted / saved (→ success), `reject` =
+ * wrong PIN / failed send (→ error), `toggle` = a state flip (→ selection), `longPress` = actions opened (→ press).
+ * Use these four in new code so both apps buzz at the same moments.
  */
 enum Haptics {
     /// A message went out / a quick action ran.
@@ -32,6 +36,14 @@ enum Haptics {
     static func selection() { UISelectionFeedbackGenerator().selectionChanged() }
     /// Night 3: a destructive confirm is about to appear.
     static func warning() { UINotificationFeedbackGenerator().notificationOccurred(.warning) }
+    /// Pass 2, Android's names: sent / accepted / saved.
+    static func confirm() { success() }
+    /// Wrong PIN, failed send.
+    static func reject() { error() }
+    /// A state flip (switch, checkbox).
+    static func toggle() { selection() }
+    /// Actions opened by a long-press.
+    static func longPress() { press() }
 
     /// Night 3: plays `kind` (for components that take a `HapticKind`, e.g. `HeyButton(haptic:)`).
     static func play(_ kind: HapticKind) {
@@ -42,12 +54,20 @@ enum Haptics {
         case .success: success()
         case .warning: warning()
         case .error: error()
+        case .confirm: confirm()
+        case .reject: reject()
+        case .toggle: toggle()
+        case .longPress: longPress()
         }
     }
 }
 
 /// Night 3: the haptics as a value (see `Haptics`).
-enum HapticKind: Equatable { case tap, press, selection, success, warning, error }
+enum HapticKind: Equatable {
+    case tap, press, selection, success, warning, error
+    /// Pass 2: the names shared with Android (`HeyHaptic.Confirm / Reject / Toggle / LongPress`).
+    case confirm, reject, toggle, longPress
+}
 
 // MARK: - confirm (one alert, driven by a value)
 
@@ -64,14 +84,14 @@ struct ConfirmSpec {
 extension View {
     /// Presents `spec` as an alert (Cancel + the confirm button) while it is non-nil.
     func confirmAlert(_ spec: Binding<ConfirmSpec?>) -> some View {
-        // Night 3: a warning tap as a destructive confirm appears — the moment to stop and read.
-        onChange(of: spec.wrappedValue?.title) { title in
-            if title != nil, spec.wrappedValue?.danger == true { Haptics.warning() }
-        }
-        .alert(spec.wrappedValue?.title ?? "",
+        // Pass 2 (parity with Android): the haptic comes with the confirm tap, heavier when destructive.
+        alert(spec.wrappedValue?.title ?? "",
               isPresented: Binding(get: { spec.wrappedValue != nil }, set: { if !$0 { spec.wrappedValue = nil } }),
               presenting: spec.wrappedValue) { s in
-            Button(s.confirmLabel, role: s.danger ? .destructive : nil) { s.action() }
+            Button(s.confirmLabel, role: s.danger ? .destructive : nil) {
+                Haptics.play(s.danger ? .longPress : .confirm)
+                s.action()
+            }
             Button("Cancel", role: .cancel) {}
         } message: { s in
             Text(s.message)
@@ -372,7 +392,7 @@ struct GroundField: View {
     var limit: Int = 1000
     /// What VoiceOver calls the field when a visible label sits above it (`LabeledField`); else the placeholder.
     var accessibilityName: String? = nil
-    /// Night 3: the field has the keyboard — drawn as a Cobalt ring, so it's clear where typing goes.
+    /// Night 3: the field has the keyboard — drawn as an Ink ring (pass 2: Android's colour), so it's clear where typing goes.
     @FocusState private var focused: Bool
 
     var body: some View {
@@ -398,7 +418,7 @@ struct GroundField: View {
         .background(RoundedRectangle(cornerRadius: HeyRadius.lg, style: .continuous).fill(HeyColors.ground))
         .overlay(
             RoundedRectangle(cornerRadius: HeyRadius.lg, style: .continuous)
-                .stroke(focused ? HeyColors.cobalt : Color.clear, lineWidth: 1.5)
+                .stroke(focused ? HeyColors.ink : Color.clear, lineWidth: 1.5) // pass 2: Ink, as Android's fields
                 .allowsHitTesting(false)
         )
         .contentShape(Rectangle())

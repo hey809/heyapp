@@ -120,3 +120,54 @@ open class AVCaptureVideoPreviewLayer: CALayer {
     open var videoGravity: AVLayerVideoGravity = .resizeAspect
     open var connection: AVCaptureConnection? { nil }
 }
+
+// Night 3 pass 2 (IU1, for IU3/IU4): `AVAudioSession` (iOS 3+) — the calls the app makes: shared instance, category /
+// mode / options, activation, speaker override, record permission (`recordPermission`, `requestRecordPermission`,
+// deprecated in iOS 17 but the iOS 16 target uses them), interruptions. Signatures follow Apple's SDK.
+open class AVAudioSession: NSObject {
+    open class func sharedInstance() -> AVAudioSession { AVAudioSession() }
+    public struct Category: Hashable, RawRepresentable, Sendable {
+        public let rawValue: String
+        public init(rawValue: String) { self.rawValue = rawValue }
+        public static let ambient = Category(rawValue: "ambient"), soloAmbient = Category(rawValue: "soloAmbient")
+        public static let playback = Category(rawValue: "playback"), record = Category(rawValue: "record")
+        public static let playAndRecord = Category(rawValue: "playAndRecord")
+    }
+    public struct Mode: Hashable, RawRepresentable, Sendable {
+        public let rawValue: String
+        public init(rawValue: String) { self.rawValue = rawValue }
+        public static let `default` = Mode(rawValue: "default"), voiceChat = Mode(rawValue: "voiceChat")
+        public static let videoChat = Mode(rawValue: "videoChat"), spokenAudio = Mode(rawValue: "spokenAudio")
+        public static let moviePlayback = Mode(rawValue: "moviePlayback"), measurement = Mode(rawValue: "measurement")
+    }
+    public struct CategoryOptions: OptionSet, Sendable {
+        public let rawValue: UInt
+        public init(rawValue: UInt) { self.rawValue = rawValue }
+        public static let mixWithOthers = CategoryOptions(rawValue: 1), duckOthers = CategoryOptions(rawValue: 2)
+        public static let allowBluetooth = CategoryOptions(rawValue: 4), defaultToSpeaker = CategoryOptions(rawValue: 8)
+        public static let allowBluetoothA2DP = CategoryOptions(rawValue: 32), allowAirPlay = CategoryOptions(rawValue: 64)
+    }
+    public struct SetActiveOptions: OptionSet, Sendable {
+        public let rawValue: UInt
+        public init(rawValue: UInt) { self.rawValue = rawValue }
+        public static let notifyOthersOnDeactivation = SetActiveOptions(rawValue: 1)
+    }
+    public enum PortOverride: UInt, Sendable { case none = 0, speaker = 1936747378 }
+    public enum RecordPermission: UInt, Sendable { case undetermined = 1970168948, denied = 1684369017, granted = 1735552628 }
+    public enum InterruptionType: UInt, Sendable { case began = 1, ended = 0 }
+    public struct InterruptionOptions: OptionSet, Sendable {
+        public let rawValue: UInt
+        public init(rawValue: UInt) { self.rawValue = rawValue }
+        public static let shouldResume = InterruptionOptions(rawValue: 1)
+    }
+    public static let interruptionNotification = Notification.Name("AVAudioSessionInterruptionNotification")
+    open var recordPermission: RecordPermission { .undetermined }
+    open func requestRecordPermission(_ response: @escaping (Bool) -> Void) {}
+    open func setCategory(_ category: Category, mode: Mode, options: CategoryOptions = []) throws {}
+    open func setCategory(_ category: Category) throws {}
+    open func setActive(_ active: Bool, options: SetActiveOptions = []) throws {}
+    open func overrideOutputAudioPort(_ portOverride: PortOverride) throws {}
+    open var category: Category { .soloAmbient }
+}
+public let AVAudioSessionInterruptionTypeKey = "AVAudioSessionInterruptionTypeKey"
+public let AVAudioSessionInterruptionOptionKey = "AVAudioSessionInterruptionOptionKey"

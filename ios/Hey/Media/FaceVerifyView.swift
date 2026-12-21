@@ -93,7 +93,7 @@ struct VerifyConsentSheet: View {
                 .padding(24)
             }
             VStack(spacing: 10) {
-                HeyButton(busy ? "Saving…" : "I agree", enabled: !busy, fullWidth: true, action: agree)
+                HeyButton("I agree", fullWidth: true, loading: busy, action: agree)
                 HeyButton("Not now", variant: .ghost, enabled: !busy, fullWidth: true) { dismiss() }
             }
             .padding(.horizontal, 24)

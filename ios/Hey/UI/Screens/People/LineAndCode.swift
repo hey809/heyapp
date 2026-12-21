@@ -8,6 +8,7 @@ import UIKit
 struct LineView: View {
     @EnvironmentObject var model: AppModel
     let userId: String
+    @State private var confirm: ConfirmSpec? = nil
 
     var body: some View {
         let first = model.contact(userId)?.first ?? model.profiles[userId]?.first ?? "them"
@@ -40,7 +41,9 @@ struct LineView: View {
                             .foregroundColor(HeyColors.slate)
                             .multilineTextAlignment(.center)
                             .fixedSize(horizontal: false, vertical: true)
-                        if model.lineReissued(userId) {
+                        if model.lineHeld(userId) {
+                            heldCard(first: first)
+                        } else if model.lineReissued(userId) {
                             NoticePill(text: "\(first)'s line was re-issued — verify again", icon: "arrow.triangle.2.circlepath",
                                        color: HeyColors.danger, background: HeyColors.dangerBg)
                         }
@@ -93,11 +96,44 @@ struct LineView: View {
             .refreshable { model.loadLine(userId, fresh: true) }
         }
         .background(HeyColors.surface)
+        .confirmAlert($confirm)
+    }
+
+    /**
+     * Night 3 (SEC4, S4): a line verified in person came back with a new key, so Hey holds every message to it. Same
+     * words as the chat's banner: compare the code (the safe way: scan below) or accept the new key after a confirm.
+     */
+    private func heldCard(first: String) -> some View {
+        VStack(alignment: .leading, spacing: HeySpace.sm) {
+            HStack(alignment: .top, spacing: HeySpace.sm) {
+                Image(systemName: "exclamationmark.shield.fill").font(.system(size: 16)).foregroundColor(HeyColors.warn)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Key changed — on hold")
+                        .heyFont(.footnote)
+                        .foregroundColor(HeyColors.warn)
+                        .accessibilityAddTraits(.isHeader)
+                    Text("\(first)'s security key changed since you verified it. Hey sends \(first) nothing until you compare codes again (scan below) or accept the new key.")
+                        .heyFont(.caption)
+                        .foregroundColor(HeyColors.ink)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            HeyButton("Accept new key", small: true) {
+                confirm = ConfirmSpec(title: "Accept \(first)'s new key?",
+                                      message: "Do this if you know \(first) changed phones or reinstalled Hey. Your messages are then sealed to the new key; the line is no longer verified until you compare codes again.",
+                                      confirmLabel: "Accept new key") { model.acceptNewKey(userId) }
+            }
+        }
+        .padding(HeySpace.md)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: HeyRadius.md, style: .continuous).fill(HeyColors.warnBg))
     }
 
     private func status(alias: String?, theirDevices: [DeviceKeys]?, line: KeyStore.Line?, sealed: Bool, first: String) -> String {
         if alias == nil && theirDevices?.isEmpty == true { return "\(first) hasn't opened the new Hey yet" }
         if alias == nil { return "Getting \(first)'s keys…" }
+        if model.lineHeld(userId) { return "On hold: the key changed" }
         if sealed {
             let ms = line?.verifiedAt ?? 0
             return ms > 0 ? "Sealed since \(HeyTime.longDate(Date(timeIntervalSince1970: Double(ms) / 1000)))" : "Sealed on this phone"

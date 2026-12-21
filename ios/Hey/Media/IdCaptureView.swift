@@ -741,8 +741,8 @@ struct EditNameSheet: View {
             }
             FieldError(text: error)
             Spacer(minLength: 0)
-            HeyButton(busy ? "Saving…" : "Save and check again", enabled: !busy && !name.trimmingCharacters(in: .whitespaces).isEmpty,
-                      fullWidth: true, action: save)
+            HeyButton("Save and check again", enabled: !name.trimmingCharacters(in: .whitespaces).isEmpty,
+                      fullWidth: true, loading: busy, action: save)
         }
         .padding(HeySpace.gutter)
         .background(HeyColors.surface.ignoresSafeArea())
@@ -797,8 +797,8 @@ struct EditDobSheet: View {
             DobField(date: Binding(get: { dob }, set: { dob = $0; error = nil }))
             FieldError(text: error)
             Spacer(minLength: 0)
-            HeyButton(busy ? "Saving…" : (recheck ? "Save and check again" : "Save"), enabled: !busy && Dob.isValid(dob),
-                      fullWidth: true, action: save)
+            HeyButton(recheck ? "Save and check again" : "Save", enabled: Dob.isValid(dob),
+                      fullWidth: true, loading: busy, action: save)
         }
         .padding(HeySpace.gutter)
         .background(HeyColors.surface.ignoresSafeArea())

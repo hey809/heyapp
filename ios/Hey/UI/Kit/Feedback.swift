@@ -100,7 +100,7 @@ struct ToastView: View {
             .fixedSize(horizontal: false, vertical: true)
             .padding(.horizontal, HeySpace.lg)
             .padding(.vertical, HeySpace.md)
-            .frame(maxWidth: 420)
+            .frame(maxWidth: 480) // night 3 pass 2: same cap as Android
             .background(RoundedRectangle(cornerRadius: HeyRadius.md, style: .continuous).fill(HeyColors.ink))
             // Night 3: a toast floats over white lists and over Ink; the shadow separates it from an Ink bar or bubble.
             .heyShadow(.floating)
@@ -161,10 +161,13 @@ extension View {
      */
     func confirmDialog(isPresented: Binding<Bool>, title: String, message: String, confirmLabel: String,
                        danger: Bool = true, onConfirm: @escaping () -> Void) -> some View {
-        // Night 3: a warning tap as a destructive confirm appears (Haptics lives in Screens/Common/ScreenKit.swift).
-        onChange(of: isPresented.wrappedValue) { shown in if shown && danger { Haptics.warning() } }
-        .alert(title, isPresented: isPresented) {
-            Button(confirmLabel, role: danger ? .destructive : nil, action: onConfirm)
+        // Pass 2 (parity with Android's ConfirmDialog): the haptic comes with the CONFIRM tap — heavier when it is
+        // destructive. Cancel is silent.
+        alert(title, isPresented: isPresented) {
+            Button(confirmLabel, role: danger ? .destructive : nil) {
+                Haptics.play(danger ? .longPress : .confirm)
+                onConfirm()
+            }
             Button("Cancel", role: .cancel) {}
         } message: {
             Text(message)
@@ -172,9 +175,14 @@ extension View {
     }
 
     /// A bottom sheet with a drag handle (new chat, attachments, message actions). Medium + large detents.
-    func heySheet<Content: View>(isPresented: Binding<Bool>, @ViewBuilder content: @escaping () -> Content) -> some View {
+    /// Pass 2: `title` puts the one sheet heading (`SheetHeading`, a VoiceOver header) at the top — as Android's HeySheet.
+    func heySheet<Content: View>(isPresented: Binding<Bool>, title: String? = nil,
+                                 @ViewBuilder content: @escaping () -> Content) -> some View {
         sheet(isPresented: isPresented) {
-            VStack(spacing: 0) { content() }
+            VStack(spacing: 0) {
+                if let title { SheetHeading(title) }
+                content()
+            }
                 .frame(maxWidth: .infinity, alignment: .top)
                 .padding(.top, 12)
                 .padding(.bottom, 12)
@@ -185,9 +193,13 @@ extension View {
     }
 
     /// Item-driven `heySheet`.
-    func heySheet<Item: Identifiable, Content: View>(item: Binding<Item?>, @ViewBuilder content: @escaping (Item) -> Content) -> some View {
+    func heySheet<Item: Identifiable, Content: View>(item: Binding<Item?>, title: String? = nil,
+                                                     @ViewBuilder content: @escaping (Item) -> Content) -> some View {
         sheet(item: item) { value in
-            VStack(spacing: 0) { content(value) }
+            VStack(spacing: 0) {
+                if let title { SheetHeading(title) }
+                content(value)
+            }
                 .frame(maxWidth: .infinity, alignment: .top)
                 .padding(.top, 12)
                 .padding(.bottom, 12)
@@ -198,7 +210,7 @@ extension View {
     }
 }
 
-/// The toast's slot: slides up and fades (only fades under Reduce Motion — night 3).
+/// The toast's slot: rises in and fades out (only fades under Reduce Motion — night 3).
 private struct ToastLayer: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let text: String?
@@ -208,7 +220,10 @@ private struct ToastLayer: View {
         ZStack {
             if let text {
                 ToastView(text: text)
-                    .transition(HeyMotion.transition(.move(edge: .bottom).combined(with: .opacity), reduceMotion: reduceMotion))
+                    // Pass 2 (parity with Android): rises in, fades out — leaving, it doesn't slide over the content.
+                    .transition(HeyMotion.transition(
+                        .asymmetric(insertion: .move(edge: .bottom).combined(with: .opacity), removal: .opacity),
+                        reduceMotion: reduceMotion))
                     .id(text)
             }
         }

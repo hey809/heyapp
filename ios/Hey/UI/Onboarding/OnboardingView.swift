@@ -152,6 +152,8 @@ struct HeyTextField: View {
     var capitalization: TextInputAutocapitalization = .sentences
     var prefix: String? = nil
     var isError: Bool = false
+    /// Night 3: what the keyboard's Return key says (Next where it moves on).
+    var submitLabel: SubmitLabel = .done
     var onSubmit: (() -> Void)? = nil
     @FocusState private var focused: Bool
 
@@ -168,6 +170,7 @@ struct HeyTextField: View {
                     .textInputAutocapitalization(capitalization)
                     .autocorrectionDisabled(mono || keyboard != .default)
                     .focused($focused)
+                    .submitLabel(submitLabel)
                     .onSubmit { onSubmit?() }
                     .accessibilityLabel(label)
             }
@@ -367,7 +370,7 @@ struct ServerAddressView: View {
             }
             FieldError(text: model.error)
         } footer: {
-            HeyButton(model.busy ? "Connecting…" : "Continue", enabled: !model.busy, fullWidth: true, loading: model.busy) { model.submitServer() }
+            HeyButton("Continue", fullWidth: true, loading: model.busy) { model.submitServer() }
             Footnote(text: "It's shown on the laptop running the Hey server and starts with https://")
         }
         .toastHost(model.toast)
@@ -485,8 +488,9 @@ struct PhoneView: View {
             TermsCheckbox(server: model.server, accepted: model.terms.accepted) { model.toggleTerms() }
             // The "tick the box" message belongs under the box, not under the phone field, which is not at fault.
             if model.error == AppModel.termsNotTicked { FieldError(text: model.error) }
-            HeyButton(model.busy ? "Connecting…" : "Continue",
-                      enabled: !model.busy && !model.terms.blocksContinue,
+            // Night 3 (both apps): the label stays and a spinner shows — a label that changed read as a new button.
+            HeyButton("Continue",
+                      enabled: !model.terms.blocksContinue,
                       fullWidth: true, loading: model.busy) { model.startSignIn() }
             Footnote(text: "Your number is never shown to anyone.")
         }
@@ -664,7 +668,7 @@ struct VerifyCodeView: View {
             }
 
             VStack(spacing: 8) {
-                HeyButton(model.busy ? "Verifying…" : "Verify", enabled: code.count == length && !model.busy, fullWidth: true, loading: model.busy) { submit(code) }
+                HeyButton("Verify", enabled: code.count == length || model.busy, fullWidth: true, loading: model.busy) { submit(code) }
                 if let demo = model.demoCode {
                     HeyButton("Skip for now", variant: .ghost, enabled: !model.busy, fullWidth: true) { code = demo; submit(demo) }
                 }
@@ -987,7 +991,17 @@ struct ProfileBasicsView: View {
                                 model.error = nil
                             }
                         ), mono: true, keyboard: .asciiCapable, contentType: .username, capitalization: .never,
-                                     prefix: "@", isError: check?.available == false)
+                                     prefix: "@", isError: check?.available == false, submitLabel: dob == nil ? .next : .done,
+                                     onSubmit: {
+                                         // Night 3 (as on Android): Return goes on to the date of birth — the keyboard
+                                         // closes and the wheel opens — instead of leaving you to find the next field.
+                                         Keyboard.dismiss()
+                                         guard dob == nil else { return }
+                                         dob = Dob.defaultDate()
+                                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                                             withAnimation(HeyMotion.medium) { proxy.scrollTo("dob", anchor: .bottom) }
+                                         }
+                                     })
                         usernameHint
                     }
                     // Night 3: says who sees it before saying what it's for — a date of birth is a lot to ask for.
@@ -1010,7 +1024,7 @@ struct ProfileBasicsView: View {
             .scrollDismissesKeyboard(.interactively)
             }
             VStack(spacing: 12) {
-                HeyButton(model.busy ? "Saving…" : "Continue", enabled: canContinue, fullWidth: true, loading: model.busy, action: submit)
+                HeyButton("Continue", enabled: canContinue || model.busy, fullWidth: true, loading: model.busy, action: submit)
                 if !keyboardUp {
                     // Night 3: a greyed-out Continue said nothing about why. Once something has been filled in, the
                     // line under it names what is still missing; before that (and when nothing is) the usual note.
@@ -1139,8 +1153,8 @@ struct TermsUpdatedView: View {
             VStack(spacing: 12) {
                 TermsCheckbox(server: model.serverAddress, accepted: model.terms.accepted) { model.toggleTerms() }
                 if model.error == AppModel.termsNotTicked { FieldError(text: model.error) }
-                HeyButton(model.busy ? "Saving…" : "Agree and continue",
-                          enabled: !model.busy && !model.terms.blocksContinue,
+                HeyButton("Agree and continue",
+                          enabled: !model.terms.blocksContinue,
                           fullWidth: true, loading: model.busy) { model.acceptUpdatedTerms() }
                 HeyButton("Sign out", variant: .ghost, enabled: !model.busy, fullWidth: true) {
                     confirmSignOut = ConfirmSpec(title: "Sign out?",

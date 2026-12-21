@@ -322,7 +322,9 @@ struct ChatView: View {
     // MARK: - banners
 
     @ViewBuilder private var reissuedBanner: some View {
-        if let uid = userId, model.lineReissued(uid) {
+        if let uid = userId, model.lineHeld(uid) {
+            heldBanner(uid)
+        } else if let uid = userId, model.lineReissued(uid) {
             HStack(spacing: 4) {
                 Button { model.open(.line(userId: uid)) } label: {
                     HStack(spacing: 8) {
@@ -343,6 +345,46 @@ struct ChatView: View {
             .padding(.trailing, 4)
             .background(HeyColors.dangerBg)
         }
+    }
+
+    /**
+     * Night 3 (SEC4, S4): a line I had verified in person came back with a new key, so Hey holds my messages to it
+     * until I decide. The banner says that in plain words, offers to compare the code first (the safe way) and
+     * "Accept new key" after a confirm that says what accepting means.
+     */
+    private func heldBanner(_ uid: String) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .top, spacing: 8) {
+                Image(systemName: "exclamationmark.shield.fill").font(.system(size: 16)).foregroundColor(HeyColors.warn)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Key changed — messages on hold")
+                        .font(HeyFont.body(HeyType.secondary, .semibold))
+                        .foregroundColor(HeyColors.warn)
+                        .accessibilityAddTraits(.isHeader)
+                    Text("\(first)'s security key changed since you verified it. Nothing is sent to them until you accept the new key.")
+                        .font(HeyFont.body(HeyType.caption, relativeTo: .caption))
+                        .foregroundColor(HeyColors.ink)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            HStack(spacing: 8) {
+                HeyButton("Compare code", variant: .outline, small: true) { model.open(.line(userId: uid)) }
+                HeyButton("Accept new key", small: true) { confirmAcceptKey(uid) }
+                Spacer(minLength: 0)
+            }
+        }
+        .padding(.horizontal, HeySpace.gutter)
+        .padding(.vertical, 12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(HeyColors.warnBg)
+        .overlay(alignment: .bottom) { HeyDivider() }
+    }
+
+    private func confirmAcceptKey(_ uid: String) {
+        confirm = ConfirmSpec(title: "Accept \(first)'s new key?",
+                              message: "Do this if you know \(first) changed phones or reinstalled Hey. Your messages are then sealed to the new key; the line is no longer verified until you compare codes again.",
+                              confirmLabel: "Accept new key") { model.acceptNewKey(uid) }
     }
 
     @ViewBuilder private func pinBar(_ proxy: ScrollViewProxy) -> some View {
@@ -534,7 +576,7 @@ struct ChatView: View {
                                composerFocused = true
                            },
                            onDiscard: { HeyMotion.animate(HeyMotion.small) { outgoing.removeAll { $0.id == o.id } } },
-                           onCopy: { UIPasteboard.general.string = o.text; model.showToast("Copied") })
+                           onCopy: { SecureClipboard.copy(o.text); model.showToast("Copied") })
         }
         .padding(.top, afterMine ? 2 : 10)
         .transition(HeyMotion.transition(.move(edge: .bottom).combined(with: .opacity), reduceMotion: HeyMotion.reduceMotion))

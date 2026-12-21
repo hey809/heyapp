@@ -4,6 +4,7 @@
 // app too. If Xcode rejects something this accepts, this file is what's wrong — fix it here as well.
 @_exported import UIKit
 @_exported import Combine
+@_exported import UniformTypeIdentifiers
 
 // MARK: - View, builders
 
@@ -617,3 +618,145 @@ public struct RedactionReasons: OptionSet {
 extension EnvironmentValues {
     public var accessibilityReduceMotion: Bool { fatalError() }
 }
+
+// Night 3 pass 2 (IU1): for ChatView / Bubbles / ChatsTab / GroupScreens / CallsTab joining run.sh. Apple:
+// `View.contextMenu(menuItems:)` (iOS 13), `View.contentShape(_:_:eoFill:)` + `ContentShapeKinds` (iOS 15),
+// `View.fileImporter(isPresented:allowedContentTypes:onCompletion:)` (iOS 14).
+extension View {
+    public func contextMenu<MenuItems: View>(@ViewBuilder menuItems: () -> MenuItems) -> some View { _M<Self>() }
+    public func contentShape<S: Shape>(_ kind: ContentShapeKinds, _ shape: S, eoFill: Bool = false) -> some View { _M<Self>() }
+    public func fileImporter(isPresented: Binding<Bool>, allowedContentTypes: [UTType],
+                             onCompletion: @escaping (Result<URL, Error>) -> Void) -> some View { _M<Self>() }
+}
+public struct ContentShapeKinds: OptionSet {
+    public let rawValue: Int
+    public init(rawValue: Int) { self.rawValue = rawValue }
+    public static let interaction = ContentShapeKinds(rawValue: 1), dragPreview = ContentShapeKinds(rawValue: 2)
+    public static let contextMenuPreview = ContentShapeKinds(rawValue: 4), hoverEffect = ContentShapeKinds(rawValue: 8)
+}
+// `Path.addArc(tangent1End:tangent2End:radius:transform:)` (iOS 13), `View.environment(_:_:)` (iOS 13; Apple's takes a
+// WritableKeyPath — a KeyPath here, since the stub's EnvironmentValues are read-only), `OpenURLAction(handler:)` (iOS 16).
+extension Path {
+    public mutating func addArc(tangent1End p1: CGPoint, tangent2End p2: CGPoint, radius: CGFloat, transform: CGAffineTransform = .identity) {}
+}
+extension View {
+    public func environment<V>(_ keyPath: KeyPath<EnvironmentValues, V>, _ value: V) -> some View { _M<Self>() }
+}
+extension OpenURLAction {
+    public init(handler: @escaping (URL) -> OpenURLAction.Result) { }
+    public struct Result {
+        public static let handled = Result(), discarded = Result(), systemAction = Result()
+        public static func systemAction(_ url: URL) -> Result { Result() }
+    }
+}
+// `Layout` (iOS 16): the custom-layout protocol, with its proposal and subview proxies.
+public struct ProposedViewSize: Equatable {
+    public var width: CGFloat?, height: CGFloat?
+    public init(width: CGFloat?, height: CGFloat?) { self.width = width; self.height = height }
+    public init(_ size: CGSize) { width = size.width; height = size.height }
+    public static let zero = ProposedViewSize(width: 0, height: 0), unspecified = ProposedViewSize(width: nil, height: nil)
+    public static let infinity = ProposedViewSize(width: .infinity, height: .infinity)
+    public func replacingUnspecifiedDimensions(by size: CGSize = CGSize(width: 10, height: 10)) -> CGSize { size }
+}
+public struct LayoutSubview: Equatable {
+    public func sizeThatFits(_ proposal: ProposedViewSize) -> CGSize { .zero }
+    public func place(at position: CGPoint, anchor: UnitPoint = .topLeading, proposal: ProposedViewSize) {}
+    public func dimensions(in proposal: ProposedViewSize) -> ViewDimensions { ViewDimensions() }
+}
+public struct ViewDimensions { public var width: CGFloat { 0 }; public var height: CGFloat { 0 } }
+public struct LayoutSubviews: RandomAccessCollection, Equatable {
+    public var startIndex: Int { 0 }
+    public var endIndex: Int { 0 }
+    public subscript(index: Int) -> LayoutSubview { LayoutSubview() }
+}
+public protocol Layout: Animatable {
+    associatedtype Cache = Void
+    typealias Subviews = LayoutSubviews
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> CGSize
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache)
+}
+public protocol Animatable {}
+extension Layout {
+    public func callAsFunction<V: View>(@ViewBuilder _ content: () -> V) -> some View { EmptyView() }
+}
+extension Layout where Cache == () { public func makeCache(subviews: Subviews) -> Cache { () } }
+// `TimelineView` + `TimelineSchedule.periodic(from:by:)` (iOS 15).
+public protocol TimelineSchedule {}
+public struct PeriodicTimelineSchedule: TimelineSchedule { public init(from startDate: Date, by interval: TimeInterval) {} }
+extension TimelineSchedule where Self == PeriodicTimelineSchedule {
+    public static func periodic(from startDate: Date, by interval: TimeInterval) -> PeriodicTimelineSchedule { PeriodicTimelineSchedule(from: startDate, by: interval) }
+}
+public struct EveryMinuteTimelineSchedule: TimelineSchedule { public init() {} }
+extension TimelineSchedule where Self == EveryMinuteTimelineSchedule { public static var everyMinute: EveryMinuteTimelineSchedule { EveryMinuteTimelineSchedule() } }
+public struct TimelineViewDefaultContext { public let date: Date }
+public struct TimelineView<Schedule: TimelineSchedule, Content: View>: View {
+    public typealias Context = TimelineViewDefaultContext
+    public init(_ schedule: Schedule, @ViewBuilder content: @escaping (TimelineViewDefaultContext) -> Content) {}
+    public var body: Never { fatalError() }
+}
+// `Section` (iOS 13) — as used inside a context menu.
+public struct Section<Parent: View, Content: View, Footer: View>: View { public var body: Never { fatalError() } }
+extension Section where Parent == EmptyView, Footer == EmptyView {
+    public init(@ViewBuilder content: () -> Content) {}
+}
+extension Section where Footer == EmptyView {
+    public init(header: Parent, @ViewBuilder content: () -> Content) {}
+    public init(@ViewBuilder content: () -> Content, @ViewBuilder header: () -> Parent) {}
+}
+// SwiftUI's AttributedString attributes (iOS 15): `underlineStyle` (Text.LineStyle).
+extension Text {
+    public struct LineStyle: Hashable, Sendable {
+        public static let single = LineStyle()
+        public init() {}
+    }
+}
+extension AttributeScopes {
+    public struct SwiftUIAttributes: AttributeScope {
+        public let underlineStyle: UnderlineStyleAttribute
+        public let foundation: AttributeScopes.FoundationAttributes
+        public enum UnderlineStyleAttribute: AttributedStringKey {
+            public typealias Value = Text.LineStyle
+            public static let name = "SwiftUI.UnderlineStyle"
+        }
+    }
+    public var swiftUI: SwiftUIAttributes.Type { SwiftUIAttributes.self }
+}
+extension AttributeDynamicLookup {
+    public subscript<T: AttributedStringKey>(dynamicMember keyPath: KeyPath<AttributeScopes.SwiftUIAttributes, T>) -> T {
+        self[T.self]
+    }
+}
+// Night 3 pass 2 (IU1, for IU3/IU4): gestures — `Gesture`, `DragGesture` (+ Value), `.onChanged` / `.onEnded`,
+// `View.gesture` / `simultaneousGesture` / `highPriorityGesture` (iOS 13); `View.controlSize` + `ControlSize` (iOS 15).
+public protocol Gesture { associatedtype Value }
+public struct GestureMask: OptionSet {
+    public let rawValue: Int
+    public init(rawValue: Int) { self.rawValue = rawValue }
+    public static let all = GestureMask(rawValue: 3), gesture = GestureMask(rawValue: 1), subviews = GestureMask(rawValue: 2), none = GestureMask(rawValue: 0)
+}
+public enum CoordinateSpace: Hashable { case global, local, named(String) }
+public struct DragGesture: Gesture {
+    public struct Value: Equatable {
+        public var time: Date { Date() }
+        public var location: CGPoint { .zero }
+        public var startLocation: CGPoint { .zero }
+        public var translation: CGSize { .zero }
+        public var predictedEndLocation: CGPoint { .zero }
+        public var predictedEndTranslation: CGSize { .zero }
+        public var velocity: CGSize { .zero }
+    }
+    public init(minimumDistance: CGFloat = 10, coordinateSpace: CoordinateSpace = .local) {}
+}
+public struct _ChangedGesture<G: Gesture>: Gesture { public typealias Value = G.Value }
+public struct _EndedGesture<G: Gesture>: Gesture { public typealias Value = G.Value }
+extension Gesture {
+    public func onChanged(_ action: @escaping (Value) -> Void) -> _ChangedGesture<Self> { _ChangedGesture() }
+    public func onEnded(_ action: @escaping (Value) -> Void) -> _EndedGesture<Self> { _EndedGesture() }
+}
+extension View {
+    public func gesture<T: Gesture>(_ gesture: T, including mask: GestureMask = .all) -> some View { _M<Self>() }
+    public func simultaneousGesture<T: Gesture>(_ gesture: T, including mask: GestureMask = .all) -> some View { _M<Self>() }
+    public func highPriorityGesture<T: Gesture>(_ gesture: T, including mask: GestureMask = .all) -> some View { _M<Self>() }
+    public func controlSize(_ controlSize: ControlSize) -> some View { _M<Self>() }
+}
+public enum ControlSize: Hashable, CaseIterable { case mini, small, regular, large }

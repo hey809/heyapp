@@ -27,7 +27,9 @@ struct CallsTab: View {
         ZStack(alignment: .bottomTrailing) {
             VStack(spacing: 0) {
                 TabTopBar("Calls") { TabMenu() }
-                if all.isEmpty {
+                if all.isEmpty && !model.loaded {
+                    LoadingState(skeleton: .circle) // night 3 (pass 2): the list's shape, not "No calls yet", while it loads
+                } else if all.isEmpty {
                     ScrollView {
                         if callable.isEmpty {
                             EmptyState(icon: "phone", title: "No calls yet",
@@ -35,7 +37,7 @@ struct CallsTab: View {
                                        actionLabel: "Find people") { model.tab = .people }
                         } else {
                             EmptyState(icon: "phone", title: "No calls yet",
-                                       message: "Voice and video calls are end-to-end encrypted. Start one here or from any chat.",
+                                       message: "Voice and video calls are encrypted. Start one here or from any chat.",
                                        actionLabel: "New call") { newCall = true }
                         }
                     }

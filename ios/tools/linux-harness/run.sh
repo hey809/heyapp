@@ -16,7 +16,7 @@ if [ "${HEY_HARNESS_KEEP:-}" = 1 ]; then echo "build dir: $OUT"; else trap 'rm -
 mkdir -p "$OUT/modules" "$OUT/src"
 
 # Stub frameworks, in dependency order.
-for m in DarwinCompat CoreGraphics CoreVideo Accelerate CoreMedia ImageIO UIKit Combine SwiftUI AVFoundation CoreImage CoreML Vision PhotosUI \
+for m in DarwinCompat CoreGraphics CoreVideo Accelerate CoreMedia ImageIO UIKit Combine UniformTypeIdentifiers SwiftUI AVFoundation CoreImage CoreML Vision PhotosUI \
          Security LocalAuthentication CoreLocation CoreMotion CryptoKit; do
   "$SWIFTC" -parse-as-library -emit-module -module-name "$m" -I "$OUT/modules" \
     -emit-module-path "$OUT/modules/$m.swiftmodule" "$HERE/stubs/$m.swift" -swift-version 5 -suppress-warnings
@@ -46,6 +46,9 @@ FILES=(
   Hey/Media/IdCaptureView.swift Hey/Media/FaceScanView.swift
   Hey/Media/ViewOnce.swift Hey/Media/PhoneDetector.swift
   Hey/Media/QRCode.swift Hey/UI/Screens/People/LineAndCode.swift
+  # Night 3 pass 2 (IU1): the chat, group and tab screens.
+  Hey/UI/Screens/Chat/ChatView.swift Hey/UI/Screens/Chat/Bubbles.swift Hey/UI/Screens/Chat/ChatTools.swift Hey/UI/Screens/Tabs/ChatsTab.swift
+  Hey/UI/Screens/Groups/GroupScreens.swift Hey/UI/Screens/Tabs/CallsTab.swift
 )
 ARGS=()
 for f in "${FILES[@]}"; do

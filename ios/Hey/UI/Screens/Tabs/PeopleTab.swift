@@ -11,7 +11,8 @@ import SwiftUI
 struct PeopleTab: View {
     @EnvironmentObject var model: AppModel
     @State private var query = ""
-    @State private var confirm: ConfirmSpec? = nil
+    /// The request I may cancel ("Cancel request?" with "Keep it", as on Android).
+    @State private var cancelTarget: (id: String, name: String)? = nil
     @State private var codeSheet = false
     /// People with a request action in flight (their button spins and ignores taps until the answer arrives).
     @State private var busy: Set<String> = []
@@ -49,7 +50,7 @@ struct PeopleTab: View {
                         }
                         if !incoming.isEmpty || !outgoing.isEmpty { HeyDivider().padding(.top, HeySpace.sm) }
                         SettingsRow(icon: "number", title: "Have an invite code?",
-                                    subtitle: "Type it or scan their QR to send a request") {
+                                    subtitle: "Type it or scan their QR to send a request", chevron: true) {
                             codeSheet = true
                         }
                     }
@@ -74,13 +75,22 @@ struct PeopleTab: View {
         .onChange(of: model.requests) { _ in busy.removeAll() }
         .onChange(of: model.people) { _ in busy.removeAll() }
         .onChange(of: model.toast) { t in if t != nil { busy.removeAll() } }
-        .confirmAlert($confirm)
+        .alert("Cancel request?",
+               isPresented: Binding(get: { cancelTarget != nil }, set: { if !$0 { cancelTarget = nil } })) {
+            Button("Cancel request") {
+                if let t = cancelTarget { model.cancelRequest(requestId: t.id, name: t.name) }
+            }
+            Button("Keep it", role: .cancel) {}
+        } message: {
+            Text("\(firstName(cancelTarget?.name ?? "")) won't see your request any more. You can send a new one later.")
+        }
         .heySheet(isPresented: $codeSheet) { InviteCodeEntry().environmentObject(model) }
     }
 
     /// "Results" / "On Hey", with a small spinner while a search is running over results already shown.
     private func resultsHeader(searching: Bool) -> some View {
-        SectionHeader(searching ? "Results" : "On Hey")
+        let n = shownPeople(searching: searching).count
+        return SectionHeader(searching && !model.peopleLoading ? "Results · \(n)" : (searching ? "Results" : "On Hey"))
             .overlay(alignment: .bottomTrailing) {
                 if model.peopleLoading && !model.people.isEmpty {
                     ProgressView()
@@ -99,9 +109,16 @@ struct PeopleTab: View {
         // of "On Hey" (as on Android); a search still finds everyone.
         let listed = searching ? Set<String>()
             : Set(model.requests.incoming.map { $0.person.id } + model.requests.outgoing.map { $0.person.id })
-        let people = model.people.filter { !model.isSelf($0.id) && !listed.contains($0.id) }
+        let people = shownPeople(searching: searching)
         if people.isEmpty {
             if model.peopleLoading {
+                // Say it in words too (as on Android): a skeleton alone doesn't tell you a search is running.
+                Text(searching ? "Searching…" : "Loading…")
+                    .heyFont(.subheadline)
+                    .foregroundColor(HeyColors.slate)
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, HeySpace.lg)
+                    .accessibilityHidden(true) // the skeleton below is the one "Searching" element
                 SkeletonList(rows: 3, avatar: .circle, label: searching ? "Searching" : "Loading people")
                     .frame(height: 3 * HeySpace.rowHeight)
             } else if searching {
@@ -133,13 +150,20 @@ struct PeopleTab: View {
                             act(p.id) { model.accept(requestId: rid, name: p.name) }
                         }
                     case "blocked":
-                        EmptyView()
+                        HeyButton("Unblock", variant: .outline, small: true) { model.unblock(p.id, name: p.name) }
                     default:
                         HeyButton("Connect", small: true, loading: working, haptic: .tap) { act(p.id) { model.connect(p) } }
                     }
                 }
             }
         }
+    }
+
+    /// The people under "Results" / "On Hey": not me, and (outside a search) not those already in Requests or Sent.
+    private func shownPeople(searching: Bool) -> [Person] {
+        let listed = searching ? Set<String>()
+            : Set(model.requests.incoming.map { $0.person.id } + model.requests.outgoing.map { $0.person.id })
+        return model.people.filter { !model.isSelf($0.id) && !listed.contains($0.id) }
     }
 
     /// The state of a request I sent: a clock says "waiting"; a tap offers to cancel it.
@@ -201,11 +225,7 @@ struct PeopleTab: View {
 
     private func confirmCancel(_ r: ConnRequest) { confirmCancel(id: r.id, name: r.person.name) }
 
-    private func confirmCancel(id: String, name: String) {
-        confirm = ConfirmSpec(title: "Cancel request?",
-                              message: "\(firstName(name)) won't see your request any more. You can send a new one later.",
-                              confirmLabel: "Cancel request") { model.cancelRequest(requestId: id, name: name) }
-    }
+    private func confirmCancel(id: String, name: String) { cancelTarget = (id, name) }
 }
 
 /// "Have someone's code?": type HEY-XXXX-… and send a request.

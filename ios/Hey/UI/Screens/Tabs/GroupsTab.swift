@@ -39,7 +39,9 @@ struct GroupsTab: View {
         ZStack(alignment: .bottomTrailing) {
             VStack(spacing: 0) {
                 TabTopBar("Groups") { TabMenu() }
-                if visible.isEmpty {
+                if visible.isEmpty && !model.loaded {
+                    LoadingState(skeleton: .square) // night 3 (pass 2): the list's shape, not "No groups yet", while it loads
+                } else if visible.isEmpty {
                     ScrollView {
                         EmptyState(icon: "person.3", title: "No groups yet", message: "Start a group with your connections.",
                                    actionLabel: "New group") { model.open(.createGroup(parentId: nil, community: false)) }

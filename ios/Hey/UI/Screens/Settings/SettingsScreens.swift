@@ -20,14 +20,21 @@ struct SettingsView: View {
     @State private var deleting = false
     @State private var maskSheet = false
     @State private var encryption = false
+    /// Night 3 (mirrors Android): "Search settings" filters the rows by their words and section.
+    @State private var query = ""
 
     var body: some View {
         let me = model.me
         VStack(spacing: 0) {
             ScreenTopBar("Settings", onBack: { model.back() })
+            SearchField(text: $query, placeholder: "Search settings")
+                .padding(.horizontal, HeySpace.gutter)
+                .padding(.vertical, HeySpace.sm)
+                .onChange(of: query) { v in if v.count > 40 { query = String(v.prefix(40)) } }
             ScrollView {
                 VStack(spacing: 0) {
-                    if let me {
+                    let f = SettingsFilter(query)
+                    if let me, !f.active {
                         let sub = me.username.map { "@\($0)" } ?? (me.headline.isEmpty ? "View and edit your profile" : me.headline)
                         ListRow {
                             AvatarImage(id: me.id, name: me.name, hasPhoto: me.hasAvatar, size: 56)
@@ -42,97 +49,157 @@ struct SettingsView: View {
                         .accessibilityHint("Opens your profile")
                     }
 
-                    SectionHeader("Account")
-                    SettingsRow(icon: "checkmark.seal", title: "Verification", subtitle: verificationSummary, chevron: true) {
-                        model.open(.verification)
+                    let account = ["verification face id seal verified check", "invite code qr share request"]
+                    if f.any("Account", account) { SectionHeader("Account") }
+                    if f.matches("Account", account[0]) {
+                        SettingsRow(icon: "checkmark.seal", title: "Verification", subtitle: verificationSummary, chevron: true) {
+                            model.open(.verification)
+                        }
                     }
-                    SettingsRow(icon: "qrcode", title: "Invite code & QR", subtitle: "How people send you a request", chevron: true) {
-                        model.open(.myCode)
-                    }
-
-                    SectionHeader("Privacy & security")
-                    SettingsRow(icon: "lock", title: "App lock", subtitle: lockSummary, chevron: true) { model.open(.lockSettings) }
-                    SwitchRow(icon: "eye.slash", title: "Private account", subtitle: "Hide me from People search",
-                              isOn: Binding(get: { !(me?.discoverable ?? true) }, set: { model.setDiscoverable(!$0) }))
-                    SwitchRow(icon: "checkmark.circle", title: "Read receipts", subtitle: "Let people see when you've read their messages",
-                              isOn: Binding(get: { me?.readReceipts ?? true }, set: { model.setReadReceipts($0) }))
-                    SwitchRow(icon: "rectangle.dashed.badge.record", title: "Hide in screen recordings",
-                              subtitle: "Hey goes blank while the screen is recorded or mirrored",
-                              isOn: Binding(get: { model.blockScreenshots }, set: { model.setBlockScreenshots($0) }))
-                    SettingsRow(icon: "lock.shield", title: "Privacy & encryption",
-                                subtitle: "Who sees your photo and last seen, emergency wipe, blocked people", chevron: true) {
-                        model.open(.privacy)
+                    if f.matches("Account", account[1]) {
+                        SettingsRow(icon: "qrcode", title: "Invite code & QR", subtitle: "How people send you a request", chevron: true) {
+                            model.open(.myCode)
+                        }
                     }
 
-                    SectionHeader("Notifications")
-                    SwitchRow(icon: "bell.badge", title: "Show who it's from",
-                              subtitle: "Notifications name the sender, never what they wrote. Off: just \u{201C}New message\u{201D}.",
-                              isOn: Binding(get: { model.notifyMode == .sender },
-                                            set: { model.chooseNotifyMode($0 ? .sender : .hidden) }))
-
-                    SectionHeader("Chats")
-                    SettingsRow(icon: "clock", title: "Scheduled messages", subtitle: "Messages waiting to be sent", chevron: true) {
-                        model.open(.scheduled)
+                    let privacy = ["app lock pin face id touch id passcode timeout",
+                                   "private account hide search discoverable",
+                                   "read receipts seen blue ticks",
+                                   "hide screen recordings screenshots mirroring block",
+                                   "privacy encryption photo last seen online about emergency wipe sos flip blocked people unblock"]
+                    if f.any("Privacy & security", privacy) { SectionHeader("Privacy & security") }
+                    if f.matches("Privacy & security", privacy[0]) {
+                        SettingsRow(icon: "lock", title: "App lock", subtitle: lockSummary, chevron: true) { model.open(.lockSettings) }
                     }
-                    SettingsRow(icon: "theatermasks", title: "Voice mask", subtitle: model.voiceStyle.label, chevron: true) { maskSheet = true }
-
-                    SectionHeader("Devices")
-                    SettingsRow(icon: "laptopcomputer.and.iphone", title: "Linked devices", subtitle: devicesSummary, chevron: true) {
-                        model.open(.linkedDevices)
+                    if f.matches("Privacy & security", privacy[1]) {
+                        SwitchRow(icon: "eye.slash", title: "Private account", subtitle: "Hide me from People search",
+                                  isOn: Binding(get: { !(me?.discoverable ?? true) }, set: { model.setDiscoverable(!$0) }))
                     }
-                    SettingsRow(icon: "server.rack", title: model.serverAddress,
-                                subtitle: model.isLive ? "Your Hey server · connected" : "Your Hey server · not connected, retrying…",
-                                action: { newServer = model.serverAddress; editingServer = true }) {
-                        // 8.1: `control`, not `lineStrong` — the "not connected" dot was 1.52:1, i.e. not there.
-                        // The subtitle says it in words too, so the dot is never the only signal.
-                        Circle().fill(model.isLive ? HeyColors.online : HeyColors.control).frame(width: 8, height: 8)
-                            .accessibilityHidden(true)
+                    if f.matches("Privacy & security", privacy[2]) {
+                        SwitchRow(icon: "checkmark.circle", title: "Read receipts", subtitle: "Let people see when you've read their messages",
+                                  isOn: Binding(get: { me?.readReceipts ?? true }, set: { model.setReadReceipts($0) }))
                     }
-                    .accessibilityHint("Change the server address")
+                    if f.matches("Privacy & security", privacy[3]) {
+                        SwitchRow(icon: "rectangle.dashed.badge.record", title: "Hide in screen recordings",
+                                  subtitle: "Hey goes blank while the screen is recorded or mirrored",
+                                  isOn: Binding(get: { model.blockScreenshots }, set: { model.setBlockScreenshots($0) }))
+                    }
+                    if f.matches("Privacy & security", privacy[4]) {
+                        SettingsRow(icon: "lock.shield", title: "Privacy & encryption",
+                                    subtitle: "Who sees your photo and last seen, emergency wipe, blocked people", chevron: true) {
+                            model.open(.privacy)
+                        }
+                    }
 
-                    SectionHeader("Help & legal")
+                    let notifications = ["show who it's from sender preview notification alerts pop-up"]
+                    if f.any("Notifications", notifications) {
+                        SectionHeader("Notifications")
+                        SwitchRow(icon: "bell.badge", title: "Show who it's from",
+                                  subtitle: "Notifications name the sender, never what they wrote. Off: just \u{201C}New message\u{201D}.",
+                                  isOn: Binding(get: { model.notifyMode == .sender },
+                                                set: { model.chooseNotifyMode($0 ? .sender : .hidden) }))
+                    }
+
+                    let chats = ["scheduled messages later send queue", "voice mask notes calls disguise"]
+                    if f.any("Chats", chats) { SectionHeader("Chats") }
+                    if f.matches("Chats", chats[0]) {
+                        SettingsRow(icon: "clock", title: "Scheduled messages", subtitle: "Messages waiting to be sent", chevron: true) {
+                            model.open(.scheduled)
+                        }
+                    }
+                    if f.matches("Chats", chats[1]) {
+                        SettingsRow(icon: "theatermasks", title: "Voice mask", subtitle: model.voiceStyle.label, chevron: true) { maskSheet = true }
+                    }
+
+                    let devices = ["linked devices browser web computer laptop", "server address connection \(model.serverAddress)"]
+                    if f.any("Devices", devices) { SectionHeader("Devices") }
+                    if f.matches("Devices", devices[0]) {
+                        SettingsRow(icon: "laptopcomputer.and.iphone", title: "Linked devices", subtitle: devicesSummary, chevron: true) {
+                            model.open(.linkedDevices)
+                        }
+                    }
+                    if f.matches("Devices", devices[1]) {
+                        SettingsRow(icon: "server.rack", title: model.serverAddress,
+                                    subtitle: model.isLive ? "Your Hey server · connected" : "Your Hey server · not connected, retrying…",
+                                    chevron: true,
+                                    action: { newServer = model.serverAddress; editingServer = true }) {
+                            // 8.1: `control`, not `lineStrong` — the "not connected" dot was 1.52:1, i.e. not there.
+                            // The subtitle says it in words too, so the dot is never the only signal.
+                            Circle().fill(model.isLive ? HeyColors.online : HeyColors.control).frame(width: 8, height: 8)
+                                .accessibilityHidden(true)
+                        }
+                        .accessibilityHint("Change the server address")
+                    }
+
+                    let help = ["support help contact", "privacy policy legal", "terms legal conditions",
+                                "how hey protects your messages encryption security"]
+                    if f.any("Help & legal", help) { SectionHeader("Help & legal") }
                     // 8.0: the pages the store listing links to, one tap from Settings — not two sheets deep.
-                    LegalLinkRow(icon: "questionmark.circle", title: "Support", page: .support, server: model.serverAddress)
-                    LegalLinkRow(icon: "hand.raised", title: "Privacy policy", page: .privacy, server: model.serverAddress)
-                    LegalLinkRow(icon: "doc.text", title: "Terms", page: .terms, server: model.serverAddress)
-                    SettingsRow(icon: "lock.doc", title: "How Hey protects your messages", subtitle: "What is encrypted and what the server sees") {
-                        encryption = true
+                    if f.matches("Help & legal", help[0]) {
+                        LegalLinkRow(icon: "questionmark.circle", title: "Support", page: .support, server: model.serverAddress)
+                    }
+                    if f.matches("Help & legal", help[1]) {
+                        LegalLinkRow(icon: "hand.raised", title: "Privacy policy", page: .privacy, server: model.serverAddress)
+                    }
+                    if f.matches("Help & legal", help[2]) {
+                        LegalLinkRow(icon: "doc.text", title: "Terms", page: .terms, server: model.serverAddress)
+                    }
+                    if f.matches("Help & legal", help[3]) {
+                        SettingsRow(icon: "lock.doc", title: "How Hey protects your messages",
+                                    subtitle: "What is encrypted and what the server sees", chevron: true) {
+                            encryption = true
+                        }
                     }
 
-                    SectionHeader("About")
-                    SettingsRow(icon: "info.circle", title: "About Hey", subtitle: "Version \(appVersionText)", chevron: true) { about = true }
+                    let aboutWords = ["about hey version"]
+                    if f.any("About", aboutWords) {
+                        SectionHeader("About")
+                        SettingsRow(icon: "info.circle", title: "About Hey", subtitle: "Version \(appVersionText)", chevron: true) { about = true }
+                    }
 
                     // The two ways out, apart from everything else and never next to a switch.
-                    HeyDivider().padding(.top, HeySpace.xl)
-                    SettingsRow(icon: "rectangle.portrait.and.arrow.right", title: "Sign out", danger: true) {
-                        confirm = ConfirmSpec(title: "Sign out?",
-                                              message: "You'll need a code sent to your phone to sign back in on this device.",
-                                              confirmLabel: "Sign out") {
-                                                  Task { await model.unregisterPush(); model.signOut() }
-                                              }
+                    let leaving = ["sign out log out logout", "delete account erase remove close"]
+                    if f.any("", leaving) { HeyDivider().padding(.top, HeySpace.xl) }
+                    if f.matches("", leaving[0]) {
+                        SettingsRow(icon: "rectangle.portrait.and.arrow.right", title: "Sign out", danger: true) {
+                            confirm = ConfirmSpec(title: "Sign out?",
+                                                  message: "You'll need a code sent to your phone to sign back in on this device.",
+                                                  confirmLabel: "Sign out") {
+                                                      Task { await model.unregisterPush(); model.signOut() }
+                                                  }
+                        }
                     }
-                    SettingsRow(icon: "person.crop.circle.badge.xmark", title: "Delete account",
-                                subtitle: "Removes your profile, connections and messages for good", danger: true) { deleting = true }
-                    Text("Hey \(appVersionText)")
-                        .heyFont(.caption)
-                        .foregroundColor(HeyColors.slate)
-                        .padding(.top, 20)
+                    if f.matches("", leaving[1]) {
+                        SettingsRow(icon: "person.crop.circle.badge.xmark", title: "Delete account",
+                                    subtitle: "Removes your profile, connections and messages for good", danger: true) { deleting = true }
+                    }
+                    if f.active && !f.any("Account", account) && !f.any("Privacy & security", privacy)
+                        && !f.any("Notifications", notifications) && !f.any("Chats", chats) && !f.any("Devices", devices)
+                        && !f.any("Help & legal", help) && !f.any("About", aboutWords) && !f.any("", leaving) {
+                        EmptyState(icon: "magnifyingglass", title: "No settings found",
+                                   message: "Try another word, like lock, blocked or notifications.")
+                    }
+                    if !f.active {
+                        Text("Hey \(appVersionText)")
+                            .heyFont(.caption)
+                            .foregroundColor(HeyColors.slate)
+                            .padding(.top, 20)
+                    }
                 }
                 .padding(.bottom, 40)
             }
+            .scrollDismissesKeyboard(.interactively)
         }
         .background(HeyColors.surface)
         .onAppear { if model.devices.isEmpty { model.refreshDevices() } }
         .confirmAlert($confirm)
-        .alert("Server address", isPresented: $editingServer) {
-            TextField("https://….trycloudflare.com", text: $newServer)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .keyboardType(.URL)
-            Button("Save") { model.changeServer(newServer) }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("Your session stays. Use the address shown on the laptop.")
+        // Night 3 (SEC4/SEC2, High): changing where every message goes is a PIN-guarded action, like Delete and Wipe —
+        // a borrowed, unlocked phone could otherwise be pointed at someone else's server in two taps.
+        .sheet(isPresented: $editingServer) {
+            ServerAddressSheet(initial: newServer)
+                .environmentObject(model)
+                .presentationDetents([.large])
+                .presentationDragIndicator(.visible)
         }
         .heySheet(isPresented: $about) { AboutSheet().environmentObject(model) }
         .heySheet(isPresented: $maskSheet) { VoiceMaskSheet().environmentObject(model) }
@@ -169,6 +236,109 @@ struct SettingsView: View {
     }
 }
 
+/// Settings ▸ Server: the new address and the app PIN; `model.changeServer` only after the PIN checks out.
+private struct ServerAddressSheet: View {
+    @EnvironmentObject var model: AppModel
+    @Environment(\.dismiss) var dismiss
+    let initial: String
+    @State private var address = ""
+    @State private var pin = ""
+    @State private var error: String? = nil
+    @State private var cooling = false
+
+    private var ready: Bool {
+        !address.trimmingCharacters(in: .whitespaces).isEmpty && pin.count >= 4 && !cooling
+            && address.trimmingCharacters(in: .whitespacesAndNewlines) != model.serverAddress
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    SheetHeading("Server address").padding(.horizontal, -HeySpace.gutter)
+                    IconBtn("xmark", label: "Close", tint: HeyColors.slate) { dismiss() }
+                }
+                Text("Every message goes through this server. Only change it to the address your Hey server shows; your session stays.")
+                    .heyFont(.subheadline).foregroundColor(HeyColors.slate)
+                    .fixedSize(horizontal: false, vertical: true)
+                GroundField(placeholder: "https://hey.example.com", text: $address, capitalization: .never, keyboard: .URL, limit: 200)
+                SecureField("", text: $pin, prompt: Text("App lock PIN").foregroundColor(HeyColors.slateLight))
+                    .keyboardType(.numberPad)
+                    .textContentType(.oneTimeCode)
+                    .font(HeyFont.mono(16))
+                    .padding(.horizontal, 16)
+                    .frame(minHeight: 52)
+                    .background(RoundedRectangle(cornerRadius: HeyRadius.lg).fill(HeyColors.ground))
+                    .accessibilityLabel("App lock PIN")
+                    .onChange(of: pin) { v in
+                        let digits = String(v.filter(\.isNumber).prefix(6))
+                        if digits != v { pin = digits }
+                    }
+                FieldError(text: error)
+                HeyButton("Change server", enabled: ready, fullWidth: true, action: save)
+                    .padding(.top, 4)
+            }
+            .padding(.horizontal, HeySpace.gutter)
+            .padding(.vertical, 16)
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .background(HeyColors.surface)
+        .onAppear {
+            if address.isEmpty { address = initial }
+            _ = coolDown(wrong: false)
+        }
+    }
+
+    private func save() {
+        guard ready else { return }
+        if coolDown(wrong: false) { return }
+        guard model.appLock.checkPin(pin) else {
+            if coolDown(wrong: true) { return }
+            Haptics.error()
+            error = "That isn't your PIN."
+            pin = ""
+            return
+        }
+        model.changeServer(address)
+        dismiss()
+    }
+
+    /// The stored PIN cool-down (as Delete account): nothing is checked while it runs, and the line counts down.
+    private func coolDown(wrong: Bool) -> Bool {
+        guard model.appLock.cooldownRemaining() > 0 else { return false }
+        if wrong { Haptics.error() }
+        pin = ""
+        guard !cooling else { return true }
+        cooling = true
+        let m = model
+        Task { @MainActor in
+            await PinCooldown.run({ m.appLock.cooldownRemaining() }) { error = PinCooldown.message($0, wrong: wrong) }
+            cooling = false
+            error = nil
+        }
+        return true
+    }
+}
+
+/// Settings search: every word typed must appear in the row's words or its section's title (as on Android).
+struct SettingsFilter {
+    let terms: [String]
+
+    init(_ query: String) {
+        terms = query.lowercased().split(whereSeparator: { $0 == " " || $0 == "\n" }).map(String.init).filter { !$0.isEmpty }
+    }
+
+    var active: Bool { !terms.isEmpty }
+
+    func matches(_ section: String, _ words: String) -> Bool {
+        guard active else { return true }
+        let hay = "\(section) \(words)".lowercased()
+        return terms.allSatisfy { hay.contains($0) }
+    }
+
+    func any(_ section: String, _ rows: [String]) -> Bool { rows.contains { matches(section, $0) } }
+}
+
 /// App lock timing choices: seconds → label.
 let lockOptions: [(Int, String)] = [(0, "Immediately"), (60, "After 1 minute"), (300, "After 5 minutes"), (1800, "After 30 minutes")]
 
@@ -189,7 +359,7 @@ struct AboutSheet: View {
                 LegalLinkRow(icon: "hand.raised", title: "Privacy policy", page: .privacy, server: model.serverAddress)
                 LegalLinkRow(icon: "doc.text", title: "Terms", page: .terms, server: model.serverAddress)
                 LegalLinkRow(icon: "questionmark.circle", title: "Support", page: .support, server: model.serverAddress)
-                SettingsRow(icon: "lock.shield", title: "How Hey protects your messages") { encryption = true }
+                SettingsRow(icon: "lock.shield", title: "How Hey protects your messages", chevron: true) { encryption = true }
                 SettingsRow(icon: "doc.plaintext", title: "Protocol", subtitle: "PROTOCOL.md, in the Hey server folder", action: nil)
             }
         }
@@ -393,7 +563,7 @@ struct PrivacyView: View {
                                 action: nil)
                     SectionHeader("Encryption")
                     SettingsRow(icon: "lock.shield", title: "How Hey protects your messages",
-                                subtitle: "What is encrypted and what the server sees") { encryption = true }
+                                subtitle: "What is encrypted and what the server sees", chevron: true) { encryption = true }
                 }
                 .padding(.bottom, 40)
             }
@@ -485,7 +655,7 @@ struct SosView: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, HeySpace.gutter)
                 HeyDivider().padding(.top, 20)
-                SettingsRow(icon: "trash", title: "Wipe everything now", danger: true) { wipeNow = true }
+                SettingsRow(icon: "trash", title: "Wipe everything now", subtitle: "Asks for WIPE and your PIN", danger: true) { wipeNow = true }
             }
             .padding(.bottom, 40)
         }
@@ -712,6 +882,8 @@ struct BlockedView: View {
 struct LinkedDevicesView: View {
     @EnvironmentObject var model: AppModel
     @State private var confirm: ConfirmSpec? = nil
+    /// Night 3 (SEC4/SEC2, High): the browser being confirmed — its QR must be read by this phone's camera.
+    @State private var scanning: Device? = nil
 
     var body: some View {
         let devices = model.devices.sorted { ($0.kind == "phone" ? 0 : 1) < ($1.kind == "phone" ? 0 : 1) }
@@ -753,6 +925,9 @@ struct LinkedDevicesView: View {
         }
         .background(HeyColors.surface)
         .confirmAlert($confirm)
+        .fullScreenCover(item: $scanning) { d in
+            DeviceConfirmScanner(device: d).environmentObject(model)
+        }
     }
 
     private func needsConfirming(_ d: Device) -> Bool { !d.current && d.kind != "phone" && !d.active && d.signPk != nil }
@@ -782,11 +957,10 @@ struct LinkedDevicesView: View {
             }
         } trailing: {
             if needsConfirming(d) {
-                HeyButton("Confirm", small: true) {
-                    confirm = ConfirmSpec(title: "Confirm \(d.name)?",
-                                          message: "This phone's keys changed, so \(d.name) can't read new messages until you confirm it. Its code is \(fp ?? "unknown"): it should match the code shown in that browser.",
-                                          confirmLabel: "Confirm", danger: false) { model.confirmDevice(d) }
-                }
+                // Night 3 (SEC4/SEC2, High): one tap used to certify whatever key the server listed for this row. Confirm
+                // now opens the camera: only the QR on that browser's own screen can confirm it.
+                HeyButton("Confirm", small: true, icon: "qrcode.viewfinder") { scanning = d }
+                    .accessibilityHint("Scan the QR code shown in that browser")
             }
         }
         .onLongPress { if !d.current { Haptics.press(); confirmRemove(d) } }
@@ -795,6 +969,61 @@ struct LinkedDevicesView: View {
     private func confirmRemove(_ d: Device) {
         confirm = ConfirmSpec(title: "Sign out \(d.name)?", message: "It's signed out right away. You can link it again by scanning its QR code.",
                               confirmLabel: "Sign out") { model.revokeDevice(d) }
+    }
+}
+
+/**
+ * Night 3 (SEC4/SEC2, High): confirming a browser after this phone's keys changed. The code is read by THIS phone's
+ * camera off the browser's screen and handed to `model.confirmDeviceScanned`, which checks that the key in the code is
+ * the key the server listed for `device` before certifying it. There is no typed or pasted path on purpose.
+ */
+private struct DeviceConfirmScanner: View {
+    @EnvironmentObject var model: AppModel
+    @Environment(\.dismiss) var dismiss
+    let device: Device
+    @State private var handled = false
+    @State private var hint: String? = nil
+
+    var body: some View {
+        ZStack {
+            QRScannerView { code in found(code) }
+                .ignoresSafeArea()
+            VStack(spacing: 0) {
+                HStack(spacing: 0) {
+                    IconBtn("xmark", label: "Cancel", tint: .white) { dismiss() }
+                    Text("Confirm \(device.name)")
+                        .heyFont(.screenTitle)
+                        .foregroundColor(.white)
+                        .lineLimit(1)
+                        .accessibilityAddTraits(.isHeader)
+                    Spacer()
+                }
+                .padding(.horizontal, 4)
+                .frame(minHeight: HeySpace.barHeight)
+                .background(Color.black.opacity(0.35).ignoresSafeArea(edges: .top))
+                Spacer()
+                Text(hint ?? (handled ? "Code found…" : "On \(device.name), open Hey for web and point the camera at the QR code it shows."))
+                    .heyFont(.callout)
+                    .foregroundColor(hint == nil ? .white : HeyColors.alert)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityAddTraits(.updatesFrequently)
+                    .padding(HeySpace.lg)
+                    .frame(maxWidth: .infinity)
+                    .background(Color.black.opacity(0.45).ignoresSafeArea(edges: .bottom))
+            }
+        }
+        .background(HeyColors.stage.ignoresSafeArea())
+    }
+
+    private func found(_ raw: String) {
+        guard !handled else { return }
+        let code = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard code.hasPrefix("hey://link/") else { hint = "That isn't a Hey for web code."; return }
+        handled = true
+        hint = nil
+        model.confirmDeviceScanned(device, code: code)
+        dismiss()
     }
 }
 
@@ -822,7 +1051,7 @@ struct LockSettingsView: View {
                         ChoiceRow(label: o.1, selected: model.appLock.lockAfterSeconds == o.0) { model.setLockAfter(seconds: o.0) }
                     }
                     HeyDivider().padding(.top, 16)
-                    SettingsRow(icon: "key", title: "Change PIN") { changing = true }
+                    SettingsRow(icon: "key", title: "Change PIN", subtitle: "Asks for your current PIN first", chevron: true) { changing = true }
                 }
                 .padding(.bottom, 40)
             }

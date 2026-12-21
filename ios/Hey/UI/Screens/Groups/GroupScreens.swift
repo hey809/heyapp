@@ -139,8 +139,8 @@ struct CreateGroupView: View {
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
                 HeyButton(community ? "Create community" : "Create group",
-                          enabled: !saving && !name.trimmingCharacters(in: .whitespaces).isEmpty, fullWidth: true,
-                          loading: saving) {
+                          enabled: !name.trimmingCharacters(in: .whitespaces).isEmpty, fullWidth: true,
+                          loading: saving) { // busy: label stays, spinner beside it, taps ignored (not dimmed)
                     saving = true
                     let photo = photoData
                     model.createGroup(name: name, description: description, community: community, parentId: parentId, members: chosen) { g in

@@ -106,11 +106,13 @@ private struct CallIdentity: View {
     }
 }
 
+/// Night 3 (pass 2): "Encrypted call", not "End-to-end encrypted" — call media is encrypted in transit (WebRTC DTLS-SRTP)
+/// but not bound to Hey identity keys (docs/trust/CLAIMS-CHECK.md §6), so it must not claim what messages can.
 private struct EncryptedLine: View {
     var body: some View {
         HStack(spacing: 5) {
             Image(systemName: "lock.fill").font(.system(size: 11))
-            Text("End-to-end encrypted").font(HeyFont.body(13))
+            Text("Encrypted call").font(HeyFont.body(13))
         }
         .foregroundColor(HeyColors.onDarkMuted)
         .accessibilityElement(children: .combine)
@@ -213,7 +215,7 @@ private struct RingingView: View {
                          status: call.incoming ? (call.isVideo ? "Incoming video call" : "Incoming voice call") : "Calling…",
                          busy: !call.incoming,
                          note: call.incoming && micUndetermined
-                            ? "If you answer, Hey will ask to use your microphone so \(firstName(calls.displayName(call))) can hear you."
+                            ? "If you answer, Hey will ask for your microphone so \(firstName(calls.displayName(call))) can hear you. Nothing is recorded."
                             : nil)
             Spacer()
             HStack(spacing: 72) {
@@ -303,11 +305,11 @@ private struct LiveCallView: View {
         VStack(spacing: 8) {
             if call.isVideo && cameraBlocked {
                 PermissionCard(icon: "video.slash.fill",
-                               text: "\(first) can't see you: Hey isn't allowed to use the camera. Allow it in Settings, then turn the camera on.",
+                               text: "\(first) can't see you. Video calls need the camera: allow it in Settings › Hey, then turn the camera on.",
                                actionLabel: "Open Settings")
             } else if micStatus == .undetermined && engine.phase == .preparing {
                 PermissionCard(icon: "mic.fill",
-                               text: "Hey will ask to use your microphone. Allow it so \(first) can hear you.")
+                               text: "Hey needs your microphone so \(first) can hear you. Nothing is recorded.")
             }
             if engine.muted {
                 HStack(spacing: 6) {

@@ -328,7 +328,7 @@ struct MessageBubble: View {
         // Night 3: Copy first — it is what a long-press is for most of the time (as in Messages and WhatsApp).
         if !item.deleted && !copyText.isEmpty {
             Button {
-                UIPasteboard.general.string = copyText
+                SecureClipboard.copy(copyText) // SEC4: this phone only, gone after 5 minutes
                 Haptics.tap()
                 model.showToast("Copied")
             } label: { Label("Copy", systemImage: "doc.on.doc") }

@@ -209,6 +209,7 @@ struct ProfileView: View {
     @State private var confirm: ConfirmSpec? = nil
     @State private var report: ReportTarget? = nil
     @State private var busy = false
+    @State private var withdrawId: String? = nil
 
     var body: some View {
         let p = model.profiles[userId]
@@ -299,6 +300,14 @@ struct ProfileView: View {
         .confirmAlert($confirm)
         .heySheet(item: $report) { t in ReportSheet(target: t).environmentObject(model) }
         .onChange(of: p?.relation) { _ in busy = false }
+        // Same words as the People tab and Android: "Cancel request?" / "Keep it".
+        .alert("Cancel request?",
+               isPresented: Binding(get: { withdrawId != nil }, set: { if !$0 { withdrawId = nil } })) {
+            Button("Cancel request") { if let rid = withdrawId { model.cancelRequest(requestId: rid, name: name) } }
+            Button("Keep it", role: .cancel) {}
+        } message: {
+            Text("\(first) won't see your request any more. You can send a new one later.")
+        }
         .onChange(of: model.toast) { t in if t != nil { busy = false } }
     }
 
@@ -317,9 +326,7 @@ struct ProfileView: View {
                 }
             case "outgoing":
                 HeyButton("Request sent", variant: .outline, icon: "clock", fullWidth: true) {
-                    guard let rid = p?.requestId else { return }
-                    confirm = ConfirmSpec(title: "Withdraw request?", message: "\(firstName(name)) won't see your request any more.",
-                                          confirmLabel: "Withdraw") { model.cancelRequest(requestId: rid, name: name) }
+                    withdrawId = p?.requestId
                 }
             case "incoming":
                 HeyButton("Accept", fullWidth: true, loading: busy, haptic: .success) {
@@ -349,7 +356,7 @@ struct ProfileView: View {
     private func relationNote(_ relation: String, first: String) -> String? {
         switch relation {
         case "connected": return nil
-        case "outgoing": return "Waiting for \(first) to accept. Tap to withdraw the request."
+        case "outgoing": return "Waiting for \(first) to accept. Tap to cancel the request."
         case "incoming": return "\(first) wants to connect. Accept to message and call each other."
         case "blocked": return "You blocked \(first). They can't message, call or find you."
         default: return "Once \(first) accepts, you can message and call each other."
@@ -376,7 +383,8 @@ struct ProfileView: View {
                             Text("Pair alias").font(HeyFont.body(HeyType.caption)).foregroundColor(HeyColors.slate)
                             Text(alias ?? "PAIR-····-····-····-····").font(HeyFont.mono(15)).foregroundColor(HeyColors.ink)
                                 .lineLimit(1).minimumScaleFactor(0.8)
-                            Text(sealed ? "Sealed on this phone" : "Not verified yet · compare it in person")
+                            Text(model.lineHeld(userId) ? "Key changed — on hold"
+                                 : (sealed ? "Sealed on this phone" : "Not verified yet · compare it in person"))
                                 .font(HeyFont.body(HeyType.caption, .medium))
                                 .foregroundColor(HeyColors.slate)
                         }
@@ -541,7 +549,7 @@ struct MeView: View {
                 ProfileSection(title: "About") {
                     if me.bio.isEmpty {
                         SettingsRow(icon: "plus", title: me.headline.isEmpty ? "Add a headline and a short bio" : "Add a short bio",
-                                    subtitle: "Helps people you meet know it's you") { model.open(.editProfile) }
+                                    subtitle: "Helps people you meet know it's you", chevron: true) { model.open(.editProfile) }
                     } else {
                         Text(me.bio).font(HeyFont.body(15)).foregroundColor(HeyColors.ink)
                             .padding(.horizontal, HeySpace.gutter)

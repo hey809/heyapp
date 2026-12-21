@@ -283,7 +283,8 @@ struct SwitchRow: View {
 
     var body: some View {
         let binding = $isOn
-        let tap: (() -> Void)? = enabled ? { binding.wrappedValue.toggle() } : nil
+        // Pass 2 (parity with Android): a tick as the switch flips.
+        let tap: (() -> Void)? = enabled ? { Haptics.toggle(); binding.wrappedValue.toggle() } : nil
         SettingsRow(icon: icon, title: title, subtitle: subtitle, action: tap) {
             Toggle("", isOn: $isOn)
                 .labelsHidden()
@@ -305,7 +306,7 @@ struct SwitchRow: View {
         .accessibilityValue(isOn ? "On" : "Off")
         .accessibilityAddTraits(isOn ? [.isButton, .isSelected] : .isButton)
         .accessibilityHint(enabled ? "Double tap to turn \(isOn ? "off" : "on")" : "Not available")
-        .accessibilityAction(.default) { if enabled { binding.wrappedValue.toggle() } }
+        .accessibilityAction(.default) { if enabled { Haptics.toggle(); binding.wrappedValue.toggle() } }
     }
 }
 

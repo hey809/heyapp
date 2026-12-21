@@ -275,6 +275,9 @@ struct PlayableFile: Identifiable {
         let ext = (mime ?? "").contains("quicktime") ? "mov" : "mp4"
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("hey-play-\(UUID().uuidString).\(ext)")
         if (try? FileManager.default.copyItem(at: url, to: tmp)) != nil {
+            // Night 3 (SEC4): the playable copy is as protected as the decrypted original (MediaStore) — readable
+            // while open, its key dropped ~10 s after the phone locks.
+            try? FileManager.default.setAttributes([.protectionKey: MediaStore.protection], ofItemAtPath: tmp.path)
             return PlayableFile(url: tmp, cleanup: [tmp] + cached, attachmentId: attachmentId)
         }
         return PlayableFile(url: url, cleanup: cached, attachmentId: attachmentId)

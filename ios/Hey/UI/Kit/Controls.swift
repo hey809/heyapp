@@ -89,8 +89,9 @@ struct HeyButton: View {
         .buttonStyle(PressFadeStyle())
         .disabled(!enabled)
         .opacity(enabled ? 1 : 0.45)
-        // Night 3: VoiceOver hears that the button is busy (the spinner replaced the icon silently) or why it's dim.
-        .accessibilityValue(loading ? "In progress" : "")
+        // Night 3: VoiceOver hears that the button is busy — the spinner replaces the icon, the LABEL STAYS (the rule
+        // on both apps: people see what is working, and the CI walk still finds the button by its words).
+        .accessibilityValue(loading ? "Busy" : "")
     }
 }
 
@@ -208,6 +209,9 @@ struct SearchField: View {
         .padding(.vertical, 4)
         .frame(minHeight: 46) // grows with Dynamic Type instead of clipping the text
         .background(Capsule().fill(HeyColors.ground))
+        // Pass 2 (parity with Android): an Ink outline while focused — the Ground pill looked the same either way.
+        .overlay(Capsule().stroke(focused ? HeyColors.ink : Color.clear, lineWidth: 1.5).allowsHitTesting(false))
+        .heyAnimation(HeyMotion.small, value: focused)
         .onAppear { if autoFocus { DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { focused = true } } }
     }
 }

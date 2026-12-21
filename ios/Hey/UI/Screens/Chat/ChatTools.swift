@@ -452,7 +452,7 @@ struct LinkCheckSheet: View {
                 if report.canOpen { reveal(report).padding(.top, 14) }
                 HStack(spacing: 8) {
                     HeyButton("Copy", variant: .outline, icon: "doc.on.doc", fullWidth: true) {
-                        UIPasteboard.general.string = report.url
+                        SecureClipboard.copy(report.url) // SEC4: this phone only, gone after 5 minutes
                         model.showToast("Link copied")
                         dismiss()
                     }
@@ -580,6 +580,8 @@ struct ReportSheet: View {
     @State private var reason: ReportReason? = nil
     @State private var note = ""
     @State private var sending = false
+    /// Night 3: which of the two buttons is busy (it keeps its label and spins; the other waits, greyed).
+    @State private var blocking = false
     @State private var error: String? = nil
 
     var body: some View {
@@ -617,10 +619,14 @@ struct ReportSheet: View {
                     FieldError(text: error).padding(.horizontal, HeySpace.gutter).padding(.top, 8)
                 }
                 VStack(spacing: 8) {
-                    HeyButton(sending ? "Sending…" : "Report", enabled: reason != nil && !sending, fullWidth: true) {
+                    // Night 3: a busy button keeps its label and shows a spinner (it read "Sending…" before, and the
+                    // label a person tapped changed under their finger); the other one is disabled meanwhile.
+                    HeyButton("Report", enabled: reason != nil && !(sending && blocking), fullWidth: true,
+                              loading: sending && !blocking) {
                         send(messages, block: false)
                     }
-                    HeyButton("Report and block", variant: .danger, enabled: reason != nil && !sending, fullWidth: true) {
+                    HeyButton("Report and block", variant: .danger, enabled: reason != nil && !(sending && !blocking), fullWidth: true,
+                              loading: sending && blocking) {
                         send(messages, block: true)
                     }
                 }
@@ -634,6 +640,7 @@ struct ReportSheet: View {
     private func send(_ messages: [ReportMessage], block: Bool) {
         guard let reason, !sending else { return }
         sending = true
+        blocking = block
         error = nil
         Task {
             do {

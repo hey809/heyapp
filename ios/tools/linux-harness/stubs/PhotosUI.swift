@@ -9,3 +9,7 @@ public struct PhotosPicker<Label: View>: View {
     public init(selection: Binding<PhotosPickerItem?>, matching filter: PHPickerFilter? = nil, @ViewBuilder label: () -> Label) {}
     public var body: Never { fatalError() }
 }
+
+// Night 3 pass 2 (IU1): `PhotosPickerItem.supportedContentTypes` (iOS 16).
+import UniformTypeIdentifiers
+extension PhotosPickerItem { public var supportedContentTypes: [UTType] { [] } }

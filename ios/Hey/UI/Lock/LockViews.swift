@@ -115,7 +115,9 @@ struct LockView: View {
     var body: some View {
         PinShell(
             title: "Enter your PIN",
-            subtitle: nil,
+            // Night 3 (SEC4): why the PIN is needed this time, e.g. "Face ID changed on this phone. Enter your PIN once
+            // to use it again." — without it, Face ID silently not working looked like a bug.
+            subtitle: model.lockHint,
             pin: pin,
             error: error,
             onDigit: { d in
@@ -236,6 +238,8 @@ struct PinShell: View {
 
     /// Night 3: the dots' sideways offset while they shake (a wrong or mismatched PIN).
     @State private var shake: CGFloat = 0
+    /// The Delete key is held down (it lights like the digit keys).
+    @State private var deletePressed = false
     /// Under Reduce Motion nothing shakes: the red dots, the line under them and the haptic still say it.
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -381,15 +385,43 @@ struct PinShell: View {
                     Color.clear.frame(width: size, height: size)
                 }
                 key("0", size: size)
-                // Night 3: nothing to delete → the key dims (and VoiceOver says it's unavailable).
-                IconBtn("delete.left", label: "Delete", tint: .white, size: size) {
-                    Haptics.tap()
-                    onDelete()
-                }
-                .disabled(pin.isEmpty)
-                .opacity(pin.isEmpty ? 0.35 : 1)
+                deleteKey(size)
             }
         }
+    }
+
+    /**
+     * Night 3: Delete. A tap removes one digit; holding it clears them all (as on Android), and VoiceOver offers
+     * "Clear all" as an action. Nothing to delete → the key dims. Built from gestures rather than a Button, because a
+     * long press on a Button can swallow its taps.
+     */
+    private func deleteKey(_ size: CGFloat) -> some View {
+        let empty = pin.isEmpty
+        return Image(systemName: "delete.left")
+            .font(.system(size: 20, weight: .regular))
+            .foregroundColor(.white)
+            .frame(width: size, height: size)
+            .background(Circle().fill(deletePressed && !empty ? HeyColors.inkSoft : Color.clear))
+            .contentShape(Circle())
+            .opacity(empty ? 0.35 : 1)
+            .onTapGesture {
+                guard !empty else { return }
+                Haptics.tap()
+                onDelete()
+            }
+            .onLongPressGesture(minimumDuration: 0.5, perform: clearAll, onPressingChanged: { deletePressed = $0 })
+            .accessibilityElement()
+            .accessibilityLabel("Delete")
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { if !empty { onDelete() } }
+            .accessibilityAction(named: "Clear all") { clearAll() }
+    }
+
+    /// Every digit typed so far, gone (one `onDelete` per digit, so every caller gets it without a new parameter).
+    private func clearAll() {
+        guard !pin.isEmpty else { return }
+        Haptics.press()
+        for _ in pin { onDelete() }
     }
 
     /// Face ID's symbol, or Touch ID's on a phone with a home button.
