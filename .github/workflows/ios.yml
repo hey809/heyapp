@@ -197,24 +197,46 @@ jobs:
         continue-on-error: true
         run: |
           set -o pipefail
-          # Stall evidence (final run: every UI query timed out for ~12 min after a message arrived in the open chat).
-          # The walk prints "one UI query took N s" when Hey stops answering; at the first such line this watcher
-          # samples Hey's process ON THIS MAC (a simulator app is an ordinary macOS process) for 3 s, so the main
-          # thread's stack shows what it is spinning on. After the test XCTest has already killed Hey, so it must be now.
+          # Stall evidence. Hey's main thread has been seen BLOCKED after a message arrives in the open chat (Hey's log,
+          # 9ebc13e: "XCTPerformOnMainRunLoop … waiting with 30.00s responsiveness timeout"). XCTest then hangs inside a
+          # tap or typeText, where the walk's own timing cannot see it. So this watcher fires on any of: walk.log has not
+          # grown for 45 s while Hey is running; the output mentions the responsiveness timeout; the walk printed "one UI
+          # query took". Each time (at most 3) it samples Hey's process ON THIS MAC (a simulator app is an ordinary macOS
+          # process) for 3 s, and again 20 s later, keeping the main thread's stack: the deciding evidence. XCTest kills
+          # Hey when the test ends, so this has to happen during the walk.
           : > walk.log
+          : > /tmp/hey-sample.txt
+          mkdir -p /tmp/hey-samples
           (
-            for i in $(seq 1 480); do
-              if grep -q "one UI query took" walk.log 2>/dev/null; then
-                PID=$(pgrep -x Hey | head -1)
-                if [ -n "$PID" ]; then
-                  echo "sampling Hey (pid $PID) during the stall" > /tmp/hey-sample.txt
-                  sample "$PID" 3 -file /tmp/hey-sample-raw.txt >/dev/null 2>&1 && cat /tmp/hey-sample-raw.txt >> /tmp/hey-sample.txt
-                else
-                  echo "Hey was not running when the stall was noticed" > /tmp/hey-sample.txt
-                fi
-                break
-              fi
+            main_stack() {  # the main thread's call graph from a `sample` report (the first thread under "Call graph:")
+              awk '/^Call graph:/{on=1; next} on && /^ +[0-9]+ Thread_/{n++; if (n==2) exit} on && n==1 {print}' "$1" | head -250
+            }
+            last_size=0; still=0; events=0
+            for i in $(seq 1 600); do
               sleep 3
+              size=$(wc -c < walk.log 2>/dev/null || echo 0)
+              if [ "$size" = "$last_size" ]; then still=$((still + 3)); else still=0; last_size=$size; fi
+              PID=$(pgrep -x Hey | head -1)
+              [ -n "$PID" ] || continue
+              why=""
+              if [ "$still" -ge 45 ]; then why="walk.log silent for ${still} s"; fi
+              if grep -q "responsiveness timeout" walk.log 2>/dev/null && [ "$events" -eq 0 ]; then why="responsiveness timeout in the output"; fi
+              if grep -q "one UI query took" walk.log 2>/dev/null && [ "$events" -eq 0 ]; then why="the walk reported a slow UI query"; fi
+              [ -n "$why" ] || continue
+              events=$((events + 1))
+              for k in 1 2; do
+                f=/tmp/hey-samples/event$events-sample$k.txt
+                sample "$PID" 3 -file "$f" >/dev/null 2>&1 || echo "sample failed (pid $PID)" > "$f"
+                {
+                  echo "===== stall event $events ($why), sample $k of 2, $(date -u +%H:%M:%SZ), Hey pid $PID"
+                  echo "----- last walk output: $(tail -1 walk.log 2>/dev/null | cut -c1-200)"
+                  echo "----- main thread:"
+                  main_stack "$f"
+                } >> /tmp/hey-sample.txt
+                [ "$k" -eq 1 ] && sleep 20
+              done
+              still=0
+              [ "$events" -ge 3 ] && break
             done
           ) &
           WATCHER=$!
@@ -259,11 +281,14 @@ jobs:
           { xcrun simctl spawn booted log show --last 15m --style compact --predicate 'process == "Hey"' 2>&1 | tail -300; } || true
           echo "::endgroup::"
           if [ -s /tmp/hey-sample.txt ]; then
-            echo "::group::Sample of Hey during the stall (main thread first)"
-            head -400 /tmp/hey-sample.txt || true
+            # Outside a group on purpose: this is the evidence for whether Hey's main thread is spinning, and on what.
+            echo "===== Hey's MAIN THREAD during the stall (sample, 3 s each) ====="
+            cat /tmp/hey-sample.txt || true
+            echo "::group::Full sample reports"
+            for f in /tmp/hey-samples/*.txt; do [ -f "$f" ] && { echo "== $f"; head -300 "$f"; }; done || true
             echo "::endgroup::"
           else
-            echo "(no stall sample: the walk reported no slow UI query)"
+            echo "(no stall sample: walk.log never went quiet for 45 s while Hey was running)"
           fi
           grep -q "TEST SUCCEEDED" walk.log
 
