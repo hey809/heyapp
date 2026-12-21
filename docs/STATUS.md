@@ -14,9 +14,9 @@ separate implementation opens it — real interoperability, not just self-consis
 
 | | Tests now |
 |---|---|
-| Server | 1038, green on SQLite and PostgreSQL 16 |
+| Server | 1047, green on SQLite and PostgreSQL 16 |
 | Android | 181 JVM unit tests + 18 crypto checks on an emulator + the full walk |
-| iPhone | 114 unit tests + the full simulator walk |
+| iPhone | 115 unit tests + the full simulator walk |
 
 **Security (docs/SECURITY-AUDIT.md, "Night 2")** — a fresh audit found 3 High, 5 Medium, 7 Low; a verification
 pass then checked every fix. Fixed tonight, among others:
@@ -36,7 +36,9 @@ idempotent with one safe retry); "Answer" on an Android call notification did no
 behind the lock screen; a large video could crash Android; the keyboard covered the PIN keypad and sign-up
 fields on iPhone; Change PIN on Android didn't ask for the current PIN; Delete account was one tap on Android;
 inputs that crashed PostgreSQL (NUL bytes, huge numbers) now get clean errors; ringing/connected calls left by a
-crash are cleaned up; dozens of TalkBack/VoiceOver, large-text and small-screen fixes on both apps.
+crash are cleaned up; an intermittent iPhone freeze when a message arrived in an open chat (the main thread
+waited on a Keychain write in another thread — moved to a background queue; the chat's scroll-follow logic was
+also made loop-proof; first walk after the fix was clean); dozens of TalkBack/VoiceOver, large-text and small-screen fixes on both apps.
 
 **Store blockers closed**: Android now has **Report** (Google Play requires it for chat apps); Privacy/Terms
 reachable in-app; delete account asks for DELETE + PIN on both apps; Data safety, privacy labels, listings and
