@@ -70,7 +70,10 @@ final class ShieldAnchor: UIView {
     private func sync() {
         guard let content else { return }
         if let host {
-            host.rootView = content
+            // Night 2 (CI stall investigation): only while it is up, or as it comes up. RootView updates on every model
+            // change; re-rendering a hidden window's hosting controller each time was needless work on the main thread
+            // (and accessibility churn while XCUITest waits for the app to settle).
+            if shown || shieldWindow?.isHidden == false { host.rootView = content }
         } else {
             guard let scene = window?.windowScene else { return } // not in a window yet: next call
             let h = UIHostingController(rootView: content)

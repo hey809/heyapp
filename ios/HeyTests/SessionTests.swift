@@ -529,6 +529,13 @@ final class SessionTests: XCTestCase {
         XCTAssertEqual(displayPhone("+91", dialCodes: codes), "+91", "a code alone is not split off")
         XCTAssertEqual(displayPhone("+91 9000", dialCodes: codes), "+91 9000", "not plain digits: as it is")
     }
+
+    func testAReadReceiptIsSentOnlyWhenTheNewestReadMessageMovesForward() {
+        XCTAssertTrue(ReadMark.shouldSend(newest: 5, lastSent: nil))
+        XCTAssertTrue(ReadMark.shouldSend(newest: 6, lastSent: 5))
+        XCTAssertFalse(ReadMark.shouldSend(newest: 5, lastSent: 5), "never twice for the same message")
+        XCTAssertFalse(ReadMark.shouldSend(newest: 4, lastSent: 5), "never backwards")
+    }
 }
 
 /// A server stand-in for `Api`'s URLSession: records the last request and answers with `answer`.

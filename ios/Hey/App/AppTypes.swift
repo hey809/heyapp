@@ -101,6 +101,12 @@ enum IncomingToast {
     static func shown(listShowing: Bool) -> Bool { !listShowing }
 }
 
+/// Night 2 (CI stall investigation): a read receipt goes to the server only when the newest message read in that chat
+/// moves FORWARD — never again for the same or an older id, whatever triggers it (a new frame, an echo, a refresh).
+enum ReadMark {
+    static func shouldSend(newest: Int, lastSent: Int?) -> Bool { newest > (lastSent ?? 0) }
+}
+
 enum SignUpStep {
     /// How many steps a new account takes.
     static let total = 3

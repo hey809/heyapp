@@ -242,6 +242,7 @@ final class AppModel: ObservableObject {
     private var burstIsGroup = false
     private var lastTypingSent = Date.distantPast
     private var lastMarked: [String: Int] = [:]
+    private var lastMarkedGroup: [String: Int] = [:]
     private var lastPlaceCheck = Date.distantPast
     private var faceGatePassedFor: String?
     private var resumed = false
@@ -914,7 +915,7 @@ final class AppModel: ObservableObject {
         opened = [:]; opening = []; lines = [:]; lineDevices = [:]; deviceReady = false; known = [:]
         chatNotices = [:]; sos = nil; sosWarning = nil; scheduledItems = []; scheduledLoaded = false
         verifyStatus = nil; lastIdResult = nil
-        lastMarked = [:]
+        lastMarked = [:]; lastMarkedGroup = [:]
         // 8.0: state that used to outlive a sign-out and belongs to the account that just left.
         // - `sosNotice`  — "Your emergency wipe ran on …" would greet whoever signs in next;
         // - `suspended`  — the full-screen notice sits above the sign-in screen until it is reset;
@@ -1454,9 +1455,12 @@ final class AppModel: ObservableObject {
     private func markRead(_ userId: String) {
         guard lookingAtChat(userId) else { return } // Night 2: never under the lock, another screen or in the background
         guard let newest = threads[userId]?.filter({ $0.senderId == userId && $0.kind != "viewonce" && !$0.scheduled }).map(\.id).max() else { return }
-        if (lastMarked[userId] ?? 0) >= newest && (conversation(userId)?.unread ?? 0) == 0 { return }
+        // The badge follows what is unopened here (local only; written only when it changes).
+        let unread = unopenedCount(userId)
+        if let c = conversation(userId), c.unread != unread { updateConversation(userId) { $0.unread = unread } }
+        // Night 2: the receipt only when the newest read id moves forward (ReadMark) — never twice for the same one.
+        guard ReadMark.shouldSend(newest: newest, lastSent: lastMarked[userId]) else { return }
         lastMarked[userId] = newest
-        updateConversation(userId) { $0.unread = self.unopenedCount(userId) }
         run { [self] in try await api.markRead(withUser: userId, upTo: newest) }
     }
 
@@ -1529,7 +1533,7 @@ final class AppModel: ObservableObject {
         if m.senderId == other && other != my {
             // a message from someone this phone thought wasn't on the new Hey: their keys exist now
             if lineDevices[other]?.isEmpty == true { loadLine(other, fresh: true) }
-            typing[other] = false
+            if typing[other] == true { typing[other] = false } // Night 2: no publish when nothing changes
             if lookingAtChat(other) { markRead(other) }
         }
     }
@@ -2344,6 +2348,8 @@ final class AppModel: ObservableObject {
         guard lookingAtGroup(groupId) else { return } // Night 2, as markRead
         guard let newest = groupThreads[groupId]?.filter({ !$0.scheduled }).map(\.id).max() else { return }
         if (group(groupId)?.unread ?? 0) > 0 { setGroup(groupId) { $0.unread = 0 } }
+        guard ReadMark.shouldSend(newest: newest, lastSent: lastMarkedGroup[groupId]) else { return } // Night 2
+        lastMarkedGroup[groupId] = newest
         run { [self] in try await api.markGroupRead(id: groupId, upTo: newest) }
     }
 
