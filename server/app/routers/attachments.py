@@ -20,7 +20,7 @@ log = logging.getLogger("hey.attachments")
 # v8.0: chat uploads per account (1:1 and group). 60 in 10 minutes is a person sending a whole album in one go,
 # twice over; a script filling the disk hits it in seconds.
 upload_limit = UserRateLimiter(limit=60, window_seconds=600,
-                               message="You're sending a lot of files. Wait a few minutes and try again.")
+                               message="You're sending a lot of files. Wait a few minutes and try again.", name="upload")
 
 
 def blob_path(att_id: str) -> Path:
@@ -115,7 +115,7 @@ async def upload(
     with its id. The server stores whatever bytes it gets as application/octet-stream and cannot tell what they are;
     `kind` (image | viewonce | file | audio | video) decides which of their permissions must allow it (default: file)."""
     k = kind if kind in KIND_PERMISSION and kind != "text" else "file"
-    upload_limit.check(me.id)  # v8.0
+    await upload_limit.acheck(me.id)  # v8.0
     await require_allowed(session, me.id, to, KIND_PERMISSION[k])
     limit = settings.max_upload_mb * 1024 * 1024
     data = await file.read(limit + 1)

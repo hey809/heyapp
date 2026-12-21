@@ -265,12 +265,17 @@ def test_json_logs_keep_the_secret_redaction():
     lg.addHandler(handler)
     lg.propagate = False
     try:
+        # configure_logging() changes every root/uvicorn handler: put their formatters back, or the rest of the
+        # suite would log JSON.
+        saved = [(h, h.formatter) for name in metrics._LOGGERS for h in logging.getLogger(name).handlers]  # noqa: SLF001
         root = logging.getLogger()
         root.addHandler(handler)
         try:
             assert metrics.configure_logging({"LOG_FORMAT": "json"}) is True
         finally:
             root.removeHandler(handler)
+            for h, f in saved:
+                h.setFormatter(f)
         lg.warning("socket %s", "/api/ws?token=eyJsecretsecret")
         try:
             raise ValueError("bad")

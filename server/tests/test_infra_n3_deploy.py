@@ -302,8 +302,6 @@ def test_upgrade_keeps_env_private_when_it_records_the_version(tmp_path):
     assert stat.S_IMODE(env.stat().st_mode) == 0o600
 
 
-@pytest.mark.xfail(strict=True, reason="N3-I24 open: the runbook's server-compromise row says no server key opens a "
-                                        "chat, and has no TLS-key row (request to DO4)")
 def test_runbook_server_compromise_covers_device_injection_and_the_tls_key():
     """A server under an attacker's control can certify a device key of its own or list extra devices (SECURITY-AUDIT
     Night 3, N3-C1/C2/C5), so after a compromise every user must be told to check Linked devices and re-verify their

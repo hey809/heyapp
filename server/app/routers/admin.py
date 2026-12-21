@@ -67,7 +67,7 @@ IMAGE_SECONDS = 300  # how long a signed image URL lives
 LOGIN_TRIES = 8  # attempts per 5 minutes, per address
 ROWS = 500
 
-login_limit = RateLimiter(limit=LOGIN_TRIES, window_seconds=300)
+login_limit = RateLimiter(limit=LOGIN_TRIES, window_seconds=300, name="admin_login")
 
 PRESETS = ("Photo too blurry", "Card partly cut off", "Name does not match", "Not a valid ID")
 DEFAULT_REJECT = "Your ID could not be verified"  # the words the command-line tool uses
@@ -528,7 +528,7 @@ async def login(request: Request, session: AsyncSession = Depends(get_session)):
     if not _open(pre, "pre") or not _same(form.get("csrf", ""), _csrf_for(pre or "")):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "That sign-in form had gone stale. Open the page again.")
     try:
-        login_limit(request)
+        await login_limit(request)
     except HTTPException:
         return _login_page(_csrf_for(pre), banner="Too many attempts. Wait a few minutes and try again.",
                            status_code=status.HTTP_429_TOO_MANY_REQUESTS)

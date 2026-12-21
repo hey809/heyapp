@@ -120,7 +120,7 @@ async def start(body: StartIn, session: AsyncSession = Depends(get_session)):
 
     # v8.0: at most `phone_code_limit` codes per NUMBER per hour, on top of the per-address limit — whatever
     # addresses the requests come from, one person's phone cannot be sent codes without end.
-    phone_code_limit.check(phone)
+    await phone_code_limit.acheck(phone)
 
     if sms_mod.sms_enabled():
         # Twilio Verify: Twilio generates, sends, and stores the code
@@ -168,7 +168,7 @@ async def verify(body: VerifyIn, session: AsyncSession = Depends(get_session)):
     GET /api/legal/version. It is recorded on the account; `GET /api/me` then reports `terms_current`."""
     phone = normalise_phone(body.phone)
     # v8.0: every try counts against the NUMBER, right or wrong, before anything else — see phone_verify_limit.
-    phone_verify_limit.check(phone)
+    await phone_verify_limit.acheck(phone)
     review_code = settings.review_accounts().get(phone)
     if review_code is not None:
         # Review account: check against the fixed code

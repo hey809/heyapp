@@ -1,3 +1,4 @@
+import hashlib
 import ipaddress
 import re
 import secrets
@@ -181,10 +182,13 @@ class _Window:
 
     PRUNE_EVERY = 60.0
 
-    def __init__(self, limit: int, window_seconds: int, message: str) -> None:
+    def __init__(self, limit: int, window_seconds: int, message: str, name: str | None = None) -> None:
         self.limit = limit
         self.window = window_seconds
         self.message = message
+        # Night 3 (DO2 request 1): the limiter's name in the shared counter (app/scale). Stable across processes;
+        # every limiter below passes its own, so two with the same numbers never share a count.
+        self.name = name or hashlib.sha1(f"{limit}/{window_seconds}/{message}".encode()).hexdigest()[:10]
         self.hits: dict[str, deque] = defaultdict(deque)
         self._pruned = time.monotonic()
 
@@ -204,6 +208,19 @@ class _Window:
         if len(q) >= self.limit:
             raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, self.message)
         q.append(now)
+
+    async def _ahit(self, key: str) -> None:
+        """Night 3 (DO2 request 1): with several workers (HEY_REPLICAS > 1, REDIS_URL set) every worker counts in one
+        shared window, so a limit is not N times as generous with N workers. One process, or the shared store
+        unreachable: counted here, exactly as before (app/scale.shared_hit answers None)."""
+        from . import scale  # noqa: PLC0415  (app.scale imports nothing from here; kept lazy all the same)
+
+        shared = await scale.shared_hit(f"{self.name}:{key}", self.limit, self.window)
+        if shared is None:
+            self._hit(key)
+            return
+        if not shared:
+            raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, self.message)
 
 
 def client_key(host: str | None) -> str:
@@ -228,38 +245,50 @@ class RateLimiter(_Window):
     """Per IP address and path, for sign-in and the other endpoints that work without an account."""
 
     def __init__(self, limit: int, window_seconds: int,
-                 message: str = "Too many attempts. Wait a few minutes and try again.") -> None:
-        super().__init__(limit, window_seconds, message)
+                 message: str = "Too many attempts. Wait a few minutes and try again.", name: str | None = None) -> None:
+        super().__init__(limit, window_seconds, message, name)
 
-    def __call__(self, request: Request) -> None:
-        self._hit(f"{request.url.path}:{client_key(request.client.host if request.client else None)}")
+    @staticmethod
+    def key_for(request: Request) -> str:
+        return f"{request.url.path}:{client_key(request.client.host if request.client else None)}"
+
+    async def __call__(self, request: Request) -> None:
+        """A FastAPI dependency (`Depends(auth_limit)`), or `await login_limit(request)`."""
+        await self._ahit(self.key_for(request))
 
 
-auth_limit = RateLimiter(limit=20, window_seconds=300)
+auth_limit = RateLimiter(limit=20, window_seconds=300, name="auth")
 
 
 class UserRateLimiter(_Window):
     """Per key — an account id, or a phone number — `limit` calls per `window_seconds` (v5.2 reports and since)."""
 
-    def __init__(self, limit: int, window_seconds: int, message: str = "You've sent a lot of reports. Try again later.") -> None:
-        super().__init__(limit, window_seconds, message)
+    def __init__(self, limit: int, window_seconds: int, message: str = "You've sent a lot of reports. Try again later.",
+                 name: str | None = None) -> None:
+        super().__init__(limit, window_seconds, message, name)
 
     def check(self, key: str) -> None:
+        """This process only. Every call site in the app uses `acheck`; this stays for tools and old tests."""
         self._hit(key)
 
+    async def acheck(self, key: str) -> None:
+        await self._ahit(key)
 
-report_limit = UserRateLimiter(limit=10, window_seconds=3600)
+
+report_limit = UserRateLimiter(limit=10, window_seconds=3600, name="report")
 # v8.0: sign-in codes, keyed on the PHONE NUMBER. `auth_limit` above is per IP address, and an attacker with a handful
 # of addresses could send one person paid SMS codes without end (a bill for the owner, harassment for the victim).
 # 5 an hour is what a person who mistyped or lost signal needs; Twilio Verify's own default is 5 per 10 minutes.
 # Review accounts are exempt (they send no SMS). Known trade-off, as in every app that does this: someone who
 # triggers 5 codes for YOUR number delays your next code by up to an hour — but cannot sign in as you.
 phone_code_limit = UserRateLimiter(limit=5, window_seconds=3600,
-                                   message="Too many codes have been asked for this number. Wait an hour and try again.")
+                                   message="Too many codes have been asked for this number. Wait an hour and try again.",
+                                   name="phone_code")
 # Guesses per number, whoever holds the code. Twilio bounds attempts per verification, but every /auth/start makes a
 # new verification, so without this the number of guesses was bounded only by the code-request limit above.
 phone_verify_limit = UserRateLimiter(limit=10, window_seconds=900,
-                                     message="Too many tries for this number. Wait 15 minutes, then ask for a new code.")
+                                     message="Too many tries for this number. Wait 15 minutes, then ask for a new code.",
+                                     name="phone_verify")
 # v7.3 D: identity recovery deletes an account. Few people ever do it, and nobody needs to try it ten times an hour;
 # a wrong or stale token costs an attempt, so a stolen token cannot be ground against a changing account.
-recover_limit = UserRateLimiter(limit=5, window_seconds=3600, message="Too many attempts. Try again later.")
+recover_limit = UserRateLimiter(limit=5, window_seconds=3600, message="Too many attempts. Try again later.", name="recover")

@@ -19,7 +19,8 @@ ENV PIP_NO_CACHE_DIR=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1
 RUN python -m venv /opt/venv
 # requirements-scale.txt (optional, docs/SCALING.md): the Redis client the server needs only with REDIS_URL set.
-# requirements.lock (optional, N3-I8): the whole dependency closure pinned with sha256 hashes. When it is there it
+# requirements.lock (N3-I8): the whole dependency closure, requirements-scale.txt included, pinned with sha256 hashes
+# (how to regenerate: its header). When it is there it
 # is what gets installed, with --require-hashes, so a package changed on PyPI after the lock was made fails the build
 # instead of landing on the production host. The globs copy whichever exist; a tree with neither builds as before.
 COPY requirements*.txt requirements*.lock /tmp/

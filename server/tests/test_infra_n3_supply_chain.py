@@ -103,8 +103,6 @@ def test_untrusted_event_text_is_never_pasted_into_a_script():
                 assert not risky.search(s.get("run", "")), f"{name}:{job_id}: {s.get('name')}"
 
 
-@pytest.mark.xfail(strict=True, reason="N3-I21 open: server.yml does not run on a deploy/-only change, so the tests that "
-                                        "pin deploy/ do not run when deploy/ is edited (request to DO3)")
 def test_server_suite_runs_when_deploy_changes():
     on = _workflows()["server.yml"]["on"]
     assert "deploy/**" in on["push"]["paths"] and "deploy/**" in on["pull_request"]["paths"]
@@ -122,8 +120,6 @@ def test_every_direct_server_dependency_is_pinned_exactly():
         assert re.match(r"^[A-Za-z0-9_.\-\[\]]+==[\w.]+(\s*;.*)?$", req), req
 
 
-@pytest.mark.xfail(strict=True, reason="N3-I8 open: 33 of the image's 58 packages are transitive and unpinned, and no "
-                                        "package is checked against a hash (request to DO3 + server owner)")
 def test_the_image_installs_a_hash_locked_set():
     """`pip install -r requirements.txt` resolves aiohttp, urllib3, protobuf, PyYAML, cffi… to whatever PyPI has on
     the day upgrade.sh runs (as root, on the production host). The image must install a lock that pins every package

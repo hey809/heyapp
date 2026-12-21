@@ -1,0 +1,3 @@
+# Only for several server replicas (REDIS_URL set; docs/SCALING.md). A single server never imports it.
+# server/Dockerfile installs this file (or, when server/requirements.lock is there, the lock, which includes it).
+redis==8.2.1

@@ -88,7 +88,8 @@ services:
     volumes:
       - hey-data:/data
       - ./secrets:/run/hey-secrets:ro
-    networks: [frontend, backend]
+    # metrics: a private network that only the server and Prometheus share (Prometheus never joins `backend`).
+    networks: [frontend, backend, metrics]
     security_opt: ["no-new-privileges:true"]
     cap_drop: [ALL]
     # One replica unless .env says otherwise. More than one needs REDIS_URL (live events, rate limits and the
@@ -218,8 +219,9 @@ services:
       - ./monitoring:/etc/hey-monitoring:ro
       - ./secrets/metrics-token:/etc/prometheus/metrics-token:ro
       - prometheus-data:/prometheus
-    # backend: scrapes every hey replica on its private address. monitoring: reaches the exporters and Alertmanager.
-    networks: [backend, monitoring]
+    # metrics: scrapes every hey replica on its private address, without a route to PostgreSQL or Redis (backend).
+    # monitoring: reaches the exporters and Alertmanager.
+    networks: [metrics, monitoring]
     ports: ["127.0.0.1:9090:9090"]
     <<: *hardening
     cap_drop: [ALL]
@@ -250,6 +252,8 @@ services:
   grafana:
     image: grafana/grafana-oss:12.1.0
     profiles: [monitoring]
+    # Refuse to start without a password: Grafana would otherwise fall back to admin/admin.
+    entrypoint: ["sh", "-c", "[ -n \"$$GF_SECURITY_ADMIN_PASSWORD\" ] || { echo 'Set GRAFANA_ADMIN_PASSWORD in deploy/.env (monitoring/setup.sh does)' >&2; exit 1; }; exec /run.sh"]
     environment:
       GF_SECURITY_ADMIN_USER: admin
       GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-}
@@ -326,4 +330,6 @@ networks:
         - subnet: fd4e:6579:3a30::/64
   backend:
     internal: true   # PostgreSQL (and Redis) have no route to the internet and none from it
+  metrics:
+    internal: true   # the server and Prometheus only
   monitoring:        # Alertmanager must reach the webhook; blackbox probes the public address

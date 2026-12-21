@@ -52,7 +52,7 @@ async def _check(session: AsyncSession, item, reporter_id: str, user_id: str, gr
 async def report(body: ReportIn, me: User = Depends(current_user), session: AsyncSession = Depends(get_session)):
     if body.user_id == me.id:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "You can't report yourself.")
-    report_limit.check(me.id)
+    await report_limit.acheck(me.id)
     other = await session.get(User, body.user_id)
     if not other:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Person not found.")

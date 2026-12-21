@@ -412,7 +412,7 @@ async def sos_due(session: AsyncSession, now: datetime) -> tuple[int, int]:
 async def close_suspended(session: AsyncSession) -> int:
     """The operator bans from a separate process (python -m app.tools.reports), which can't reach this server's
     sockets: each sweep closes the open sockets of suspended accounts (every HTTP request of theirs is refused at once)."""
-    online = [uid for uid in list(hub.sockets) if hub.sockets.get(uid)]
+    online = list(hub.online_user_ids())  # night 3 (DO2): people with a socket on ANY worker; close_user reaches all
     if not online:
         return 0
     banned = []
@@ -549,12 +549,21 @@ async def run_sweeper(interval: float = SWEEP_SECONDS) -> None:
     global last_sweep_ok
     import time  # noqa: PLC0415
 
+    from . import metrics, scale  # noqa: PLC0415
+
     while True:
+        t0 = time.monotonic()
         try:
-            await sweep_once()
+            # Night 3 (DO2): with several replicas only the holder of the "sweeper" lease sweeps (always this process
+            # when there is one). A follower still counts as healthy: the lease passes to it within 3 intervals if
+            # the leader dies.
+            if await scale.lead("sweeper", interval * 3):
+                await sweep_once()
+                metrics.sweep_finished(True, time.monotonic() - t0)  # night 3 (DO4)
             last_sweep_ok = time.monotonic()
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001
             log.exception("sweeper pass failed")
+            metrics.sweep_finished(False, time.monotonic() - t0)
         await asyncio.sleep(interval)

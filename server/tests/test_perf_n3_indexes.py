@@ -185,3 +185,37 @@ def test_the_pool_is_sized_by_settings(client):
     assert pool.size() == settings.db_pool_size
     assert pool._max_overflow == settings.db_max_overflow
     assert pool._timeout == settings.db_pool_timeout
+
+
+# ---- the sweeper lease (DO2) -------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("leader", [True, False])
+def test_only_the_lease_holder_sweeps_and_a_follower_stays_healthy(monkeypatch, leader):
+    import asyncio
+
+    from app import lifecycle, scale
+
+    swept = []
+
+    async def fake_sweep(now=None):
+        swept.append(1)
+        return {}
+
+    async def fake_lead(name, ttl):
+        assert name == "sweeper" and ttl == 3 * 0.01
+        return leader
+
+    monkeypatch.setattr(lifecycle, "sweep_once", fake_sweep)
+    monkeypatch.setattr(scale, "lead", fake_lead)
+    monkeypatch.setattr(lifecycle, "last_sweep_ok", None)
+
+    async def one_pass():
+        task = asyncio.create_task(lifecycle.run_sweeper(0.01))
+        await asyncio.sleep(0.005)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(one_pass())
+    assert len(swept) == (1 if leader else 0)
+    assert lifecycle.last_sweep_ok is not None, "a follower must not be reported as a stalled sweeper"

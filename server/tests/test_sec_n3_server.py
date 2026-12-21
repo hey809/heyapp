@@ -247,14 +247,15 @@ def test_rate_limit_counts_an_ipv6_slash64_as_one_address():
     from app.security import RateLimiter
 
     lim = RateLimiter(limit=3, window_seconds=60)
+    hit = lambda host: asyncio.run(lim(_Req(host)))  # noqa: E731
     for i in range(3):
-        lim(_Req(f"2001:db8:1:2::{i + 1:x}"))
+        hit(f"2001:db8:1:2::{i + 1:x}")
     with pytest.raises(HTTPException):
-        lim(_Req("2001:db8:1:2:ffff:ffff:ffff:fff0"))
-    lim(_Req("2001:db8:1:3::1"))  # another /64 is another address
+        hit("2001:db8:1:2:ffff:ffff:ffff:fff0")
+    hit("2001:db8:1:3::1")  # another /64 is another address
     for i in range(3):  # IPv4 unchanged: per address
-        lim(_Req(f"203.0.113.{i}"))
-    lim(_Req("::ffff:203.0.113.200"))  # IPv4-mapped counts as that IPv4 address
+        hit(f"203.0.113.{i}")
+    hit("::ffff:203.0.113.200")  # IPv4-mapped counts as that IPv4 address
 
 
 # ---- N3-9: the /admin password hash runs on the event loop ----------------------------------------------------------
@@ -378,3 +379,88 @@ def test_link_start_keeps_the_kind_the_device_sent(client):
     start = client.post("/api/devices/link/start", json={"name": "Desk", "kind": "desktop"}).json()
     appr = client.post("/api/devices/link/approve", json={"code": start["qr_text"]}, headers=h)
     assert appr.status_code == 200 and appr.json()["kind"] == "desktop", appr.text
+
+
+
+# ---- DO2 request 1: with several workers, one shared count -------------------------------------------------------------
+
+def _two_workers():
+    """Two in-memory "workers" on one broker: what app/scale gives every process when REDIS_URL is set."""
+    from app.scale.bus import MemoryBroker, MemoryBus
+
+    broker = MemoryBroker()
+    return MemoryBus(broker, "w1"), MemoryBus(broker, "w2")
+
+
+def test_a_limit_is_shared_by_every_worker():
+    """Per-process windows meant N workers = N times the SMS codes, code guesses and sign-ins per number/address."""
+    from fastapi import HTTPException
+
+    from app import scale
+    from app.security import RateLimiter, UserRateLimiter
+
+    w1, w2 = _two_workers()
+    per_user = UserRateLimiter(limit=4, window_seconds=60, name="qn3-shared-user")
+    per_addr = RateLimiter(limit=2, window_seconds=60, name="qn3-shared-addr")
+    try:
+        for bus in (w1, w2, w1, w2):  # alternate workers, as a load balancer would
+            scale.activate(bus)
+            asyncio.run(per_user.acheck("+919003300000"))
+        scale.activate(w1)
+        with pytest.raises(HTTPException) as e:
+            asyncio.run(per_user.acheck("+919003300000"))
+        assert e.value.status_code == 429
+        assert per_user.hits == {}, "with a shared store nothing is counted in the process"
+        scale.activate(w1)
+        asyncio.run(per_addr(_Req("198.51.100.7")))
+        scale.activate(w2)
+        asyncio.run(per_addr(_Req("198.51.100.7")))
+        with pytest.raises(HTTPException):
+            asyncio.run(per_addr(_Req("198.51.100.7")))
+    finally:
+        scale.activate(None)
+
+
+def test_one_process_counts_exactly_as_before():
+    from fastapi import HTTPException
+
+    from app import scale
+    from app.security import UserRateLimiter
+
+    assert scale.active() is None
+    lim = UserRateLimiter(limit=2, window_seconds=60, name="qn3-local")
+    asyncio.run(lim.acheck("k"))
+    lim.check("k")  # the sync form counts in the same window
+    with pytest.raises(HTTPException):
+        asyncio.run(lim.acheck("k"))
+    assert len(lim.hits["k"]) == 2
+
+
+def test_an_unreachable_shared_store_falls_back_to_counting_here():
+    from fastapi import HTTPException
+
+    from app import scale
+    from app.security import UserRateLimiter
+
+    class Down:
+        async def window_hit(self, *a):
+            raise ConnectionError("redis gone")
+
+    lim = UserRateLimiter(limit=1, window_seconds=60, name="qn3-down")
+    scale.activate(Down())
+    try:
+        asyncio.run(lim.acheck("k"))
+        with pytest.raises(HTTPException):
+            asyncio.run(lim.acheck("k"))
+    finally:
+        scale.activate(None)
+
+
+def test_every_limiter_has_its_own_shared_name():
+    from app import security
+    from app.routers import admin, attachments, links
+
+    lims = [security.auth_limit, security.report_limit, security.phone_code_limit, security.phone_verify_limit,
+            security.recover_limit, attachments.upload_limit, links.link_limit, admin.login_limit]
+    names = [x.name for x in lims]
+    assert len(set(names)) == len(names), names

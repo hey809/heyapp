@@ -148,7 +148,21 @@ class RedactSecrets(logging.Filter):
             message = record.getMessage()
             clean = redact(message)
             if clean != message:
-                record.msg, record.args = clean, ()
+                # Night 3 (SEC1): redact the arguments one by one and keep their number. Replacing them with () broke
+                # every formatter that unpacks them — uvicorn's access formatter takes exactly five — so each
+                # redacted access line (the web app's link poll, every 2 s) became a 100-line "--- Logging error ---".
+                args = record.args
+                if isinstance(args, tuple) and args:
+                    record.msg = redact(str(record.msg)) if isinstance(record.msg, str) else record.msg
+                    record.args = tuple(redact(a) if isinstance(a, str) else a for a in args)
+                    try:
+                        still = redact(record.getMessage()) != record.getMessage()
+                    except Exception:  # noqa: BLE001
+                        still = True
+                    if still:  # a secret only the joined text shows: fall back to the plain, redacted message
+                        record.msg, record.args = clean, ()
+                else:
+                    record.msg, record.args = clean, ()
             if record.exc_info and not record.exc_text:
                 record.exc_text = _TRACEBACKS.formatException(record.exc_info)
             if record.exc_text:

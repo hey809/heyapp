@@ -331,3 +331,24 @@ def test_make_env_generates_the_operations_secrets(tmp_path):
         assert value not in p.stdout, f"{key} was printed"
     assert re.search(r"^METRICS_TOKEN_FILE=/run/hey-secrets/metrics-token$", text, re.M)
     assert "LOG_FORMAT" not in p.stdout and "COMPOSE_PROFILES" not in p.stdout, "optional settings listed as blanks"
+
+
+def test_the_hash_lock_matches_the_requirements_it_was_made_from():
+    """server/requirements.lock is what the image installs (--require-hashes). A version bumped in requirements.txt or
+    requirements-scale.txt without regenerating the lock would silently not ship; this catches the drift."""
+    server = REPO / "server"
+    lock = server / "requirements.lock"
+    if not lock.is_file():
+        pytest.skip("no lock")
+    locked: dict[str, set[str]] = {}
+    for name, version in re.findall(r"^([A-Za-z0-9_.\-]+)==([\w.]+)", lock.read_text(encoding="utf-8"), re.M):
+        locked.setdefault(name.lower().replace("_", "-"), set()).add(version)
+    for req_file in ("requirements.txt", "requirements-scale.txt"):
+        for line in (server / req_file).read_text(encoding="utf-8").splitlines():
+            line = line.split("#", 1)[0].strip()
+            if not line:
+                continue
+            m = re.match(r"^([A-Za-z0-9_.\-]+)(\[[^\]]*\])?==([\w.]+)", line)
+            assert m, f"{req_file}: {line} is not pinned exactly"
+            name = m.group(1).lower().replace("_", "-")
+            assert m.group(3) in locked.get(name, set()), f"{req_file} pins {name}=={m.group(3)}; the lock has {locked.get(name)}: regenerate it"

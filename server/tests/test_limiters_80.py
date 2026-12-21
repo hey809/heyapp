@@ -9,6 +9,7 @@
    dropped silently, the socket stays open, and `world_leave` (clean-up) is never dropped.
 """
 
+import asyncio
 import pytest
 from test_privacy_61 import _connect, _me_id
 from test_two_phones import sign_in
@@ -44,7 +45,7 @@ def test_idle_keys_are_forgotten(clock, make):
 
     def hit(key):
         if isinstance(lim, security.RateLimiter):
-            lim(SimpleNamespace(url=SimpleNamespace(path="/api/x"), client=SimpleNamespace(host=key)))
+            asyncio.run(lim(SimpleNamespace(url=SimpleNamespace(path="/api/x"), client=SimpleNamespace(host=key))))
         else:
             lim.check(key)
 

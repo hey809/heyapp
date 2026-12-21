@@ -187,17 +187,23 @@ Do the steps for the key that leaked; each says what users notice. Then rotate a
 
 | Leaked | Do | Users notice |
 |---|---|---|
-| `SECRET_KEY` (signs sign-in tokens) | new value: `python3 -c "import secrets; print(secrets.token_urlsafe(48))"` → `.env`, `docker compose up -d hey` | everyone is signed out once and signs in again with SMS. Messages are safe: they are end-to-end encrypted on the phones. |
+| `SECRET_KEY` (signs sign-in tokens) | new value: `python3 -c "import secrets; print(secrets.token_urlsafe(48))"` → `.env`, `docker compose up -d hey` | everyone is signed out once and signs in again with SMS; pending identity recoveries, open `/admin` sessions and push thread ids end too. Messages stay end-to-end encrypted on the phones. |
 | `VERIFY_KEY` (seals face templates and ID images) | copy the old value aside, set a new 32-byte key (`python3 -c "import base64,secrets; print(base64.urlsafe_b64encode(secrets.token_bytes(32)).decode())"`), `docker compose up -d hey` | stored face templates can't be opened any more: verified people re-verify their face when asked. Assess what an attacker with the DB **and** the old key could read; that is a reportable breach in most jurisdictions. |
 | `ADMIN_PASSWORD` | new value (16+ chars) in `.env`, `docker compose up -d hey`; set or narrow `ADMIN_ALLOW_IPS`, `docker compose up -d caddy` | nothing |
 | `POSTGRES_PASSWORD` | `docker compose exec db psql -U hey -c "ALTER USER hey PASSWORD '<new>'"`, same value in `.env`, `docker compose up -d hey` | a few seconds of 503 |
 | Twilio auth token | Twilio console → API keys & tokens → rotate the auth token; new value in `.env`; `docker compose up -d hey` | nothing |
 | APNs `.p8` / Firebase service account | revoke in the Apple developer portal / Google Cloud IAM, make a new one, replace the file in `secrets/`, update `.env`, `docker compose up -d hey` | pushes pause until the new key is in |
 | metrics token | `rm secrets/metrics-token && sudo monitoring/setup.sh && docker compose up -d hey && docker compose restart prometheus` | nothing |
-| the server itself (root on the VPS) | assume every row above leaked. Build a fresh VPS from deploy/README.md, restore the last backup from **before** the intrusion ([8](#8-restore-from-a-backup)), with ALL new keys except `VERIFY_KEY` (or re-verify everyone), then move DNS. | signed out once; re-verify if `VERIFY_KEY` changed |
+| Caddy's TLS key / ACME account (the `caddy-data` volume) | `docker compose stop caddy`; revoke the certificate with the old key (`certbot revoke --cert-path cert.pem --key-path key.pem`, or `acme.sh --revoke`, using the files from `$(docker volume inspect -f '{{ .Mountpoint }}' hey_caddy-data)/caddy/certificates/`); `docker volume rm hey_caddy-data`; `docker compose up -d caddy` issues a new certificate and account | a minute without HTTPS while Caddy re-issues |
+| the server itself (root on the VPS) | assume every row above leaked, the TLS key included (revoke it as in the row above). Build a fresh VPS from deploy/README.md, restore the last backup from **before** the intrusion ([8](#8-restore-from-a-backup)), with ALL new keys except `VERIFY_KEY` (or re-verify everyone), then move DNS. Then **tell every user** (in-app notice and e-mail): open **Linked devices** in the app and remove any device they don't recognise, and **re-verify their contacts in person** (scan the QR code again) — see below. | signed out once; must check Linked devices and re-verify contacts; re-verify their face if `VERIFY_KEY` changed |
 
-Users' message keys live only on their phones; no server key opens a chat. A leaked database exposes metadata
-(phone numbers, names, contacts, timestamps) — tell the owner and the legal contact the same day.
+No key on the server decrypts a stored chat: message keys live only on the phones. But **a server under an
+attacker's control is not harmless for the future**: it can certify a device key of its own for a user, or list an
+extra device for them, and the other side's app would then encrypt new messages to that key too (SECURITY-AUDIT
+"Night 3", N3-C1/C2/C5). That is why, after a server compromise, every user must check Linked devices and re-verify
+their contacts in person — an in-person QR verification is the one check a hostile server can't fake. A leaked
+database also exposes metadata (phone numbers, names, contacts, timestamps) — tell the owner and the legal contact the
+same day; in most jurisdictions it is a reportable breach.
 
 ## 7. Backup failed or too old
 
@@ -255,7 +261,10 @@ One server process handles a launch comfortably; the face/ID checks are the heav
 "Database pool" in Grafana before adding anything.
 
 1. **Bigger VPS first** (4 vCPU / 8 GB): nothing else changes.
-2. **Several replicas** (docs/SCALING.md — live events, rate limits and the sweeper are shared through Redis):
+2. **Several replicas** — **only after the shared rate limiter and the sweeper lease have landed** in the server
+   (SEC1 / DO1 confirm it in docs/SCALING.md). Until then, keep `HEY_REPLICAS=1`: each replica would keep its own
+   sign-in limits (N times the allowed attempts) and run its own sweeper. Once confirmed (docs/SCALING.md — live
+   events, rate limits and the sweeper are then shared through Redis):
    ```bash
    # .env: REDIS_URL=redis://:<REDIS_PASSWORD>@redis:6379/0   COMPOSE_PROFILES=monitoring,scale   HEY_REPLICAS=3
    docker compose up -d redis && sudo ./upgrade.sh             # rolling, to 3 replicas

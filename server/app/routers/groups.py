@@ -630,7 +630,7 @@ async def upload_group_file(group_id: str, file: UploadFile, kind: str = Query(d
 
     from .attachments import guard_upload, upload_limit  # noqa: PLC0415
 
-    upload_limit.check(me.id)  # v8.0: one rate for 1:1 and group uploads together
+    await upload_limit.acheck(me.id)  # v8.0: one rate for 1:1 and group uploads together
     await _require_member(session, group_id, me)
     content_type = ENCRYPTED
     limit = settings.max_upload_mb * 1024 * 1024

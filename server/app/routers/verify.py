@@ -577,7 +577,7 @@ async def recover(body: RecoverIn, request: Request, me: User = Depends(phone), 
     accounts must be the one it was minted over, and the face, name and birth date must still agree — checked here
     again, not just when the offer was made. Rate-limited per account, audited, irreversible."""
     _need_key()
-    recover_limit.check(me.id)
+    await recover_limit.acheck(me.id)
     refused = HTTPException(status.HTTP_400_BAD_REQUEST, RECOVER_INVALID)
     payload = recover_mod.open_token(body.token)
     st = await _state(session, me, create=False)

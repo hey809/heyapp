@@ -103,6 +103,9 @@ app.include_router(verify.router)
 app.include_router(legal.router)  # before the web app's catch-all below
 app.include_router(legal.api_router)  # 8.0 A: GET /api/legal/version (public)
 app.include_router(admin.router)  # v7.2 operator review site; 404 unless ADMIN_PASSWORD is set
+from . import metrics  # noqa: E402  night 3 (DO4): /metrics (token), /api/live, /api/ready, LOG_FORMAT=json — docs/RUNBOOK.md
+
+metrics.install(app)
 
 
 HEALTH_DB_TIMEOUT = 3.0  # seconds; a database slower than this is reported as down
