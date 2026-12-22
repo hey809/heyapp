@@ -1,4 +1,66 @@
-# Hey — status, 21 December 2026
+# Hey — status, 22 December 2026
+
+## Night 3 (21→22 Dec) — UI/UX upgrade, security testing, scaling
+
+Twenty agents worked on the app tonight: ten UI/UX designers (five Android, five iPhone), five security testers
+and five DevOps engineers. Ten more prepared the patent filing outside this repo. The palette is unchanged.
+
+**UI/UX (both apps)**
+- **Shared design system:** one set of spacing, type, field, sheet, dialog, toast, skeleton, empty-state and
+  error-state pieces on each platform. The error state's wording is identical on both.
+- **Feedback:**
+  - Busy buttons keep their label and show a spinner.
+  - Lists show skeleton rows instead of flashing "No groups yet" / "No calls yet".
+  - Errors say what to do: offline vs. rate-limited with the wait vs. wrong code.
+  - A failed sign-in step no longer wipes what you typed.
+- **Large text:** welcome, log-in, Settings, chats, codes and profile now scroll or wrap at the largest font
+  instead of clipping. Codes never end in "…".
+- **Flows:**
+  - Held Send (schedule) keeps the text if cancelled.
+  - Change PIN keeps the new PIN after a mismatch.
+  - In-call "Microphone is off" state with Open Settings / End (iPhone).
+  - The DOB picker says "Your date of birth".
+  - Group info and the empty Calls tab no longer duplicate buttons.
+- **Honesty:** ID-number claims corrected everywhere (the last four characters are kept). Calls are labelled
+  "Encrypted call". "Block screenshots" says it also covers calls and the ID check.
+- **CI:** the walks now screenshot 96 screens (Android), including a large-text pass. Every step was found on the
+  final build.
+
+**Security** (docs/SECURITY-AUDIT.md "Night 3")
+- **Coverage:** server pentest, a hostile-server crypto attack suite (`server/tools/crypto_n3_attacks.py`), and
+  Android, iPhone and deployment/supply-chain reviews.
+- **High findings fixed:**
+  - Pre-auth memory DoS: Caddy body limits plus BodyGuard.
+  - The restore drill that wiped the live DB: it now restores beside the old database and swaps.
+  - The hostile-server crypto attacks S1–S3 on both apps: chat context required, padding, replay guard, verified-line
+    hold, QR `#hash` key binding, prekey ids monotonic.
+- **Also fixed:**
+  - `/admin` allowlist fails closed.
+  - `/docs` blocked at the proxy.
+  - IPv6 limits per /64.
+  - PIN data and session token moved out of plain prefs.
+  - Biometric re-enrolment detected.
+  - Reconnect jitter (no reconnect storms).
+  - Tapjacking guards on PIN pads and destructive dialogs.
+- **Still open:** listed with owners in the audit. They include: signed upgrades, a non-superuser DB role, the
+  disk-space floor, Swift packages pinned by revision, release secrets in GitHub Environments, and the web
+  client's `to`/`g` + QR `#hash`.
+
+**DevOps / scale**
+- **Performance:** the chat list went from 692 to 68 ms and groups from 411 to 10 queries; lists are 7–20× faster.
+  WebSocket compression is off (−180 KB/socket); the DB pool is 30+10.
+- **Capacity:** one process serves about 5–8k daily users and is CPU-bound at about 60–75 req/s
+  (docs/CAPACITY.md, tools/load). Optional Redis fan-out allows several workers (`server/app/scale`,
+  requirements-scale.txt).
+- **Deploy:** hashed `requirements.lock`, metrics and alerts, and docs/RUNBOOK.md + SCALING.md + DEPLOY.md
+  updated.
+- **CI:** if GitHub has no arm64 Mac capacity, run iOS manually on `macos-15-intel` (Actions ▸ iOS ▸ Run workflow).
+
+| | Tests now |
+|---|---|
+| Server | 1299 collected (1294 pass, 3 skipped, 2 strict-xfail open findings) |
+| Android | CI compile + unit tests + 96-screen walk, green on 4bcd941 |
+| iPhone | 145 unit tests in the Linux harness; simulator walk on CI (see run for 4bcd941) |
 
 ## Night 2 (20→21 Dec) — finalising, bug hunt, deployment prep
 
