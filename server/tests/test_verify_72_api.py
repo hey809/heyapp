@@ -42,15 +42,18 @@ def test_the_breakdown_holds_no_name_no_number_and_no_date(client, fake):
 
 def test_a_review_keeps_the_reason_it_is_in_review(client, fake):
     h = _enrolled(client, fake, "+916200000003")
-    fake.id = scored(name="partial", face=0.39)
+    # day 4: a partial name fails now; a QR whose signature does not verify is still a person's decision
+    fake.id = scored(integrity="tampered", face=0.39)
     out = _id(client, h).json()
     assert out["status"] == "review"
     why = json.loads(_state(client, h).id_why)
-    assert "anchor" in why["rule"] and why["signals"]["face_band"] == "weak"
+    assert "signature" in why["rule"] and why["signals"]["face_band"] == "match"
 
 
-def test_an_agreeing_birth_date_lifts_a_card_that_was_just_short(client, fake):
-    """The pipeline cannot know the profile's birth date; the router can, and the engine re-scores with it."""
+def test_an_agreeing_birth_date_lifts_a_card_that_was_just_short(client, fake, monkeypatch):
+    """The pipeline cannot know the profile's birth date; the router can, and the engine re-scores with it.
+    (Day 4: a card with no portrait only gets this far with VERIFY_ID_REQUIRE_PORTRAIT off.)"""
+    monkeypatch.setattr(decide.settings, "verify_id_require_portrait", False)
     short = scored(face=None, face_found=False, integrity="guess", expiry="unknown", number=False, sharpness=10.0)
     assert short.status == "review" and short.detail["why"]["total"] < decide.VERIFY_AT
     h = _enrolled(client, fake, "+916200000004")
@@ -61,11 +64,11 @@ def test_an_agreeing_birth_date_lifts_a_card_that_was_just_short(client, fake):
 
 def test_the_operator_tool_prints_the_deciding_rule(client, fake):
     h = _enrolled(client, fake, "+916200000005")
-    fake.id = scored(name="partial", face=0.39)
+    fake.id = scored(integrity="tampered", face=0.39)
     _id(client, h)
     shown = _show(client, client.get("/api/me", headers=h).json()["id"])
-    assert "Why" in shown and "anchor" in shown
-    assert "name 0.22" in shown and "face 0.2" in shown  # the per-signal points, for tuning from real cases
+    assert "Why" in shown and "signature" in shown
+    assert "name 0.42" in shown and "face 0.34" in shown  # the per-signal points, for tuning from real cases
     assert DOB not in shown
 
 

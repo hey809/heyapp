@@ -608,7 +608,10 @@ def test_guided_face_challenge(client, fake):
     for _ in range(2):
         r = _pose(client, h, sid, order[2], yaw=-0.15 * sign, aspect=0.95).json()
     assert r["next"] == "nod"
-    assert _pose(client, h, sid, "nod", pitch=0.58).json()["hint"] == "Nod down, then up"
+    # day 4: the first usable nod frame is the rest position, kept (ok) so the final check sees the whole nod
+    r = _pose(client, h, sid, "nod", pitch=0.58).json()
+    assert (r["ok"], r["progress"], r["hint"]) == (True, 0.0, None)
+    assert _pose(client, h, sid, "nod", pitch=0.59).json()["hint"] == "Nod down, then up"
     r = _pose(client, h, sid, "nod", pitch=0.66).json()
     assert (r["ok"], r["progress"], r["done"]) == (True, 0.5, False) and r["pitch"] > 9
     r = _pose(client, h, sid, "nod", pitch=0.59).json()

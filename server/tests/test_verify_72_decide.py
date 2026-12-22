@@ -93,11 +93,12 @@ def test_why_is_recorded_on_a_verified_result(read):
 
 
 def test_why_is_recorded_on_a_review_result(read):
-    res = read(boxes(PARTIAL_CARD), profile=PARTIAL_PROFILE, face_score=0.39)
+    # day 4: a partial name is a failure now; the reviews left are the same face on another account and a bad QR
+    res = apply(read(boxes("dl_in_tn_straight")), "match", dup_face=True)
     assert res.status == "review"
     why = res.detail["why"]
-    assert why["signals"]["name"] == "partial" and why["signals"]["face_band"] == "weak"
-    assert why["review_floor"] <= why["total"] or "anchor" in why["rule"]
+    assert why["signals"]["name"] == "match" and why["signals"]["dup_face"] is True
+    assert why["review_floor"] <= why["total"] and "another account" in why["rule"]
     assert why["rule"] and why["hard_fail"] is None
 
 
@@ -118,26 +119,21 @@ def test_why_is_recorded_even_when_nothing_could_be_read(read):
 # ---- A.1 / A.3  the score, and weak signals that compensate -----------------------------------------------------
 
 def test_a_weak_face_with_an_exact_name_valid_dates_and_a_number_is_verified(read):
-    """Contract A.3: a weak face is not a reason to send a complete card to a human.
-    The band is REVIEW_ID..MATCH_ID; the owner raised REVIEW_ID to 0.38 on 8 Dec 2026."""
-    for score in (0.38, 0.385, 0.39):
-        res = read(boxes("dl_in_tn_straight"), face_score=score)
+    """Day 4 (owner): the face on the ID is checked lightly. Anything at or above the floor (0.30) passes."""
+    for score in (0.30, 0.33, 0.38, 0.385, 0.39, 0.45):
+        res = apply(read(boxes("dl_in_tn_straight"), face_score=score), "match")
         assert (res.status, res.reason) == ("verified", None), (score, res.detail["why"])
-        assert res.face_result == "mismatch" and res.detail["why"]["signals"]["face_band"] == "weak"
+        assert res.face_result == "match" and res.detail["why"]["signals"]["face_band"] == "match"
 
 
-def test_a_strong_face_with_a_partial_name_is_verified(read):
-    """Contract A.3: face >= 0.50 with a partial name is a verification, not a review."""
-    res = read(boxes(PARTIAL_CARD), profile=PARTIAL_PROFILE, face_score=0.55)
-    assert res.name_match.result == "partial"
-    assert (res.status, res.reason) == ("verified", None), res.detail["why"]
-
-
-def test_two_grey_signals_together_still_need_a_person(read):
-    """A weak face AND a partial name: neither identity signal is clear -> the narrow review band."""
-    res = read(boxes(PARTIAL_CARD), profile=PARTIAL_PROFILE, face_score=0.39)
-    assert (res.status, res.reason) == ("review", None)
-    assert "anchor" in res.detail["why"]["rule"]
+def test_a_partial_name_fails_however_good_the_face_is(read):
+    """Day 4 (owner: "make sure the name is right"): 7.2 verified a partial name with a strong face; now the name
+    must match. A profile name with a word that is not on the ID fails, with a reason that says what to do."""
+    for score in (0.95, 0.55, 0.39):
+        res = read(boxes(PARTIAL_CARD), profile=PARTIAL_PROFILE, face_score=score)
+        assert res.name_match.result == "partial"
+        assert (res.status, res.reason) == ("failed", decide.NAME_PARTIAL_REASON), res.detail["why"]
+        assert res.detail["why"]["hard_fail"] == "name_partial"
 
 
 def test_aadhaar_without_the_certificate_is_verified_when_name_and_face_agree(read):
@@ -149,27 +145,33 @@ def test_aadhaar_without_the_certificate_is_verified_when_name_and_face_agree(re
     assert res.status == "verified" and res.detail["why"]["signals"]["dob"] == "match"
 
 
-def test_aadhaar_without_the_certificate_and_only_a_weak_face_waits_for_the_birth_date(read):
-    """Nothing on a printed Aadhaar can be checked against a signature, so a grey face is not enough on its own:
-    the birth date has to agree (contract A.3: "name + dob + face all agree")."""
-    res = read(AADHAAR_LINES, profile="Asha Test Kumari", doc_type="aadhaar", face_score=0.39)
-    assert res.status == "review" and "supports the document" in res.detail["why"]["rule"]
-    apply(res, "match")
-    assert (res.status, res.reason) == ("verified", None), res.detail["why"]
+def test_aadhaar_without_the_certificate_and_a_light_face_is_decided_by_the_birth_date(read):
+    """Day 4: a printed Aadhaar with a face just over the floor is decided by the strict checks: the name, and the
+    birth date the router compares (it always does; "unchecked" is only the document check's own answer)."""
+    res = read(AADHAAR_LINES, profile="Asha Test Kumari", doc_type="aadhaar", face_score=0.31)
+    assert res.status == "verified" and res.face_result == "match", res.detail["why"]
+    assert (apply(res, "match").status, res.reason) == ("verified", None), res.detail["why"]
+    res = read(AADHAAR_LINES, profile="Asha Test Kumari", doc_type="aadhaar", face_score=0.31)
+    assert (apply(res, "mismatch").status, res.reason) == ("failed", decide.DOB_MISMATCH)
 
 
 # ---- A.4  no portrait found on the card -------------------------------------------------------------------------
 
-def test_no_portrait_with_every_other_signal_strong_is_verified(read):
+def test_no_portrait_is_a_retry_unless_the_owner_switches_the_portrait_off(read, monkeypatch):
+    """Day 4: the face check is light but never skipped (a thumb over the photo must not skip it). A card on which no
+    face can be found is taken again and does not use up an attempt (routers/verify.py ID_QUALITY_RETRIES)."""
     res = read(boxes("dl_in_tn_straight"), face_score=None)
     assert res.face_result == "no_face" and res.face_score == 0.0
-    assert (res.status, res.reason) == ("verified", None), res.detail["why"]
+    assert (res.status, res.reason) == ("retry", decide.PORTRAIT_REASON), res.detail["why"]
     assert res.detail["why"]["signals"]["face_band"] == "no_face"
+    monkeypatch.setattr(decide.settings, "verify_id_require_portrait", False)  # VERIFY_ID_REQUIRE_PORTRAIT=false: 7.2
+    res = read(boxes("dl_in_tn_straight"), face_score=None)
+    assert (res.status, res.reason) == ("verified", None), res.detail["why"]
 
 
-def test_no_portrait_and_only_a_partial_name_is_not_verified(read):
+def test_no_portrait_and_only_a_partial_name_fails_on_the_name(read):
     res = read(boxes(PARTIAL_CARD), profile=PARTIAL_PROFILE, face_score=None)
-    assert res.status == "review", res.detail["why"]
+    assert (res.status, res.reason) == ("failed", decide.NAME_PARTIAL_REASON), res.detail["why"]
 
 
 def test_the_portrait_retry_runs_only_when_the_first_search_found_nothing(read):
@@ -184,14 +186,15 @@ def test_the_portrait_retry_runs_only_when_the_first_search_found_nothing(read):
 def test_a_name_mismatch_with_a_clear_read_fails_and_is_never_a_review(read):
     for score in (0.9, 0.61, 0.41, 0.39):  # not even a perfect face buys a different name in
         res = read(boxes("dl_in_tn_straight"), profile="Zebedee Quux", face_score=score)
-        assert (res.status, res.reason) == ("failed", "Name doesn't match your profile"), (score, res.detail["why"])
+        assert (res.status, res.reason) == ("failed", decide.NAME_REASON), (score, res.detail["why"])
         assert res.detail["why"]["hard_fail"] == "name_mismatch"
 
 
-def test_a_face_below_the_review_threshold_fails(read):
-    for score in (0.29, 0.1, -0.2):
+def test_a_face_below_the_floor_fails(read):
+    """Day 4: the light check still rejects a clearly different person (LFW: 99% of different-person pairs < 0.29)."""
+    for score in (0.29, 0.2, 0.1, -0.2):
         res = read(boxes("dl_in_tn_straight"), face_score=score)
-        assert (res.status, res.reason) == ("failed", "Face doesn't match your ID"), (score, res.detail["why"])
+        assert (res.status, res.reason) == ("failed", decide.FACE_REASON), (score, res.detail["why"])
         assert res.detail["why"]["hard_fail"] == "face_mismatch"
 
 
@@ -217,7 +220,7 @@ def test_a_duplicate_document_fails(read):
 def test_a_different_birth_date_fails(read):
     res = read(boxes("dl_in_tn_straight"))
     apply(res, "mismatch")
-    assert (res.status, res.reason) == ("failed", "Date of birth doesn't match your profile")
+    assert (res.status, res.reason) == ("failed", decide.DOB_MISMATCH)
     assert res.detail["why"]["hard_fail"] == "dob_mismatch"
 
 
@@ -260,9 +263,11 @@ class _Res:
         self.status, self.reason, self.detail = d.status, d.reason, {"why": d.why}
 
 
-def test_a_matching_birth_date_can_lift_a_review_over_the_line():
+def test_a_matching_birth_date_can_lift_a_review_over_the_line(monkeypatch):
     """The signals are re-scored when the router knows the birth date: that is what "compensable" means.
-    A card with a matching name, no portrait, an unlabelled read and no number sits just under the line."""
+    A card with a matching name, no portrait, an unlabelled read and no number sits just under the line.
+    (Day 4: only reachable with VERIFY_ID_REQUIRE_PORTRAIT off; with it on, no portrait is a retry.)"""
+    monkeypatch.setattr(decide.settings, "verify_id_require_portrait", False)
     sig = decide.signals(name="match", face=None, face_found=False, integrity="guess", expiry="unknown",
                          dob="unchecked", number=False, sharpness=40.0)
     res = _Res("review", sig)
@@ -281,10 +286,19 @@ def test_a_date_contradiction_with_a_matching_name_and_face_is_decided(read):
     assert (res.status, res.reason) == ("verified", None), res.detail["why"]
 
 
-def test_a_date_contradiction_without_a_clear_face_goes_to_a_person_never_expired(read):
+def test_a_date_contradiction_with_a_light_face_is_decided_never_expired(read):
+    """Day 4: a face over the floor passes the face check, so a contradiction no longer needs a person when the
+    name matches (and the birth date, compared by the router, has to match as well)."""
     res = read(boxes("dl_in_tn_contradiction"), face_score=0.39)
+    assert (res.status, res.reason) == ("verified", None), res.detail["why"]
+    assert res.expiry_state == "unknown"
+
+
+def test_a_date_contradiction_without_any_face_goes_to_a_person(read, monkeypatch):
+    monkeypatch.setattr(decide.settings, "verify_id_require_portrait", False)
+    res = read(boxes("dl_in_tn_contradiction"), face_score=None)
     assert (res.status, res.reason) == ("review", None)
-    assert res.expiry_state == "unknown" and "contradict" in res.detail["why"]["rule"]
+    assert "contradict" in res.detail["why"]["rule"]
 
 
 # ---- the engine on its own --------------------------------------------------------------------------------------
@@ -295,9 +309,10 @@ def full() -> dict:
 
 
 def test_the_bands_are_the_measured_face_thresholds():
-    assert (decide.FACE_STRONG, face.MATCH_ID, face.REVIEW_ID) == (0.50, 0.40, 0.38)
+    """Day 4: strong (>= 0.50) | match (>= the floor, VERIFY_ID_FACE_FLOOR, default 0.30) | below_review."""
+    assert (decide.FACE_STRONG, face.ID_FACE_FLOOR) == (0.50, 0.30)
     assert decide.band(0.50) == "strong" and decide.band(0.49) == "match" and decide.band(0.40) == "match"
-    assert decide.band(0.39) == "weak" and decide.band(0.38) == "weak" and decide.band(0.379) == "below_review"
+    assert decide.band(0.39) == "match" and decide.band(0.30) == "match" and decide.band(0.299) == "below_review"
     assert decide.band(None) == "no_face"
 
 
@@ -311,8 +326,9 @@ def test_a_complete_card_scores_far_above_the_line():
 
 
 def test_every_hard_fail_wins_against_a_perfect_score():
-    for key, reason in (("expired", "This ID has expired"), ("name_mismatch", "Name doesn't match your profile"),
-                        ("face_mismatch", "Face doesn't match your ID"), ("dob_mismatch", "Date of birth doesn't match your profile"),
+    for key, reason in (("expired", "This ID has expired"), ("name_mismatch", decide.NAME_REASON),
+                        ("name_partial", decide.NAME_PARTIAL_REASON),
+                        ("face_mismatch", decide.FACE_REASON), ("dob_mismatch", decide.DOB_MISMATCH),
                         ("duplicate_document", "This ID is already linked to another account"),
                         ("relatives_name", pipeline.RELATIVE_REASON)):
         sig = full()
@@ -320,6 +336,8 @@ def test_every_hard_fail_wins_against_a_perfect_score():
             sig["expiry"] = "expired"
         elif key == "name_mismatch":
             sig["name"] = "mismatch"
+        elif key == "name_partial":
+            sig["name"] = "partial"
         elif key == "face_mismatch":
             sig["face"] = 0.1
         elif key == "dob_mismatch":

@@ -275,7 +275,8 @@ def run_id(front: bytes, back: bytes | None, doc_type: str, profile_name: str, t
         res.face_result, res.face_score = "no_face", 0.0
     else:
         res.face_score = face_score(template, emb)
-        res.face_result = "match" if res.face_score >= face.MATCH_ID else "mismatch"
+        # day 4: "match" means the portrait passed the light check (decide.face_floor, VERIFY_ID_FACE_FLOOR)
+        res.face_result = "match" if res.face_score >= decide.face_floor() else "mismatch"
 
     # 5. decision (7.2: a score over the signals, not a chain of gates — app/verify/decide.py)
     sig = decide.signals(

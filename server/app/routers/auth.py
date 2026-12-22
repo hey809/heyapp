@@ -26,7 +26,7 @@ from ..security import (
     phone_version,
     phone_verify_limit,
 )
-from ..services import _visible, contact_ids, ensure_alias, is_connected, me_out, new_alias, qr_text, record_terms_acceptance
+from ..services import _visible, contact_ids, ensure_alias, group_comember_ids, is_connected, me_out, new_alias, qr_text, record_terms_acceptance
 from ..countries import valid_phone
 from .. import sms as sms_mod
 from .attachments import PHOTO_HEADERS, PHOTO_TYPES_TEXT, blob_path, delete_blob, photo_type, served_photo_type
@@ -347,6 +347,18 @@ async def _store_photo(session: AsyncSession, me: User, file: UploadFile, purpos
     return att
 
 
+async def _avatar_audience(session: AsyncSession, me: User, cids: list[str], has_avatar: bool) -> list[str]:
+    """Who hears `avatar_changed`: my connections, plus (day 4) everyone who shares a group with me, so a group
+    member who isn't connected stops showing the old photo. Deduplicated, never anyone blocked either way
+    (group_comember_ids). A co-member who isn't a connection is told about a NEW photo only when they may see it
+    (visibility "everyone"); a removal is always sent, since it reveals nothing and clears any cached copy."""
+    out = set(cids)
+    if not has_avatar or _visible(me.profile_photo_visibility, False):
+        out.update(await group_comember_ids(session, me.id))
+    out.discard(me.id)
+    return sorted(out)
+
+
 @router.post("/me/avatar", response_model=MeOut)
 async def set_avatar(file: UploadFile, me: User = Depends(current_user), session: AsyncSession = Depends(get_session)):
     """Profile photo. Anyone signed in can see it (like LinkedIn)."""
@@ -358,7 +370,8 @@ async def set_avatar(file: UploadFile, me: User = Depends(current_user), session
         delete_blob(old)
     cids = await contact_ids(session, me.id)
     await hub.send_many(cids, {"type": "contacts_changed"})
-    await hub.send_many(cids, {"type": "avatar_changed", "user_id": me.id, "has_avatar": True})
+    await hub.send_many(await _avatar_audience(session, me, cids, True),
+                        {"type": "avatar_changed", "user_id": me.id, "has_avatar": True})
     return me_out(me)
 
 
@@ -370,7 +383,8 @@ async def remove_avatar(me: User = Depends(current_user), session: AsyncSession 
         await session.commit()
         cids = await contact_ids(session, me.id)
         await hub.send_many(cids, {"type": "contacts_changed"})
-        await hub.send_many(cids, {"type": "avatar_changed", "user_id": me.id, "has_avatar": False})
+        await hub.send_many(await _avatar_audience(session, me, cids, False),
+                            {"type": "avatar_changed", "user_id": me.id, "has_avatar": False})
     return me_out(me)
 
 

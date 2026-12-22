@@ -54,7 +54,8 @@ ID_TAKEN = decide.ID_TAKEN
 NOT_ACCEPTED = "This ID isn't accepted"
 DOB_UNREAD = decide.DOB_UNREAD
 # retries that are about the photo, not about the person: they don't use up one of the five ID attempts a day
-ID_QUALITY_RETRIES = ("Photo is blurry", "Whole card must be visible", DOB_UNREAD)
+# (day 4: and a card on which no photo or no name could be found: take the picture again, no attempt used)
+ID_QUALITY_RETRIES = ("Photo is blurry", "Whole card must be visible", DOB_UNREAD, decide.PORTRAIT_REASON, decide.NAME_UNREAD)
 # 7.3 D identity recovery. The offer names the old account's masked number; the row kept on the new account's
 # verification state does not (it is about this person, not about the other one).
 RECOVER_REASON = "You already have a Hey account on {}."
@@ -671,8 +672,8 @@ async def forget_user(session: AsyncSession, user_id: str, user: User | None = N
 
 
 async def purge(session: AsyncSession, now=None) -> dict:
-    """Sweeper: review images older than 7 days (the check then reads "failed", reason "Review timed out — try
-    again"), 7.3 identity-recovery offers nobody confirmed within 15 minutes (the check then reads "failed", reason
+    """Sweeper: review images older than 7 days (the check then reads "failed", reason "Review timed out. Try
+    again."), 7.3 identity-recovery offers nobody confirmed within 15 minutes (the check then reads "failed", reason
     "This ID is already linked to another account"), expired challenges, attempt rows older than two days, and all
     verification data of people not seen for 3 years."""
     now = now or utcnow()
@@ -683,7 +684,7 @@ async def purge(session: AsyncSession, now=None) -> dict:
         store.delete_review(st.review_blob)
         st.review_blob = st.review_until = None
         if st.id_status == "review":
-            st.id_status, st.id_reason, st.updated_at = "failed", "Review timed out — try again", now
+            st.id_status, st.id_reason, st.updated_at = "failed", "Review timed out. Try again.", now
         elif recovering:
             # the 15 minutes ran out: the check reads what it really is — this document is another account's
             st.id_status, st.id_reason, st.updated_at, st.doc_fingerprint = "failed", ID_TAKEN, now, None

@@ -138,6 +138,20 @@ class Settings:
         self.aadhaar_cert_path = os.getenv("AADHAAR_CERT_PATH", "").strip()
         self.models_dir = Path(os.getenv("MODELS_DIR", str(ROOT / "models"))).resolve()
         self.verify_dir = self.data_dir / "verify"  # encrypted review images only
+        # Day 4 (owner: "don't be too strict on the face in the ID ... but make sure the name and DOB are right").
+        # The ID portrait is only a light sanity check against the live face; the name and the birth date are the
+        # strict checks (app/verify/decide.py). Values are SFace cosine scores (docs/VERIFICATION.md §4.1).
+        # VERIFY_ID_FACE_FLOOR: below this the card's portrait is "clearly a different person" and the check fails.
+        #   0.30 (default): on LFW 99.2% of same-person pairs pass, 0.67% of different-person pairs get past it.
+        #   0.25 is gentler still (about 3% of different-person pairs get past). Clamped to 0.15 .. 0.60.
+        self.verify_id_face_floor = min(0.60, max(0.15, float(os.getenv("VERIFY_ID_FACE_FLOOR", "0.30"))))
+        # VERIFY_ID_REQUIRE_PORTRAIT: a card on which no face can be found is a retry ("take the photo again"), not a
+        # pass. Without it, covering the photo on a stolen card with a thumb would skip the face check altogether.
+        self.verify_id_require_portrait = _bool("VERIFY_ID_REQUIRE_PORTRAIT", True)
+        # VERIFY_NOD_MIN: how far the head must move in the nod step (live guidance), in "affine nose units"
+        # (app/verify/liveness.py; about 0.0073 per degree, so 0.045 is roughly 6 degrees). Either direction counts.
+        # The final check of a guided session needs half of it. Clamped to 0.02 .. 0.15.
+        self.verify_nod_min = min(0.15, max(0.02, float(os.getenv("VERIFY_NOD_MIN", "0.045"))))
 
         # v7.2 the operator review site (app/routers/admin.py): one password, no username. Set ADMIN_PASSWORD in .env
         # to switch the site on; leave it out and /admin answers 404. Only the hash is kept (hash_admin_password

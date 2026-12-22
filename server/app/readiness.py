@@ -103,7 +103,7 @@ def startup_refusal() -> str | None:
             f"  says this server is not a developer's machine.\n"
             f"\n"
             f"  Set DEMO_OTP=false in .env and start again. If this really is a development machine,\n"
-            f"  set HEY_ENV=development as well — but never leave both on where anyone else can reach it.\n"
+            f"  set HEY_ENV=development as well, but never leave both on where anyone else can reach it.\n"
         )
     return None
 
@@ -145,7 +145,7 @@ def demo_banner() -> str:
         row(),
         row("This is for a developer's own machine ONLY. It must never be used"),
         row("with real users, and never be the server shown to an App Store or"),
-        row("Google Play reviewer — the bypass is the first thing they'd find."),
+        row("Google Play reviewer: the bypass is the first thing they'd find."),
         row(),
         row("To switch it off: set  DEMO_OTP=false  in .env and restart the server."),
         row("To check everything else: python -m app.tools.ready   (READY-CHECK.bat)"),
@@ -184,7 +184,7 @@ def _twilio() -> Check:
     have = all((settings.twilio_account_sid, settings.twilio_auth_token, settings.twilio_verify_sid))
     return Check(
         "Real SMS (Twilio Verify)", have,
-        "configured" if have else "not configured — nobody can receive a sign-in code",
+        "configured" if have else "not configured, so nobody can receive a sign-in code",
         fix="Set TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN and TWILIO_VERIFY_SID in .env (DEPLOY.md).",
     )
 
@@ -194,13 +194,13 @@ def _verify_key() -> Check:
 
     raw = settings.verify_key
     if not raw:
-        return Check("VERIFY_KEY (face and ID data)", False, "not set — face and ID verification answers 503",
+        return Check("VERIFY_KEY (face and ID data)", False, "not set, so face and ID verification answers 503",
                      fix="Run tools/make_env.py, or set VERIFY_KEY in .env to 32 random bytes (base64url).")
     if raw in PUBLIC_VERIFY_KEYS:
         what = ("still the shipped default" if raw == SHIPPED_VERIFY_KEY
                 else "the test suite's key, which is printed in this public repository")
         return Check("VERIFY_KEY (face and ID data)", False,
-                     f"{what} — anyone with the project can decrypt every stored face template",
+                     f"{what}: anyone with the project can decrypt every stored face template",
                      fix="Set VERIFY_KEY in .env to 32 random bytes of your own. NEVER change it once people have "
                          "verified: their templates could no longer be opened.")
     if not store.configured():
@@ -212,17 +212,17 @@ def _verify_key() -> Check:
 def _admin_password() -> Check:
     if not settings.admin_password_hash:
         return Check("Operator review site (/admin)", True,
-                     "switched off (no ADMIN_PASSWORD) — /admin answers 404", level=SHOULD)
+                     "switched off (no ADMIN_PASSWORD), so /admin answers 404", level=SHOULD)
     # settings keeps only the hash, salted with SECRET_KEY, so the shipped default cannot be recognised from
     # it without the password. The environment variable is still readable here, and hashing it is enough.
     raw = os.getenv("ADMIN_PASSWORD", "").strip()
     if raw and hashlib.sha256(raw.encode()).hexdigest() == SHIPPED_ADMIN_PASSWORD_SHA256:
         return Check("Operator review site (/admin)", False,
-                     "ADMIN_PASSWORD is still the shipped default — whoever has it can see the ID photos under review",
+                     "ADMIN_PASSWORD is still the shipped default, and whoever has it can see the ID photos under review",
                      fix="Set ADMIN_PASSWORD in .env to a long password of your own, or remove it to switch /admin off.")
     if raw and len(raw) < ADMIN_PASSWORD_MIN:
         return Check("Operator review site (/admin)", False,
-                     f"ADMIN_PASSWORD is shorter than {ADMIN_PASSWORD_MIN} characters — it guards photographs of "
+                     f"ADMIN_PASSWORD is shorter than {ADMIN_PASSWORD_MIN} characters, and it guards photographs of "
                      "people's identity documents",
                      fix=f"Set ADMIN_PASSWORD in .env to {ADMIN_PASSWORD_MIN}+ characters (a passphrase of four or more "
                          "random words is fine), or remove it to switch /admin off.")
@@ -236,7 +236,7 @@ def _admin_cookie() -> Check:
     bad = bool(settings.admin_insecure_cookie) and bool(settings.admin_password_hash) and settings.hey_env == "production"
     return Check(
         "Operator session cookie is Secure", not bad,
-        "ADMIN_INSECURE_COOKIE=true on a production server — the /admin cookie may be sent over plain http" if bad
+        "ADMIN_INSECURE_COOKIE=true on a production server: the /admin cookie may be sent over plain http" if bad
         else "Secure (HTTPS only)",
         fix="Remove ADMIN_INSECURE_COOKIE from .env (or set it to false). Behind Caddy or a Cloudflare tunnel it is "
             "never needed: the proxy tells the server the request was HTTPS.",
@@ -254,13 +254,13 @@ def _secret_key() -> Check:
     if key in PUBLIC_SECRET_KEYS:
         detail = ("still the shipped default" if key == SHIPPED_SECRET_KEY
                   else "the test suite's key, which is printed in this public repository")
-        detail += " — anyone with the project can forge a sign-in token for any account"
+        detail += ": anyone with the project can forge a sign-in token for any account"
     elif len(key) < 32:
         detail = "missing or too short (everyone is signed out on every restart)"
     elif _looks_like_placeholder(key):
         detail = "looks like a placeholder copied from the documentation, not a random value"
     elif len(set(key)) < 12:
-        detail = "long, but made of very few different characters — not random"
+        detail = "long, but made of very few different characters, so not random"
     else:
         return Check("SECRET_KEY is your own", True, "set, long, not the shipped default")
     return Check("SECRET_KEY is your own", False, detail,
@@ -277,8 +277,8 @@ def _database() -> list[Check]:
     prod = settings.hey_env == "production"
     out = [Check(
         "Database", is_pg,
-        "PostgreSQL" if is_pg else ("SQLite on a production server — one file, no concurrent writers, no pg_dump "
-                                    "backups" if prod else "SQLite — fine for trying Hey out, not for real users"),
+        "PostgreSQL" if is_pg else ("SQLite on a production server: one file, no concurrent writers, no pg_dump "
+                                    "backups" if prod else "SQLite: fine for trying Hey out, not for real users"),
         fix="Point DATABASE_URL at PostgreSQL (deploy/README.md sets it up in Docker) and start again.",
         level=MUST if prod else SHOULD,
     )]
@@ -312,7 +312,7 @@ def _host_is_unusable(host: str) -> str:
     else:
         if ip.is_loopback or ip.is_private or ip.is_link_local:
             return "is a private address no phone outside your network can reach"
-        return "is a bare IP address — use a domain name (Let's Encrypt and the stores want one)"
+        return "is a bare IP address. Use a domain name (Let's Encrypt and the stores want one)"
     if host.endswith(".trycloudflare.com"):
         return "is a quick tunnel, which gets a new address every start"
     if "." not in host:
@@ -330,12 +330,12 @@ def _public_url() -> Check:
     raw = public_url()
     name = "Public address (PUBLIC_URL)"
     if not raw:
-        return Check(name, False, "not set — this check cannot see the address the apps use",
+        return Check(name, False, "not set, so this check cannot see the address the apps use",
                      fix="Set PUBLIC_URL in .env to the https:// address the apps are built with, the same value as the "
                          "HEY_SERVER_URL CI secret (deploy/README.md does this from HEY_DOMAIN).", level=SHOULD)
     parts = urlsplit(raw)
     if parts.scheme != "https":
-        why = "is plain http — iOS refuses it and sign-in tokens would cross the network in clear" \
+        why = "is plain http: iOS refuses it and sign-in tokens would cross the network in clear" \
             if parts.scheme == "http" else "does not start with https://"
         return Check(name, False, f"PUBLIC_URL {why}",
                      fix="Serve the server over HTTPS (Caddy in deploy/ does it for you) and set PUBLIC_URL=https://hey.<your domain>.")
@@ -353,7 +353,7 @@ def _backup_days() -> Check:
     ok = 0 < settings.backup_days <= DELETE_DAYS
     return Check(
         "Backups kept no longer than the deletion promise", ok,
-        f"BACKUP_DAYS={settings.backup_days}" + ("" if ok else f" — the legal pages promise deletion within "
+        f"BACKUP_DAYS={settings.backup_days}" + ("" if ok else f", but the legal pages promise deletion within "
                                                                f"{DELETE_DAYS} days and now carry a 'not ready' banner"),
         fix=f"Set BACKUP_DAYS to 1–{DELETE_DAYS} in .env, and make the backup job keep exactly that many days "
             "(deploy/backup.sh reads the same variable).",
@@ -371,7 +371,7 @@ def _data_dir() -> Check:
         _probe_write(settings.attachments_dir)
     except OSError as exc:
         return Check("Data folder is writable", False,
-                     f"cannot write to DATA_DIR ({exc.__class__.__name__}) — uploads, photos and ID checks will fail",
+                     f"cannot write to DATA_DIR ({exc.__class__.__name__}), so uploads, photos and ID checks will fail",
                      fix="Make DATA_DIR writable by the user the server runs as (in Docker: the hey-data volume belongs "
                          "to uid 10001; deploy/README.md 'Troubleshooting').")
     return Check("Data folder is writable", True, "yes")
@@ -404,7 +404,7 @@ def _aadhaar() -> Check:
     gap = _file_setting("AADHAAR_CERT_PATH", raw)
     return Check(
         "Aadhaar certificate", not gap,
-        gap or ("set" if raw else "not set — every Aadhaar goes to operator review (allowed)"),
+        gap or ("set" if raw else "not set, so every Aadhaar goes to operator review (allowed)"),
         fix="Put UIDAI's public certificate where AADHAAR_CERT_PATH points (in Docker: deploy/secrets/, mounted at "
             "/run/hey-secrets/), or remove the setting.",
         level=SHOULD,
@@ -414,7 +414,7 @@ def _aadhaar() -> Check:
 def _ice() -> list[Check]:
     raw = settings.ice_servers.strip()
     if not raw:
-        return [Check("Calls: TURN server", False, "none — only Google's public STUN, so calls fail on many mobile "
+        return [Check("Calls: TURN server", False, "none, only Google's public STUN, so calls fail on many mobile "
                       "networks and strict Wi-Fi", fix="Add a TURN server to ICE_SERVERS (JSON list; coturn on the same "
                       "VPS, or a hosted one). deploy/README.md has the line.", level=SHOULD)]
     try:
@@ -449,9 +449,9 @@ def _reviewers() -> Check:
             if not c.isdigit() or len(c) < 6 or c in _GUESSABLE_CODES or len(set(c)) <= 2]
     if weak:
         return Check("Store reviewer accounts", False,
-                     "a reviewer code is short or easy to guess — anyone who guesses it is signed in as that account",
+                     "a reviewer code is short or easy to guess, and anyone who guesses it is signed in as that account",
                      fix="Use a random 6–8 digit code: python -c \"import secrets; print(secrets.randbelow(10**6)"
-                         ":06d)\" — and put the new one in both stores' review notes.", level=SHOULD)
+                         ":06d)\", and put the new one in both stores' review notes.", level=SHOULD)
     return Check("Store reviewer accounts", True, f"{len(reviewers)} set")
 
 
@@ -486,13 +486,13 @@ def _push() -> list[Check]:
     ios_gap = _file_setting("APNS_KEY_PATH", settings.apns_key_path)
     android_gap = _file_setting("FCM_CREDENTIALS_PATH", settings.fcm_credentials_path)
     return [
-        Check("Push notifications — iPhone (APNs)", ios,
-              "configured" if ios else (ios_gap + " — no iPhone notifications" if ios_gap else
-                                        "not configured — an iPhone gets no notifications and cannot be rung when closed"),
+        Check("Push notifications: iPhone (APNs)", ios,
+              "configured" if ios else (ios_gap + ", so no iPhone notifications" if ios_gap else
+                                        "not configured: an iPhone gets no notifications and cannot be rung when closed"),
               fix="Set APNS_KEY_PATH, APNS_KEY_ID, APNS_TEAM_ID in .env (DEPLOY.md).", level=SHOULD),
-        Check("Push notifications — Android (FCM)", android,
-              "configured" if android else (android_gap + " — no Android notifications" if android_gap else
-                                            "not configured — an Android phone gets no notifications and cannot be rung"),
+        Check("Push notifications: Android (FCM)", android,
+              "configured" if android else (android_gap + ", so no Android notifications" if android_gap else
+                                            "not configured: an Android phone gets no notifications and cannot be rung"),
               fix="Set FCM_CREDENTIALS_PATH (the service-account JSON) and FCM_PROJECT_ID in .env (DEPLOY.md).",
               level=SHOULD),
     ]
@@ -507,7 +507,7 @@ def _metrics_token() -> Check:
     raw = (os.environ.get("METRICS_TOKEN") or "").strip()
     path = (os.environ.get("METRICS_TOKEN_FILE") or "").strip()
     if not raw and not path:
-        return Check(name, True, "off — /metrics answers 404 (no METRICS_TOKEN / METRICS_TOKEN_FILE)", level=SHOULD)
+        return Check(name, True, "off: /metrics answers 404 (no METRICS_TOKEN / METRICS_TOKEN_FILE)", level=SHOULD)
     token = metrics.load_token()
     fix = ("Write a long random token (deploy/make_env.py --metrics-token makes deploy/secrets/metrics-token) and set "
            "METRICS_TOKEN_FILE=/run/hey-secrets/metrics-token; the file must be readable by uid 10001 (docs/RUNBOOK.md).")
@@ -526,7 +526,7 @@ def checks() -> list[Check]:
     out.append(Check(
         "Demo sign-in codes off", not demo_codes_live(),
         "DEMO_OTP is false" if not demo_codes_live()
-        else "DEMO_OTP=true — anyone can ask for any number's sign-in code and sign in as that person",
+        else "DEMO_OTP=true: anyone can ask for any number's sign-in code and sign in as that person",
         fix="Set DEMO_OTP=false in .env and restart the server.",
     ))
 
@@ -554,14 +554,14 @@ def checks() -> list[Check]:
     pub_origin = f"https://{pub_parts.netloc}" if pub_parts.scheme == "https" and pub_parts.netloc else ""
     # Hey for web is served from the same origin as the API, and same-origin requests need no CORS at all, so the
     # public address only appears here as the obvious value to put in place of '*'.
-    wanted = f" — {pub_origin}" if pub_origin else ""
+    wanted = f" ({pub_origin})" if pub_origin else ""
     out.append(Check(
         "HTTPS and CORS", https_ok,
         "CORS_ORIGINS are https:// addresses" if https_ok
-        else ("CORS_ORIGINS is '*' — any website can call this API from a browser" if "*" in origins
+        else ("CORS_ORIGINS is '*', so any website can call this API from a browser" if "*" in origins
               else "CORS_ORIGINS has a non-https address"),
         fix=f"Set CORS_ORIGINS to your own https:// address{wanted}. The server itself must sit behind HTTPS (a tunnel "
-            "or a reverse proxy) and port 8000 must not be reachable from outside — this check cannot see that for you.",
+            "or a reverse proxy) and port 8000 must not be reachable from outside. This check cannot see that for you.",
         level=SHOULD,
     ))
 
@@ -586,7 +586,7 @@ def report(argv: list[str] | None = None, out=None) -> int:
     blocking = [c for c in items if c.blocking]
     warnings = [c for c in items if c.level == SHOULD and not c.ok]
 
-    stream.write("Hey server — readiness check\n")
+    stream.write("Hey server: readiness check\n")
     stream.write("=" * 72 + "\n\n")
     for c in items:
         mark = "OK  " if c.ok else ("FAIL" if c.level == MUST else "WARN")
@@ -599,18 +599,18 @@ def report(argv: list[str] | None = None, out=None) -> int:
 
     stream.write("=" * 72 + "\n")
     if blocking:
-        stream.write(f"NOT READY — {len(blocking)} thing(s) must change before a real user or a store reviewer "
+        stream.write(f"NOT READY: {len(blocking)} thing(s) must change before a real user or a store reviewer "
                      f"uses this server:\n")
         for c in blocking:
             stream.write(f"  - {c.name}\n")
     else:
-        stream.write("READY — everything that must be true is true.\n")
+        stream.write("READY: everything that must be true is true.\n")
     if warnings:
         stream.write(f"\n{len(warnings)} warning(s) worth looking at:\n")
         for c in warnings:
             stream.write(f"  - {c.name}: {c.detail}\n")
     stream.write("\nThis checks the server's settings only. It cannot see your backups, your HTTPS certificate or\n"
-                 "whether port 8000 is exposed — DEPLOY.md's go-live checklist covers those.\n")
+                 "whether port 8000 is exposed. DEPLOY.md's go-live checklist covers those.\n")
     return 1 if blocking else 0
 
 

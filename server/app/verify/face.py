@@ -38,6 +38,10 @@ REVIEW_ID = 0.38           # ... between REVIEW_ID and MATCH_ID a human looks; b
 #                            7.2: raised from 0.30 at the owner's decision (8 Dec 2026) so that no different-person
 #                            pair measured on LFW (3000 pairs, highest 0.378) can be auto-verified. Costs about one
 #                            point of genuine acceptance (99.2% -> 98.3%); those users retry or go to review.
+#                            Day 4: MATCH_ID / REVIEW_ID no longer decide an ID check. The owner asked for a light
+#                            face check on the ID ("most of us won't look like our ID photo"), so the one face rule
+#                            there is ID_FACE_FLOOR below; they stay as reference points for the docs and eval scripts.
+ID_FACE_FLOOR = settings.verify_id_face_floor  # ID portrait vs the live face: below = clearly another person (0.30)
 SAME_PERSON_FRAMES = 0.30  # every challenge frame vs the front frames (turned heads score lower)
 SPOOF_MIN_REAL = 0.50      # mean MiniFASNet "real" probability over the front frames
 

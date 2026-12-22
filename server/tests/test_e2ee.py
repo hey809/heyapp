@@ -162,9 +162,9 @@ def test_envelope_set_is_checked_and_each_device_gets_its_own(client):
 
     # missing a device (a's web, e.g. a stale bundle) → clients refetch and resend
     r = post(full[:1] + full[2:])
-    assert r.status_code == 400 and r.json()["detail"] == "Missing a device — refresh keys and retry"
+    assert r.status_code == 400 and r.json()["detail"] == "Missing a device: refresh keys and retry"
     r = post(full[:2])  # missing the sender's own phone
-    assert r.status_code == 400 and r.json()["detail"] == "Missing a device — refresh keys and retry"
+    assert r.status_code == 400 and r.json()["detail"] == "Missing a device: refresh keys and retry"
     assert post(full + [dummy_envelope("not-a-device", b_id)]).status_code == 400  # unknown device
     assert post(full + [full[0]]).status_code == 400  # duplicate
     assert post([dict(e, from_dev=a_id) for e in full]).status_code == 400  # claims another sender device
@@ -220,7 +220,7 @@ def test_websocket_delivers_per_device_envelopes(client):
         assert _next(ws_b)["message"]["envelope"]["dev"] == b_id
         # a group message missing a member's device is refused
         r = client.post(f"/api/groups/{g['id']}/messages", json={"kind": "text", "envelopes": [dummy_envelope(b_id, b_id), dummy_envelope(a_id, b_id)]}, headers=b)
-        assert r.status_code == 400 and r.json()["detail"] == "Missing a device — refresh keys and retry"
+        assert r.status_code == 400 and r.json()["detail"] == "Missing a device: refresh keys and retry"
     grp = client.get(f"/api/groups/{g['id']}", headers=a_web).json()
     assert grp["last_message"]["envelope"]["dev"] == a_web_id
     assert [x["last_message"]["envelope"] for x in client.get("/api/groups", headers=a).json() if x["id"] == g["id"]][0]["dev"] == a_id

@@ -333,7 +333,7 @@ _EU_NUMBERED = re.compile(r"^\s*(4[abcd]|[1-9])\s*[.)]\s*(.*)$", re.I)
 _EU_FIELDS = {"1": "surname", "2": "given", "3": "dob", "4a": "issue", "4b": "expiry", "5": "number"}
 _US_NUMBERED = re.compile(r"^\s*([12])\s?(?=[A-Za-z])(.+)$")
 _ANY_LABEL = re.compile(r"^\s*([A-Za-z][A-Za-z .'/&()\-]{1,28}?)\s*:\s*(.*)$")  # "OiganQonor:N" — a label we don't know
-_SEP = " \t:;.,-–—|=>"
+_SEP = " \t:;.,-\u2013\u2014|=>"  # separators OCR reads between a label and its value (en and em dash as escapes)
 _DATE_NUM = re.compile(r"(?<!\d)(\d{1,2})\s*[./\- ]\s*(\d{1,2})\s*[./\- ]\s*(\d{4})(?!\d)")
 _DATE_ISO = re.compile(r"(?<!\d)(\d{4})\s*[./\-]\s*(\d{1,2})\s*[./\-]\s*(\d{1,2})(?!\d)")
 _DATE_DMON = re.compile(r"(?<!\d)(\d{1,2})\s*[ .\-/]?\s*([A-Za-z]{3,9})\.?\s*[ .,\-/]?\s*(\d{4})(?!\d)")

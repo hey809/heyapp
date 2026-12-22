@@ -345,14 +345,18 @@ automatically, decided or not.</div></footer>
 
 # ---- little helpers for the pages ----------------------------------------------------------------------------------
 
+# Shown in an empty field. Day 4: the owner wants no em dash anywhere, so not "—".
+_EMPTY = "n/a"
+
+
 def _t(value) -> str:
-    """Escaped text for a field; a dash when there is nothing, yes/no for a flag."""
+    """Escaped text for a field; "n/a" when there is nothing, yes/no for a flag."""
     if isinstance(value, bool):
         return "yes" if value else "no"
     if value is None:
-        return "—"
+        return _EMPTY
     text = str(value)
-    return escape(text) if text else "—"
+    return escape(text) if text else _EMPTY
 
 
 _MARK_CLASS = {"match": "ok", "valid": "ok", "present": "ok", "passed": "ok", "verified": "ok", "yes": "ok",
@@ -364,7 +368,7 @@ _MARK_CLASS = {"match": "ok", "valid": "ok", "present": "ok", "passed": "ok", "v
 def _mark(value) -> str:
     """A field's verdict, coloured: match / partial / mismatch, valid / expired, present / none …"""
     if value is None or value == "":
-        return "—"
+        return _EMPTY
     text = _t(value)
     css = _MARK_CLASS.get(str(value).lower(), "")
     return f'<span class="{css}">{text}</span>' if css else text
@@ -391,7 +395,7 @@ def _left(until, now: datetime) -> str:
 
 
 def _when(dt) -> str:
-    return as_utc(dt).strftime("%Y-%m-%d %H:%M UTC") if dt else "—"
+    return as_utc(dt).strftime("%Y-%m-%d %H:%M UTC") if dt else _EMPTY
 
 
 def _who(u: User) -> str:
@@ -460,7 +464,7 @@ def _why_box(st: VerifyState) -> str:
     if total is not None:
         line = f"Score <strong>{total}</strong>"
         if verify_at and floor:
-            line += f" — verified from {verify_at}, a person looks from {floor}, failed below that"
+            line += f" (verified from {verify_at}, a person looks from {floor}, failed below that)"
         bits.append(f"<p>{line}</p>")
     if why.get("rule"):
         bits.append(f'<p class="rule">{_t(why["rule"])}</p>')
@@ -478,7 +482,7 @@ def _why_box(st: VerifyState) -> str:
                 state = f"{state} ({_num(signals.get('face'))})"
             value = _num(points.get(key))
             shown = f"{float(points[key]):+.2f}" if value is not None else _t(points.get(key))
-            rows.append(f"<tr><th>{escape(str(key))}</th><td>{_mark(state) if state is not None else '—'}</td>"
+            rows.append(f"<tr><th>{escape(str(key))}</th><td>{_mark(state) if state is not None else _EMPTY}</td>"
                         f"<td>{shown}</td><td class=\"meta\">{escape(_POINT_HINT.get(key, ''))}</td></tr>")
         bits.append('<table><thead><tr><th>signal</th><th>what was seen</th><th>points</th><th>what it means</th>'
                     f'</tr></thead><tbody>{"".join(rows)}</tbody></table>')
@@ -616,7 +620,7 @@ async def queue(request: Request, everyone: str = Query("", alias="all"), sessio
         select(AdminAudit).where(AdminAudit.action.in_(("approve", "reject", "forget")))
         .order_by(AdminAudit.id.desc()).limit(5))).scalars())
     if done:
-        items = "".join(f"<tr><th>{escape(a.action)}</th><td>{escape((a.user_id or '')[:8]) or '—'}</td>"
+        items = "".join(f"<tr><th>{escape(a.action)}</th><td>{escape((a.user_id or '')[:8]) or _EMPTY}</td>"
                         f"<td>{_t(a.reason)}</td><td class=\"meta\">{_when(a.at)}</td></tr>" for a in done)
         body += ('<h2>What you decided last</h2><table><tbody>' + items + "</tbody></table>"
                  '<p class="meta"><a href="/admin/audit">The whole record →</a></p>')
@@ -674,7 +678,7 @@ async def _case_page(session: AsyncSession, u: User, st: VerifyState, token: str
                      f"<span>{label} · opened from the sealed copy for this page only</span></figure>")
     if u.avatar_id:
         shots.append(f'<figure class="shot"><img src="{_img_url(u.id, "avatar")}" '
-                     f'alt="their profile photo"><span>Their profile photo — the nearest thing to a face to compare '
+                     f'alt="their profile photo"><span>Their profile photo: the nearest thing to a face to compare '
                      f"the portrait with: the face check keeps a sealed template of numbers, never a picture.</span></figure>")
     if not names:
         shots.append('<div class="shot"><span>No ID photos are stored for this check. That is normal when a verified '
@@ -684,15 +688,15 @@ async def _case_page(session: AsyncSession, u: User, st: VerifyState, token: str
                  f"on {_when(st.face_at)}.")
 
     rows = [
-        ("Name", _t(st.name_on_id), _t(u.name) if u.name else "—", _mark(st.name_result)),
-        ("Date of birth", "<span class=\"meta\">never stored — only compared</span>",
+        ("Name", _t(st.name_on_id), _t(u.name) if u.name else _EMPTY, _mark(st.name_result)),
+        ("Date of birth", "<span class=\"meta\">never stored, only compared</span>",
          "on file" if u.dob else "not set", _mark(st.dob_result)),
-        ("Document", f"{_t(st.doc_type)} · {_t(st.country)}", "—", ""),
-        ("Number", _t(st.id_number_masked), "—", _mark("present" if st.doc_fingerprint else "none")),
-        ("Expiry", _t(st.id_expiry), "—", _mark(st.id_expiry_state)),
+        ("Document", f"{_t(st.doc_type)} · {_t(st.country)}", _EMPTY, ""),
+        ("Number", _t(st.id_number_masked), _EMPTY, _mark("present" if st.doc_fingerprint else "none")),
+        ("Expiry", _t(st.id_expiry), _EMPTY, _mark(st.id_expiry_state)),
         ("Portrait", _t(_num(st.face_score)), "sealed face template", _mark(st.face_result)),
-        ("MRZ check digits", _t(st.mrz_checksums), "—", ""),
-        ("Aadhaar QR signature", _t(st.aadhaar_signature), "—", ""),
+        ("MRZ check digits", _t(st.mrz_checksums), _EMPTY, ""),
+        ("Aadhaar QR signature", _t(st.aadhaar_signature), _EMPTY, ""),
     ]
     table = "".join(f"<tr><th>{escape(label)}</th><td>{on_id}</td><td>{on_profile}</td><td>{verdict}</td></tr>"
                     for label, on_id, on_profile, verdict in rows)
@@ -701,7 +705,7 @@ async def _case_page(session: AsyncSession, u: User, st: VerifyState, token: str
     if twins:
         links = ", ".join(f'<a href="/admin/case/{escape(t)}">{escape(t[:8])}</a>' for t in twins)
         twin_box = ('<p class="banner info">The same face is enrolled on another account: ' + links +
-                    ". Look at both before you approve this one — nobody is ever blocked for this automatically.</p>")
+                    ". Look at both before you approve this one. Nobody is ever blocked for this automatically.</p>")
 
     chips = "".join(f'<label><input type="radio" name="preset" value="{escape(p)}"> {escape(p)}</label>' for p in PRESETS)
     actions = f"""
@@ -730,11 +734,11 @@ without badges, and they can verify again. The record that you did it is kept.</
 </form>
 """
     face_badge, id_badge = _mark("yes" if u.face_verified else "no"), _mark("yes" if u.id_verified else "no")
-    said = f" — {_t(st.id_reason)}" if st.id_reason else ""
+    said = f": {_t(st.id_reason)}" if st.id_reason else ""
     clock = _t(_left(st.review_until, now)) + (" of the 7 days" if st.review_until else "")
     not_waiting = ""
     if st.id_status != "review":
-        not_waiting = ('<p class="banner info">This check isn\'t waiting for you — it reads ' + _mark(st.id_status)
+        not_waiting = ('<p class="banner info">This check isn\'t waiting for you: it reads ' + _mark(st.id_status)
                        + " already. You can still decide it again.</p>")
     trouble_note = f'<p class="banner bad">{trouble}</p>' if trouble else ""
     body = f"""
@@ -894,7 +898,7 @@ async def audit(request: Request, session: AsyncSession = Depends(get_session)):
     rows = list((await session.execute(select(AdminAudit).order_by(AdminAudit.id.desc()).limit(ROWS))).scalars())
     items = "".join(
         f"<tr><td>{_when(a.at)}</td><th>{escape(a.action)}</th>"
-        f"<td>{escape((a.user_id or '')[:8]) or '—'}</td><td>{_t(a.reason)}</td>"
+        f"<td>{escape((a.user_id or '')[:8]) or _EMPTY}</td><td>{_t(a.reason)}</td>"
         f"<td class=\"meta\">{escape(_ACTION_WORDS.get(a.action, a.action))} · {_t(a.actor)} · {_t(a.actor_ip)}</td></tr>"
         for a in rows)
     if not rows:

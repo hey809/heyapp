@@ -77,7 +77,7 @@ async def _reset_postgres(out: TextIO, force: bool) -> None:
                 "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid()"
             ))).scalar_one()
             if others and not force:
-                raise SystemExit(f"{others} other connection(s) to this database are open — the Hey server is probably still running. "
+                raise SystemExit(f"{others} other connection(s) to this database are open, so the Hey server is probably still running. "
                                  "Close its window (Ctrl+C), then run this again.")
             tables = (await conn.execute(text("SELECT count(*) FROM information_schema.tables WHERE table_schema = 'public'"))).scalar_one()
             await conn.execute(text("SET lock_timeout = '10s'"))
@@ -99,7 +99,7 @@ def _reset_sqlite(out: TextIO) -> None:
         try:
             p.unlink(missing_ok=True)
         except PermissionError:
-            raise SystemExit(f"{p} is in use — the Hey server is probably still running. Close it, then run this again.") from None
+            raise SystemExit(f"{p} is in use, so the Hey server is probably still running. Close it, then run this again.") from None
     out.write(f"SQLite: deleted {f}.\n")
 
 

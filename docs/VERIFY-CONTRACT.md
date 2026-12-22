@@ -315,7 +315,7 @@ Three checks per analysis frame, cheapest first; stop at the first failure.
 ### B. Camera-detected tells the sender, in red
  - Existing `POST /api/messages/{id}/view-once/flag` (or equivalent) gains `reason: "camera" | "screenshot"`.
  - Server sends the sender a live event and the chat shows a red system row:
-   **"Camera detected — your photo was closed"** (Hey's danger red, never a toast that can be missed).
+   **"Camera detected, your photo was closed"** (Hey's danger red, never a toast that can be missed).
  - Nothing is sent to the viewer's account record; no block, no strike.
 
 ### C. Only IDs that carry a date of birth; PAN removed
@@ -398,7 +398,7 @@ Three checks per analysis frame, cheapest first; stop at the first failure.
 11. The flag endpoint is the existing **`POST /api/messages/{id}/flag`** (there is no `/view-once/flag` path — B's
     "or equivalent"); it already carried `reason`, which now also accepts `"screenshot"`. The server sends the
     reason and nothing else, so the two apps must agree on the two red rows: **"Camera detected — your photo was
-    closed"** (as B says) and, for the new reason, **"Screenshot taken — your photo was closed"**.
+    closed"** (as B says) and, for the new reason, **"Screenshot taken, your photo was closed"**.
 
 ## 8.0 — store readiness (owner: "playstore and app store ready", 16 Dec 2026)
 Target: Android 8.0 (versionCode 18), iOS 8.0 (build 19), server 8.0.0.
@@ -430,3 +430,64 @@ contact. Placeholders (`[Company legal name]` etc.) must be visibly marked as TO
  - `hey-ios/APPSTORE.md` (UPDATE): privacy nutrition labels including DOB and biometric data, age rating 16+,
    review notes with the two reviewer accounts, export compliance, and what the reviewer must be told about
    verification being skippable.
+
+
+## Day 4: light face check on the ID, strict name and birth date, a nod that works (server; owner, real-phone test)
+Details, numbers and the trade-off: `VERIFICATION.md` §0h. No endpoint or response shape changed.
+
+### A. ID check (`POST /api/verify/id`)
+1. The live face check must have passed first (unchanged: 400 "Verify your face first.").
+2. **Face on the ID, light.** A face must be found on the card (`VERIFY_ID_REQUIRE_PORTRAIT`, default on), and its
+   similarity to the live face must be at least `VERIFY_ID_FACE_FLOOR` (default 0.30). At or above it, the face passes;
+   it is not weighed against the name any more. `face_match.result` is "match" for any score at or above the floor.
+3. **Name, strict.** The name on the ID must be a `match` for the profile name. `partial` now FAILS (7.2 could
+   verify it or send it to review). What passes and what does not: `VERIFICATION.md` §0h.
+4. **Birth date, strict.** The date on the ID must equal the profile's date of birth (day, month and year; a card
+   that prints only the year of birth is compared by year).
+5. Reasons, shown verbatim. Each still starts with the phrase the apps choose buttons by:
+
+| Answer | `reason` | Buttons |
+|---|---|---|
+| failed | "Name doesn't match your profile. The name on your ID must be the same as your profile name." | Edit name, Retake |
+| failed | "Name doesn't match your profile. Use your full name exactly as it is printed on your ID." | Edit name, Retake |
+| failed | "Date of birth doesn't match your profile. The date on your ID must be the one you entered." | Edit date of birth, Retake |
+| failed | "Face doesn't match your ID. The photo on the ID must be of you." | Retake (iOS also Use a different ID) |
+| retry (no attempt used) | "We couldn't see the photo on your ID. Take the photo again with the whole card in view and no glare." | Retake |
+| retry (no attempt used) | "We couldn't read the name on this ID. Take a sharper photo of the whole card." | Retake |
+| retry (no attempt used) | "We couldn't read the date of birth on this ID. Take a sharper photo of the whole card." (unchanged) | Retake |
+
+   Clients must keep matching by phrase ("name doesn't match", "date of birth doesn't match", "already linked",
+   "expired", "couldn't read", "sharper photo"), never by the whole string.
+6. The sweeper's reason for a review nobody decided in 7 days is now "Review timed out. Try again."
+
+### B. The nod step (`POST /api/verify/face/pose`, then `POST /api/verify/face`)
+1. A nod is any THERE-AND-BACK movement of the head in pitch, **either direction first**: about 6 degrees away
+   (`VERIFY_NOD_MIN`, 0.045) from the lowest or highest pitch seen in the step, then back by at least half of that.
+   Small, slow and noisy nods pass; frames with no face, a glitch or poor light are skipped and change nothing.
+2. The server measures pitch itself from face landmarks. **Apps must not choose, drop or delay nod frames by the
+   phone's own pitch or its sign** (ML Kit `headEulerAngleX`, Vision `pitch`): send frames continuously, about 3 to 4 a
+   second, one request in flight at a time. Local angles may drive the UI only.
+3. In the nod step the server answers `ok: true` for up to three frames: the first usable frame (the rest position,
+   `progress` 0.0), the "there" frame (`progress` 0.5) and the "back" frame (`progress` 1.0, then `done`). Keep the
+   full-size twin of every `ok` frame, at most 4 per step (the first and the newest), and upload them in the final
+   call. `hint` is null whenever `ok` is true.
+4. Hints in the nod step (still the nine contract strings): "Nod down, then up" (not moved enough yet), "Look straight"
+   (come back now, or a glitch frame was skipped), "Hold still" (looked like a tilted picture, or too far to measure),
+   "Bring your face into the oval" (no face; progress is kept), "Only one face please", "Move closer". "More light
+   needed" and blur no longer block the nod.
+5. `pitch` in the answer: rough degrees from the front baseline, positive = down. For a tilt meter only.
+6. Final `POST /api/verify/face`: unchanged shape. Steps in challenge order, 1 to 4 frames per step, at most 16, no
+   two identical. The nod is measured there as the peak-to-peak pitch of the nod frames and the front baseline.
+
+### C. Server settings (`.env`, all optional)
+| Key | Default | Range (clamped) |
+|---|---|---|
+| `VERIFY_ID_FACE_FLOOR` | 0.30 | 0.15 to 0.60 |
+| `VERIFY_ID_REQUIRE_PORTRAIT` | true | true / false |
+| `VERIFY_NOD_MIN` | 0.045 | 0.02 to 0.15 |
+
+### D. What this does not protect against
+The name and birth-date checks compare the card with what the person typed, so they do not stop someone using a
+stolen card: its holder can type its name and date. The face floor (with the live check and one account per
+document) is what ties the card to the person. At 0.30 about 0.67 % of different-person LFW pairs pass the face
+check; none did at the earlier 0.38. Raise `VERIFY_ID_FACE_FLOOR` if impostor attempts appear.

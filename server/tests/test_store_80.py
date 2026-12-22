@@ -51,6 +51,9 @@ PUBLISHED: dict[str, dict[str, str]] = {
         # "safety numbers" became the pair alias the apps actually show; and the honest limit that a group's member
         # list is not signed (security audit, Night 2). Not yet served by any server when this digest was set.
         "2026-12-20": "0f2e5f0f1b8ab87e",
+        # Day 4: the owner asked for every em dash to be removed from what the apps show. Punctuation only, the
+        # meaning of every sentence is unchanged (commas, colons, full stops and parentheses instead).
+        "2026-12-22": "dabe19c10740d458",
     },
     "terms": {
         "2026-12-16": "249a7b762f7adc4d",  # 8.0
@@ -59,6 +62,8 @@ PUBLISHED: dict[str, dict[str, str]] = {
         # Night 2 (CONFLICTS.md #14): a suspended account is told that it is suspended, not why — the server stores
         # no reason; write to the operator to ask.
         "2026-12-20": "f8fbac49f7f785ca",
+        # Day 4: em dashes removed (punctuation only, same meaning).
+        "2026-12-22": "67340af2e633c622",
     },
 }
 

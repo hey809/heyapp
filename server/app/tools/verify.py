@@ -83,7 +83,7 @@ async def cmd_show(session, out: TextIO, ref: str, images: str | None) -> int:
     out.write(f"Badges        face_verified={u.face_verified}  id_verified={u.id_verified}\n")
     out.write(f"Consent       {st.consent_version or '-'} at {_when(st.consented_at)}\n")
     out.write(f"Face          {st.face_status}  liveness={st.face_liveness}  quality={st.face_quality}  at {_when(st.face_at)}\n")
-    out.write(f"ID            {st.id_status}{' — ' + st.id_reason if st.id_reason else ''}  (decided by: {st.decided_by or '-'}, {_when(st.id_at)})\n")
+    out.write(f"ID            {st.id_status}{' (' + st.id_reason + ')' if st.id_reason else ''}  (decided by: {st.decided_by or '-'}, {_when(st.id_at)})\n")
     out.write(f"Document      {st.doc_type or '-'}  country={st.country or '-'}  number={st.id_number_masked or '-'}  expiry={st.id_expiry or '-'} ({st.id_expiry_state or '-'})\n")
     out.write(f"Name on ID    {st.name_on_id or '-'}\n")
     out.write(f"Name match    {st.name_result or '-'}  score={st.name_score}\n")
@@ -95,7 +95,7 @@ async def cmd_show(session, out: TextIO, ref: str, images: str | None) -> int:
     twins = [t for t in (st.dup_face_of or "").split(",") if t]
     twins += [r for r in (await session.execute(select(VerifyState.user_id).where(VerifyState.dup_face_of.like(f"%{u.id}%")))).scalars() if r not in twins]
     if twins:
-        out.write(f"Duplicate face SAME FACE as account(s) {', '.join(twins)} — this one is {u.id}. Look at both before approving.\n")
+        out.write(f"Duplicate face SAME FACE as account(s) {', '.join(twins)}. This one is {u.id}. Look at both before approving.\n")
     else:
         out.write("Duplicate face none\n")
     # 7.2: why the server decided what it did — the deciding rule and the points each signal contributed

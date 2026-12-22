@@ -138,25 +138,28 @@ def test_guided_session_with_comfortable_movements():
         ("front", True, 0.5, None), ("front", True, 1.0, None),
         ("turn_left", False, 0.0, "Turn a little more"), ("turn_left", True, 0.5, None), ("turn_left", True, 1.0, None),
         ("turn_right", False, 0.0, "Turn a little more"), ("turn_right", True, 0.5, None), ("turn_right", True, 1.0, None),
-        ("nod", False, 0.0, "Nod down, then up"), ("nod", True, 0.5, None), ("nod", False, 0.5, "Look straight"), ("nod", True, 1.0, None)]
+        # day 4: the first usable nod frame is kept as the rest position, then "there" (0.5), then "back" (1.0)
+        ("nod", True, 0.0, None), ("nod", True, 0.5, None), ("nod", False, 0.5, "Look straight"), ("nod", True, 1.0, None)]
     assert 15 < outs[3][1]["yaw"] < 19 and outs[6][1]["yaw"] < -15 and 9 < outs[9][1]["pitch"] < 12  # rough degrees
     # the frames the guidance accepted pass the final check (which is a little looser on purpose)
     kept = [o for o, (_, r) in zip(frames, outs) if r["ok"]]
+    kept_steps = [s for s, r in outs if r["ok"]]
+    assert kept_steps == ["front"] * 2 + ["turn_left"] * 2 + ["turn_right"] * 2 + ["nod"] * 3
     kept = [FrameObs(**{**o.__dict__, "digest": f"k{i}", "embedding": _emb(1, 0.35, i)}) for i, o in enumerate(kept)]
-    final = liveness.evaluate(ORDER, ["front"] * 2 + ["turn_left"] * 2 + ["turn_right"] * 2 + ["nod"] * 2, kept)
+    final = liveness.evaluate(ORDER, kept_steps, kept)
     assert final.status == "passed", final
     # ... even when the 720 px version of a frame measures a bit less than its 320 px preview did
     weaker = [FrameObs(**{**o.__dict__, "yaw": o.yaw * 0.85, "pitch": 0.58 + (o.pitch - 0.58) * 0.85}) for o in kept]
-    assert liveness.evaluate(ORDER, ["front"] * 2 + ["turn_left"] * 2 + ["turn_right"] * 2 + ["nod"] * 2, weaker).status == "passed"
+    assert liveness.evaluate(ORDER, kept_steps, weaker).status == "passed"
     # a session the server guided to the end gets halved pose limits — but a still photo's frames still don't pass
     much_weaker = [FrameObs(**{**o.__dict__, "yaw": o.yaw * 0.55, "pitch": 0.58 + (o.pitch - 0.58) * 0.55}) for o in kept]
     steps8 = ["front"] * 2 + ["turn_left"] * 2 + ["turn_right"] * 2 + ["nod"] * 2
-    assert liveness.evaluate(ORDER, steps8, much_weaker).status == "retry"
-    assert liveness.evaluate(ORDER, steps8, much_weaker, guided=True).status == "passed"
+    assert liveness.evaluate(ORDER, kept_steps, much_weaker).status == "retry"
+    assert liveness.evaluate(ORDER, kept_steps, much_weaker, guided=True).status == "passed"
     still = [_obs(0.01 * ((k % 3) - 1), 0.58 + 0.004 * (k % 2), k=k) for k in range(8)]
     assert liveness.evaluate(ORDER, steps8, still, guided=True).status == "retry"
-    wrong_way = [kept[0], kept[1], kept[4], kept[5], kept[2], kept[3], kept[6], kept[7]]
-    assert liveness.evaluate(ORDER, steps8, wrong_way, guided=True).status == "retry"
+    wrong_way = [kept[0], kept[1], kept[4], kept[5], kept[2], kept[3], kept[6], kept[7], kept[8]]
+    assert liveness.evaluate(ORDER, kept_steps, wrong_way, guided=True).status == "retry"
 
 
 def test_guidance_hints_and_a_static_photo_never_passes_the_first_turn():
@@ -177,10 +180,10 @@ def test_guidance_hints_and_a_static_photo_never_passes_the_first_turn():
     # the server's order decides
     st, outs = _guide([_obs(0.0), _obs(0.0), _obs(0.2, aspect=0.93)], order=["front", "turn_right", "turn_left", "nod"])
     assert outs[-1][1]["hint"] == "Turn the other way"
-    # motion blur while turning doesn't block; nodding UP first doesn't count as the nod
+    # motion blur while turning doesn't block; day 4: nodding UP first counts as well (it used to be refused)
     st, outs = _guide([_obs(0.0), _obs(0.0), _obs(0.2, aspect=0.93, issue="Hold still"), _obs(0.2, aspect=0.93), _obs(-0.2, aspect=0.93), _obs(-0.2, aspect=0.93),
                        _obs(0.0, 0.58 - 0.09), _obs(0.0, 0.58)])
-    assert st["i"] == 3 and not st["nod_down"] and outs[-1][1]["hint"] == "Nod down, then up"
+    assert st["done"] and st["nod_down"] and outs[-1][1]["ok"] is True
 
 
 def test_a_tilted_flat_picture_is_squeezed_too_much_to_count():
@@ -401,7 +404,7 @@ def test_expiry_only_from_labelled_validity_dates(rows, want):
     assert national_id.find_expiry(rows, TODAY)[1] == want
 
 
-def test_indian_licence_image_through_real_ocr_and_pipeline():
+def test_indian_licence_image_through_real_ocr_and_pipeline(monkeypatch):
     pytest.importorskip("rapidocr_onnxruntime")
     import synth
     from PIL import Image, ImageDraw
@@ -428,9 +431,16 @@ def test_indian_licence_image_through_real_ocr_and_pipeline():
     card = national_id.extract([r.text for r in rows], TODAY, PROFILE, [r.parts for r in rows])
     assert card.match and card.match.result == "match" and "ARULDAS" not in card.name.upper(), (card, [r.text for r in rows])
     assert card.expiry_state == "valid" and card.doc_hint == "driving_licence"
-    # The whole ID check. There is no portrait on this drawing, and 7.2 (VERIFY-CONTRACT.md §7.2 A.4) does not send a
-    # card to a human just for that: the labelled read, the valid validity date and the exact name decide it, with
-    # face_result "no_face" recorded. Never "expired" (the 7.0 bug this test was written for).
+    # The whole ID check. There is no portrait on this drawing. Day 4: the face check on the ID is light but never
+    # skipped, so by default a card without a findable photo is a retry (take it again), not a pass ...
+    from app.verify import decide
+
+    res = pipeline.run_id(synth.jpeg_bytes(photo), None, "driving_licence", PROFILE, np.ones(128, np.float32) / np.sqrt(128), TODAY)
+    assert (res.status, res.reason, res.face_result) == ("retry", decide.PORTRAIT_REASON, "no_face"), res
+    assert res.name_match.result == "match" and res.expiry_state == "valid"
+    # ... and with VERIFY_ID_REQUIRE_PORTRAIT off, the 7.2 behaviour: the labelled read, the valid validity date and
+    # the exact name decide it, with face_result "no_face" recorded. Never "expired" (the 7.0 bug this test was for).
+    monkeypatch.setattr(settings, "verify_id_require_portrait", False)
     res = pipeline.run_id(synth.jpeg_bytes(photo), None, "driving_licence", PROFILE, np.ones(128, np.float32) / np.sqrt(128), TODAY)
     assert res.status == "verified" and res.reason is None and res.name_match.result == "match" and res.expiry_state == "valid", res
     assert (res.face_result, res.face_score) == ("no_face", 0.0) and res.detail["portrait_retry"] is False

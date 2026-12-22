@@ -103,7 +103,7 @@ def test_the_message_notification_on_the_page_is_word_for_word_what_is_pushed(cl
     """The policy quotes the notification. If `MESSAGE_ALERT` ever gains the sender's name, this fails."""
     assert push.MESSAGE_ALERT == {"title": "Hey", "body": "New message"}
     t = _text(client, "privacy")
-    assert "“Hey — New message”" in t
+    assert "only “Hey” and “New message”" in t
     assert "no message text and no sender" in t
 
 

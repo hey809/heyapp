@@ -2,7 +2,7 @@
  * It never touches /api/* (messages, keys, attachments, avatars), WebSockets, requests with an Authorization header,
  * or anything cross-origin, so no encrypted data or token ever lands in Cache Storage.
  * The build (vite.config.js → hey-pwa-sw) replaces the two placeholders below with the build id and the shell list. */
-const BUILD = "2d40e369caf2";
+const BUILD = "2d40e369caf2-d4";
 const PRECACHE = ["/apple-touch-icon.png","/assets/index-CBFQXtD6.js","/assets/index-DZqDTl6L.css","/assets/jsQR-D0n7UJdf.js","/assets/ort.wasm.min-CV6Tfapx.js","/favicon.svg","/fonts/bricolage_bold.ttf","/fonts/figtree_medium.ttf","/fonts/figtree_regular.ttf","/fonts/figtree_semibold.ttf","/fonts/jetbrains_mono_medium.ttf","/icons/icon-192.png","/icons/icon-512.png","/icons/icon-maskable-512.png","/manifest.webmanifest"];
 const CACHE = `hey-shell-${BUILD}`;
 const PREFIX = "hey-shell-";

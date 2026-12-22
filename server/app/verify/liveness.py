@@ -29,6 +29,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from ..config import settings
 from . import face
 from .face import FrameObs
 
@@ -41,12 +42,28 @@ MAX_PER_STEP = 4
 # (the 720 px frame and its 320 px preview give slightly different landmarks).
 POSE_YAW = 0.12        # ~14-15 degrees from the front baseline
 POSE_FRONT = 0.10      # "look straight": roughly +-12 degrees (a face's landmarks are never perfectly symmetric)
-POSE_NOD_DOWN = 0.06   # ~8-10 degrees down ...
-POSE_NOD_BACK = 0.045  # ... then back to within ~6 degrees of the baseline
+# Day 4 nod ("the nod your head step is not working properly"). The 6.0.1 rule wanted the head DOWN by 0.06 from the
+# front-step baseline and then back to within 0.045 of that same baseline. Three ways that failed real people:
+# nodding up first never counted; the baseline was taken before the two turns, and a head that settles a little
+# lower or higher afterwards could never get "back"; and a quick nod, sampled 2-4 times a second, rarely had a frame
+# inside the narrow "back" window. A big nod was also refused as a "tilted flat photo" (aspect > 1.12 fixed).
+# Now: a nod is any THERE-AND-BACK movement of the head in pitch, either direction first:
+#   there  the pitch moves POSE_NOD (VERIFY_NOD_MIN, ~6 degrees) away from the lowest / highest pitch seen so far in
+#          this step (the front baseline counts as a frame), up or down;
+#   back   it then comes back towards where it started by at least NOD_BACK_FRACTION of POSE_NOD (or further).
+# Frames with no face, a blocking issue or an implausible jump are skipped and change nothing (missing frames are
+# fine). A flat picture tilted to fake a nose shift is caught by not_flat_nod(), which allows the squeeze a real
+# nod of that size makes, in both directions.
+POSE_NOD = settings.verify_nod_min  # 0.045 by default
+NOD_BACK_FRACTION = 0.5
+NOD_JUMP_MAX = 0.40    # a pitch shift beyond ~50 degrees in one frame is a landmark glitch, not a nod: skipped
+NOD_FLAT_MARGIN, FINAL_NOD_FLAT_MARGIN = 0.10, 0.14  # how much more squeeze than the nod explains (guidance, final)
+POSE_NOD_DOWN = POSE_NOD  # 6.0.1 names, kept for older callers
+POSE_NOD_BACK = POSE_NOD * NOD_BACK_FRACTION
 POSE_WRONG_WAY = 0.06
 FRAMES_PER_STEP = 2    # accepted frames that complete "front" and each turn
 YAW_TURN = 0.09        # FINAL: ~11 degrees
-PITCH_NOD = 0.045      # FINAL: ~6 degrees, either direction
+PITCH_NOD = 0.045      # FINAL (unguided): ~6 degrees peak to peak, either direction
 FRONT_YAW_MAX = 0.14   # FINAL
 # A FLAT picture can fake a small nose shift only by being tilted a lot, and a tilt squeezes the whole face
 # (measured: photos reaching POSE_YAW had a median eye-distance/face-height ratio of 0.68 of the baseline; real
@@ -66,13 +83,27 @@ def not_flat_turn(shift: float, aspect: float, aspect0: float, margin: float) ->
     return aspect / aspect0 >= float(np.cos(np.arctan(shift / YAW_K))) - margin
 
 
+def not_flat_nod(shift: float, aspect: float, aspect0: float, margin: float) -> bool:
+    """Is the face's up-down squeeze plausible for a real head nodded this far? `shift` is the pitch change from the
+    front baseline, `aspect` / `aspect0` the frame's and the baseline's eye distance / eye-to-mouth distance.
+    A real nod of angle a foreshortens eye-to-mouth by cos(a), so the aspect grows by about 1 / cos(a); a flat
+    picture tilted far enough to fake a small shift grows (or, tilted back, shrinks) far more than its shift explains.
+    Two-sided, so starting the step on a tilted picture and straightening it is caught too. (Not measured: yes.)"""
+    if not aspect or not aspect0:
+        return True
+    angle = min(60.0, abs(shift) / PITCH_PER_DEG)
+    allowed = 1.0 / float(np.cos(np.radians(angle))) + margin
+    return 1.0 / allowed <= aspect / aspect0 <= allowed
+
+
 def degrees(yaw_shift: float, pitch_shift: float) -> tuple[float, float]:
     """Rough angles for the app's debug overlay: yaw > 0 = towards the person's left, pitch > 0 = down."""
     return round(float(np.degrees(np.arctan(yaw_shift / YAW_K))), 1), round(pitch_shift / PITCH_PER_DEG, 1)
 
 
 def new_pose_state() -> dict:
-    return {"i": 0, "n": 0, "yaw0": None, "pitch0": None, "aspect0": None, "front": [], "nod_down": False, "calls": 0, "done": False}
+    return {"i": 0, "n": 0, "yaw0": None, "pitch0": None, "aspect0": None, "front": [], "nod_down": False, "calls": 0, "done": False,
+            "nod_lo": None, "nod_hi": None, "nod_dir": 0, "nod_peak": None, "nod_rest": False}
 
 
 def pose_step(state: dict, challenges: list[str], o: FrameObs, mirrored: bool = False) -> dict:
@@ -90,6 +121,8 @@ def pose_step(state: dict, challenges: list[str], o: FrameObs, mirrored: bool = 
     sign = -1.0 if mirrored else 1.0
     out["yaw"], out["pitch"] = degrees(sign * yaw_shift, pitch_shift)
     blocking = {"Only one face please", "Move closer", "More light needed"} | ({"Hold still"} if step == "front" else set())
+    if step == "nod":  # looking down darkens the face and blurs it: only what makes the landmarks useless blocks
+        blocking = {"Only one face please", "Move closer"}
     if o.issue in blocking:
         out["hint"] = o.issue
     elif step == "front":
@@ -111,25 +144,51 @@ def pose_step(state: dict, challenges: list[str], o: FrameObs, mirrored: bool = 
             out["hint"] = "Turn the other way"
         else:
             out["hint"] = "Turn a little more" if shift < POSE_YAW else "Hold still"
-    else:  # nod: down, then back
-        flat = bool(o.aspect and state["aspect0"]) and o.aspect / state["aspect0"] > FLAT_NOD_MAX
-        if not state["nod_down"]:
-            if pitch_shift >= POSE_NOD_DOWN and not flat:
-                state["nod_down"] = True
-                out["ok"] = True
-            else:
-                out["hint"] = "Nod down, then up"
-        elif abs(pitch_shift) <= POSE_NOD_BACK:
-            state["n"] = FRAMES_PER_STEP
-            out["ok"] = True
-        else:
-            out["hint"] = "Nod down, then up" if pitch_shift < 0 else "Look straight"
+    else:
+        _nod_step(state, o, pitch_shift, out)
     out["progress"] = _progress(state, step)
     if out["progress"] >= 1.0:
         state["i"] += 1
         state["n"] = 0
         state["done"] = state["i"] >= len(challenges)
     return out
+
+
+def _nod_step(state: dict, o: FrameObs, pitch_shift: float, out: dict) -> None:
+    """One guidance frame of the nod: there (POSE_NOD either way from the lowest / highest pitch seen) and back
+    (NOD_BACK_FRACTION of POSE_NOD towards where it started). Sets out["ok"] / out["hint"]; mutates the state.
+    ok frames, which the app keeps for the final upload: the first usable frame of the step (the rest position),
+    the frame that completes "there" and the frame that completes "back"."""
+    if abs(pitch_shift) > NOD_JUMP_MAX:  # a landmark glitch: skip the frame, keep the progress
+        out["hint"] = "Look straight"
+        return
+    if not not_flat_nod(pitch_shift, o.aspect, state.get("aspect0") or 0.0, NOD_FLAT_MARGIN):
+        out["hint"] = "Hold still"  # squeezed more than a real nod explains: a tilted picture, or too far to measure
+        return
+    p = float(pitch_shift)
+    lo = 0.0 if state.get("nod_lo") is None else float(state["nod_lo"])  # the front baseline counts as a frame
+    hi = 0.0 if state.get("nod_hi") is None else float(state["nod_hi"])
+    direction = int(state.get("nod_dir") or 0)
+    if direction == 0:
+        if p - lo >= POSE_NOD or hi - p >= POSE_NOD:
+            state["nod_dir"] = 1 if p - lo >= POSE_NOD else -1
+            state["nod_peak"], state["nod_down"] = p, True
+            out["ok"] = True
+        else:
+            out["hint"] = "Nod down, then up"
+            if not state.get("nod_rest"):  # the rest position: kept, so the final check sees the whole movement
+                state["nod_rest"] = True
+                out["ok"], out["hint"] = True, None
+        state["nod_lo"], state["nod_hi"] = min(lo, p), max(hi, p)
+        return
+    peak = float(state["nod_peak"])
+    if direction * (p - peak) > 0:  # still going the same way: the turning point is further out
+        state["nod_peak"] = peak = p
+    if direction * (peak - p) >= POSE_NOD * NOD_BACK_FRACTION:
+        state["n"] = FRAMES_PER_STEP
+        out["ok"] = True
+    else:
+        out["hint"] = "Look straight"
 
 
 def _progress(state: dict, step: str) -> float:
@@ -159,7 +218,8 @@ def _retry(reason: str, quality: float = 0.0, **detail) -> Liveness:
     return Liveness("retry", reason, 0.0, round(quality, 3), detail=detail)
 
 
-GUIDED = {"yaw": 0.06, "nod": 0.03, "front": 0.18, "flat": 0.25, "flat_nod": 1.24}  # final check of a session the guidance completed
+# final check of a session the guidance completed. "nod": half the guidance amplitude; "flat_nod": the squeeze margin.
+GUIDED = {"yaw": 0.06, "nod": round(POSE_NOD / 2, 4), "front": 0.18, "flat": 0.25, "flat_nod": 0.20}
 
 
 def evaluate(challenges: list[str], steps: list[str], obs: list[FrameObs], mirrored: bool = False, guided: bool = False) -> Liveness:
@@ -170,7 +230,7 @@ def evaluate(challenges: list[str], steps: list[str], obs: list[FrameObs], mirro
     unchanged."""
     yaw_min, nod_min, front_max, flat_margin, flat_nod = (
         (GUIDED["yaw"], GUIDED["nod"], GUIDED["front"], GUIDED["flat"], GUIDED["flat_nod"]) if guided
-        else (YAW_TURN, PITCH_NOD, FRONT_YAW_MAX, FINAL_FLAT_MARGIN, FINAL_FLAT_NOD_MAX))
+        else (YAW_TURN, PITCH_NOD, FRONT_YAW_MAX, FINAL_FLAT_MARGIN, FINAL_NOD_FLAT_MARGIN))
     if len(steps) != len(obs) or not obs or len(obs) > MAX_FRAMES:
         return _retry("Follow the prompts")
     order = {s: i for i, s in enumerate(challenges)}
@@ -210,7 +270,11 @@ def evaluate(challenges: list[str], steps: list[str], obs: list[FrameObs], mirro
 
     left = max(turn(o, 1.0) for o in by_step["turn_left"])
     right = max(turn(o, -1.0) for o in by_step["turn_right"])
-    nod = max((abs(o.pitch - pitch0) if (not o.aspect or o.aspect / aspect0 <= flat_nod) else 0.0) for o in by_step["nod"])
+    # day 4: the nod is the PEAK-TO-PEAK pitch range over the front baseline and the nod frames that look like a real
+    # head (not_flat_nod), so up-first, down-first and a head that settled a little off the baseline all count
+    nod_pitches = [0.0] + [o.pitch - pitch0 for o in by_step["nod"]
+                           if abs(o.pitch - pitch0) <= NOD_JUMP_MAX and not_flat_nod(o.pitch - pitch0, o.aspect, aspect0, flat_nod)]
+    nod = max(nod_pitches) - min(nod_pitches)
     detail = {"turn_left": round(left, 3), "turn_right": round(right, 3), "nod": round(nod, 3)}
     pose_score = float(min(1.0, max(0.0, min(left / yaw_min, right / yaw_min, nod / nod_min)) / 1.5))
     if left < yaw_min or right < yaw_min or nod < nod_min:

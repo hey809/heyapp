@@ -115,10 +115,10 @@ def test_different_dob_fails_with_the_contract_reason(client, fake):
     h = _enrolled(client, fake, "+916171000012")
     fake.id = _id_result(dob=date(1990, 5, 18))
     out = _id(client, h).json()
-    assert (out["status"], out["reason"], out["dob_match"]) == ("failed", "Date of birth doesn't match your profile", {"result": "mismatch"})
+    assert (out["status"], out["reason"], out["dob_match"]) == ("failed", decide.DOB_MISMATCH, {"result": "mismatch"})
     assert _me(client, h)["id_verified"] is False
     st = client.get("/api/verify/status", headers=h).json()
-    assert st["id"] == "failed" and _state(client, h).id_reason == "Date of birth doesn't match your profile"
+    assert st["id"] == "failed" and _state(client, h).id_reason == decide.DOB_MISMATCH
     # the person corrects the profile and tries again
     client.patch("/api/me", json={"dob": "1990-05-18"}, headers=h)
     assert _id(client, h).json()["status"] == "verified"
@@ -146,7 +146,7 @@ def test_aadhaar_with_only_a_year_of_birth(client, fake):
     h2 = _enrolled(client, fake, "+916171000015")
     fake.id = _id_result(dob=None, dob_year=1991, doc_type="aadhaar", country="IND", mrz=None)
     out = _id(client, h2, "aadhaar").json()
-    assert (out["status"], out["reason"], out["dob_match"]["result"]) == ("failed", "Date of birth doesn't match your profile", "mismatch")
+    assert (out["status"], out["reason"], out["dob_match"]["result"]) == ("failed", decide.DOB_MISMATCH, "mismatch")
 
 
 def test_other_failures_keep_their_own_reason(client, fake):
@@ -262,7 +262,7 @@ def test_another_id_must_pass_name_face_and_dob_or_the_earlier_result_stands(cli
     assert _id(client, a).json()["status"] == "verified"
     fake.id = _id_result(doc_fingerprint="c9" * 32, dob=date(1985, 1, 1), doc_type="driving_licence")
     out = _id(client, a).json()
-    assert (out["status"], out["reason"]) == ("failed", "Date of birth doesn't match your profile")
+    assert (out["status"], out["reason"]) == ("failed", decide.DOB_MISMATCH)
     st = _state(client, a)
     assert (st.id_status, st.doc_fingerprint, st.doc_type) == ("verified", "b8" * 32, "passport") and _me(client, a)["id_verified"] is True
 

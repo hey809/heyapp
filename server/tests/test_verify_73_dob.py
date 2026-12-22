@@ -40,8 +40,10 @@ def test_a_birth_date_that_could_not_be_read_is_a_retry_not_a_verification():
 
 def test_a_card_in_the_review_band_with_no_readable_birth_date_is_a_retry_too():
     """Nothing can be verified without a birth date, so there is nothing for an operator to decide either."""
-    sig = full(name="partial", face=0.39, integrity="guess", expiry="unknown", number=False, sharpness=40.0)
-    assert decide.REVIEW_FLOOR <= decide.decide(sig).why["total"] < decide.VERIFY_AT
+    # day 4: a partial name is a failure of its own now, so the weakest card that still reaches a decision is a
+    # matching name with a face just over the floor on an unlabelled read
+    sig = full(face=0.31, integrity="guess", expiry="unknown", number=False, sharpness=40.0)
+    assert decide.decide(dict(sig, dob="unchecked")).status == "verified"
     assert decide.decide(dict(sig, dob="unknown")).status == "retry"
     assert decide.decide(dict(full(), dup_face=True, dob="unknown")).status == "retry"  # before a duplicate face
 
@@ -54,19 +56,23 @@ def test_a_birth_date_not_yet_compared_is_still_no_evidence():
 
 
 def test_every_hard_fail_still_wins_over_an_unreadable_birth_date():
-    for key, value, reason in (("expiry", "expired", "This ID has expired"), ("name", "mismatch", "Name doesn't match your profile"),
-                               ("face", 0.1, "Face doesn't match your ID"), ("id_taken", True, "This ID is already linked to another account"),
+    for key, value, reason in (("expiry", "expired", "This ID has expired"), ("name", "mismatch", decide.NAME_REASON),
+                               ("name", "partial", decide.NAME_PARTIAL_REASON),
+                               ("face", 0.1, decide.FACE_REASON), ("id_taken", True, "This ID is already linked to another account"),
                                ("relative_only", True, pipeline.RELATIVE_REASON)):
         d = decide.decide(full(dob="unknown", **{key: value}))
         assert (d.status, d.reason) == ("failed", reason), key
 
 
-def test_a_card_with_nothing_on_it_is_still_a_failure_not_a_retry():
-    """Below the review floor the answer is about the card, not about one field: "Couldn't match this ID to you"."""
-    sig = decide.signals(name="partial", face=None, face_found=False, integrity="guess", expiry="unknown",
+def test_a_card_with_nothing_on_it_asks_for_the_photo_again():
+    """Day 4: the name must match, so a card on which no name could be read is a retry ("take a sharper photo"),
+    before anything is said about its birth date; a partial name read on it is a failure on the name."""
+    sig = decide.signals(name="unreadable", face=None, face_found=False, integrity="guess", expiry="unknown",
                          dob="unknown", number=False, sharpness=40.0)
     d = decide.decide(sig)
-    assert (d.status, d.reason) == ("failed", decide.WEAK_REASON) and d.why["total"] < decide.REVIEW_FLOOR
+    assert (d.status, d.reason) == ("retry", decide.NAME_UNREAD) and d.why["total"] < decide.REVIEW_FLOOR
+    d = decide.decide(dict(sig, name="partial"))
+    assert (d.status, d.reason) == ("failed", decide.NAME_PARTIAL_REASON)
 
 
 def test_an_agreeing_birth_date_still_verifies():

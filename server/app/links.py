@@ -77,7 +77,7 @@ def parse_target(url: str) -> Target:
     if scheme not in ("http", "https"):
         raise Refused("Only http and https links can be checked.")
     if parts.username is not None or parts.password is not None or "@" in parts.netloc:
-        raise Refused("The link hides a user name before the address (@) — Hey won't visit it.")
+        raise Refused("The link hides a user name before the address (@), so Hey won't visit it.")
     host = (parts.hostname or "").rstrip(".")
     if not host:
         raise Refused("That doesn't look like a valid link.")
@@ -89,10 +89,10 @@ def parse_target(url: str) -> Target:
         except UnicodeError:
             raise Refused("The address has characters Hey can't check.") from None
         if host == "localhost" or host.endswith((".localhost", ".local", ".internal", ".home.arpa")) or "." not in host:
-            raise Refused(f"{host} is a local network name — Hey won't visit it.")
+            raise Refused(f"{host} is a local network name, so Hey won't visit it.")
         last = host.rsplit(".", 1)[-1]
         if last.isdigit() or last.startswith("0x"):  # 2130706433, 0x7f.1, 0177.0.0.1 … (legacy numeric IPv4 forms)
-            raise Refused("The address is written in an unusual numeric form — Hey won't visit it.")
+            raise Refused("The address is written in an unusual numeric form, so Hey won't visit it.")
     port = port or (443 if scheme == "https" else 80)
     if port not in ALLOWED_PORTS:
         raise Refused(f"Hey only checks links on the usual web ports (not {port}).")
@@ -153,7 +153,7 @@ async def _vetted_ip(target: Target) -> str:
         except ValueError:
             raise Refused(f"{target.host} has an address Hey can't check.") from None
         if not ip_allowed(ip):
-            raise Refused(f"{target.host} points to a private or local network address — Hey won't visit it.")
+            raise Refused(f"{target.host} points to a private or local network address, so Hey won't visit it.")
     return ips[0]
 
 

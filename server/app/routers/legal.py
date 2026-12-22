@@ -40,8 +40,8 @@ api_router = APIRouter(prefix="/api/legal", tags=["legal"])
 # A date, YYYY-MM-DD. Bump the page's entry whenever its wording changes; every app then shows its re-consent screen
 # once. tests/test_store_80.py::test_a_legal_page_cannot_change_without_a_new_version enforces the pairing.
 LEGAL_VERSIONS: dict[str, str] = {
-    "privacy": "2026-12-20",
-    "terms": "2026-12-20",
+    "privacy": "2026-12-22",
+    "terms": "2026-12-22",
 }
 
 # ---- the numbers the pages print ----------------------------------------------------------------------------------
@@ -134,7 +134,7 @@ class _Operator:
                 f"deletion request is carried out within <strong>{DELETE_DAYS} days</strong>. Data stays in a "
                 f"database backup until that backup is overwritten, so a backup kept longer than "
                 f"{DELETE_DAYS} days breaks the promise. Shorten the backup window, or change the promise on both "
-                "pages — do not leave it as it is."
+                "pages. Do not leave it as it is."
             ]
         return []
 
@@ -167,7 +167,7 @@ def _page(title: str, current: str, body: str, op: _Operator) -> HTMLResponse:
         parts += op.problems
         notes = "".join(f"<p>{p}</p>" for p in parts)
         todo = (
-            '<div class="todo"><strong>TODO — this page is not ready to publish.</strong>'
+            '<div class="todo"><strong>TODO: this page is not ready to publish.</strong>'
             f"{notes}<p>Fix this and restart the server before submitting the app to a store.</p></div>"
         )
     html = f"""<!doctype html>
@@ -189,7 +189,7 @@ def _page(title: str, current: str, body: str, op: _Operator) -> HTMLResponse:
 def _privacy_body(op: _Operator) -> str:
     return f"""
 <h1>Privacy policy</h1>
-<p class="meta">Version {LEGAL_VERSIONS["privacy"]} — this is the version the Hey app records when you tick
+<p class="meta">Version {LEGAL_VERSIONS["privacy"]}. This is the version the Hey app records when you tick
 “I agree to the Terms and Privacy Policy”.</p>
 
 <p>Hey is a private messenger. Your messages, photos, files, voice notes and videos are <strong>end-to-end
@@ -211,13 +211,13 @@ We would rather you trusted a smaller claim you can check than a bigger one you 
 <ul>
 <li><strong>The contents of your messages.</strong> Text, photos, files, voice notes, videos and the names and
 captions you send with them are encrypted on your device for each device of each recipient. The server holds sealed
-envelopes and <strong>cannot read</strong> them, cannot search them and cannot hand them to anyone in readable form —
+envelopes and <strong>cannot read</strong> them, cannot search them and cannot hand them to anyone in readable form:
 not to an advertiser, not to the operator, not to a court. The one exception is a message a person chooses to
 include in a <a href="#reports">report</a>, which their own device sends us in readable form.</li>
 <li><strong>What is said or shown in a call.</strong> The audio and video of a call go directly between the two
 devices, or through a relay (TURN) server that only forwards encrypted packets. They <strong>never pass through the
 Hey server</strong> and are never recorded. Two honest limits. First, the server does know <em>that</em> you and the
-other person had a call — see the call log below. Second, to set the call up the two phones have to swap connection
+other person had a call (see the call log below). Second, to set the call up the two phones have to swap connection
 details, and <strong>the server does pass the two phones the connection details</strong> they use to agree their
 encryption keys. For a chat you can check that nobody got in the middle, by comparing the code on the chat's Line
 page (the pair alias); <strong>a call has no such code you can compare</strong>. So a call is private from everyone except, in theory, a
@@ -226,7 +226,7 @@ and because a chat is the stronger promise of the two.</li>
 <li><strong>Who is in a group.</strong> Group messages are end-to-end encrypted to the group's members, but the member
 list itself comes from the server and is not yet signed, so a Hey server that had been changed to attack it could add
 a hidden recipient to a group. Comparing codes protects one-to-one chats, not group membership.</li>
-<li><strong>Your face, from the face template.</strong> If you verify, we keep a <em>template</em> —
+<li><strong>Your face, from the face template.</strong> If you verify, we keep a <em>template</em>:
 {TEMPLATE_NUMBERS} numbers worked out from your face. It is not a photograph, we never keep the camera frames it was
 worked out from, and Hey has no feature that turns a template back into a picture. We will not tell you it is
 impossible: researchers have shown that <strong>a rough, blurry likeness</strong> can sometimes be rebuilt from
@@ -241,7 +241,7 @@ the keyed fingerprint below.</li>
 <strong>place locks</strong>, which let you lock a chat so that it opens only near a place you chose. If you use
 it, the app asks your permission first. The place you chose is kept on your phone, encrypted, and the check
 (“am I near enough?”) is done on your phone. <strong>Your location never leaves your phone</strong>: it is not sent
-to the Hey server, and the server has nowhere to put it — there is no location field anywhere in what the apps can
+to the Hey server, and the server has nowhere to put it: there is no location field anywhere in what the apps can
 send us. If you never set a place lock, the app never asks for your location at all, and if you say no, everything
 else in Hey works as usual. Apart from that, the server sees two things that are close to a location: the
 <em>country</em> your connection appears to come from, which is used to pre-fill the dialling code on the sign-in
@@ -251,74 +251,74 @@ can see.</li>
 
 <h2>What the server stores</h2>
 <ul>
-<li><strong>Phone number</strong> — to create your account and sign you in with a one-time code. It is never shown to
+<li><strong>Phone number</strong>: to create your account and sign you in with a one-time code. It is never shown to
 other people and can't be searched.</li>
-<li><strong>Profile</strong> — the name, <strong>@username</strong>, photo, headline, bio, company, job title,
+<li><strong>Profile</strong>: the name, <strong>@username</strong>, photo, headline, bio, company, job title,
 location and website you choose to add, your invite code (and whether it is switched on), and your settings (read
 receipts, appearing in search, who can see your photo, last seen and about, emergency wipe). Your profile can be seen
 by other signed-in Hey users, unless you make your account private (then it doesn't appear in search).</li>
-<li><strong>Date of birth</strong> — the date you enter on your profile. It is private: it is
+<li><strong>Date of birth</strong>: the date you enter on your profile. It is private: it is
 <strong>never shown to other people</strong>, not on your profile, not in search, not to your contacts. We use it to
 check that you are at least {MIN_AGE} (a younger date is refused) and, if you verify an ID, to compare it with the
 date of birth on that ID. You can correct it in the app; changing it after an ID was verified removes the verified badge until
 you verify again.</li>
-<li><strong>The terms you accepted</strong> — which version of these terms you accepted and when
+<li><strong>The terms you accepted</strong>: which version of these terms you accepted and when
 (version {LEGAL_VERSIONS["terms"]} today). When we publish a new version the app asks you to agree again.</li>
-<li><strong>Verification</strong> — only if you choose to verify, and only after you agree: an encrypted face template
+<li><strong>Verification</strong>: only if you choose to verify, and only after you agree: an encrypted face template
 and the result of your ID check. See <a href="#verification">Face and ID verification</a> below.</li>
-<li><strong>Connections</strong> — connection requests, the people you are connected with, the private code of each
+<li><strong>Connections</strong>: connection requests, the people you are connected with, the private code of each
 connection, the permissions you set for each person, and the people you block.</li>
-<li><strong>Groups and communities</strong> — their names, descriptions and photos, who is a member or admin, and short
+<li><strong>Groups and communities</strong>: their names, descriptions and photos, who is a member or admin, and short
 notices such as “joined” or “left”. These are not end-to-end encrypted.</li>
-<li><strong>Encrypted messages</strong> — one sealed envelope per receiving device and encrypted file uploads. We cannot
+<li><strong>Encrypted messages</strong>: one sealed envelope per receiving device and encrypted file uploads. We cannot
 read them. To deliver them the server necessarily knows <em>metadata</em>: who sent a message to whom (or to which group),
 when, its type (text, photo, file, voice, video), the size of files, the name and duration given with an upload, and
 whether it was read, opened, pinned, scheduled or deleted. It can also tell <strong>roughly how long each message
 is</strong>: a sealed message is about the size of what is inside it, and this version of Hey does not pad short
 messages to hide that.</li>
-<li><strong>Calls</strong> — a call log: who called whom, voice or video, when it started, was answered and ended, and how
+<li><strong>Calls</strong>: a call log of who called whom, voice or video, when it started, was answered and ended, and how
 it ended. The call itself goes directly between the two devices (or through a relay server) and is encrypted; it is
 never recorded.</li>
-<li><strong>Devices</strong> — for your phone and each linked browser: a name (such as “Chrome on Windows”),
+<li><strong>Devices</strong>: for your phone and each linked browser: a name (such as “Chrome on Windows”),
 <strong>public encryption keys</strong>, when it was added and last seen, and its push notification tokens.</li>
-<li><strong>Push notifications</strong> — the token your phone's operating system gives the app for notifications. A
-message notification that our server sends says only “Hey — New message”: it carries <strong>no message text and
+<li><strong>Push notifications</strong>: the token your phone's operating system gives the app for notifications. A
+message notification that our server sends says only “Hey” and “New message”: it carries <strong>no message text and
 no sender</strong>. It does carry a scrambled code for the chat, so your phone can stack one chat's notifications
 together, and the number of chats with something unread. Neither can be read back into a name or a number by the
 company delivering it. <strong>By default a notification does not say who it is from.</strong> If you choose to, you
 can turn on <em>Notification previews</em> in the app's settings; then the Hey app on your phone adds the sender's
 name to the notifications it shows. That name is filled in on your phone, from what the app already knows about the
-chat — it is not in what our server sends, and Apple and Google never carry it. A notification never shows what a message says. An
+chat. It is not in what our server sends, and Apple and Google never carry it. A notification never shows what a message says. An
 incoming-call notification is different: it carries <strong>the caller's display name, the caller's account id and a
 call reference</strong>, because your phone's call screen has to show who is calling before you answer.</li>
-<li id="reports"><strong>Reports</strong> — when you report someone, the reason, your note, the messages you chose to
+<li id="reports"><strong>Reports</strong>: when you report someone, the reason, your note, the messages you chose to
 include, and what their profile or the group looked like at the time. Because messages are end-to-end encrypted,
 reporting is the only way the operator ever sees message text, and only the messages the reporter discloses.</li>
-<li><strong>View-once photos closed by a camera or a screenshot</strong> — see
+<li><strong>View-once photos closed by a camera or a screenshot</strong>: see
 <a href="#viewonce">View-once photos</a> below: for such a message we store that it was closed and which of the two
 reasons it was.</li>
-<li><strong>Operator decisions</strong> — <strong>every decision the operator makes</strong> about a verification on
+<li><strong>Operator decisions</strong>: <strong>every decision the operator makes</strong> about a verification on
 the review site is written to an audit trail: when, what was done (signed in, approved, rejected, deleted the
-verification data), which account it was about, the reason typed, and the IP address it was done from — the
-operator's, or, for an identity recovery, your own, because there it is you who made the decision. It holds nothing
-from a document — no name from an ID, no number, no image. It is kept after the account is gone, which is the point
+verification data), which account it was about, the reason typed, and the IP address it was done from (the
+operator's, or, for an identity recovery, your own, because there it is you who made the decision). It holds nothing
+from a document: no name from an ID, no number, no image. It is kept after the account is gone, which is the point
 of an audit trail, and we do not delete it on a schedule today. If you ask us what is in it about you, we will tell
 you.</li>
-<li><strong>Activity</strong> — when you were last online, and when you last sent a message (for the emergency wipe),
+<li><strong>Activity</strong>: when you were last online, and when you last sent a message (for the emergency wipe),
 and how many verification checks you have tried today (for the daily limit). Whether you are online right now and
 your position in a group's Fun Room are kept in memory only, never stored.</li>
-<li><strong>Server logs</strong> — the server logs errors and warnings to keep the service running and secure. Set up
+<li><strong>Server logs</strong>: the server logs errors and warnings to keep the service running and secure. Set up
 the way we recommend, it does <strong>not</strong> keep a line for every request. If an operator turns that request
-log on, each line holds an IP address, a time and the address requested on the server — and some of those addresses
+log on, each line holds an IP address, a time and the address requested on the server, and some of those addresses
 contain an account id. Logs never contain message content.</li>
 </ul>
 <p>When you use “Reveal real destination” on a link, the server visits that link for you and tells you where it leads;
 it doesn't keep the link.</p>
 <p><strong>Your profile photo and a group's photo are not end-to-end encrypted.</strong> Other people's apps have to
 be able to fetch and show them, so the server stores them as ordinary image files and can open them. Everything you
-send <em>inside a chat</em> — including photos — is sealed and cannot be opened by the server. If you would rather we
+send <em>inside a chat</em>, including photos, is sealed and cannot be opened by the server. If you would rather we
 could not see a picture of you at all, don't set a profile photo. You can also set your profile photo to
-<strong>“nobody”</strong>, and then the server will not hand it to another person's app at all — not on your profile,
+<strong>“nobody”</strong>, and then the server will not hand it to another person's app at all: not on your profile,
 not in a search result, not in a group's member list, and not to anyone who asks for the image directly.</p>
 
 <h2 id="viewonce">View-once photos, cameras and screenshots</h2>
@@ -328,14 +328,14 @@ phone pointed at the screen.</p>
 <ul>
 <li><strong>That decision is made on that phone.</strong> The camera frames are examined by the app on the device
 that is viewing the photo and are thrown away immediately: <strong>no picture of you and nothing from your camera is
-sent</strong> to the Hey server or to anyone else — not to us, not to the sender.</li>
+sent</strong> to the Hey server or to anyone else: not to us, not to the sender.</li>
 <li><strong>What is sent is a flag.</strong> If the app closes the photo, it tells the server
 <strong>only that the photo was closed</strong> and which of the two reasons it was (“camera” or “screenshot”). The
 sender sees a line in the chat saying the photo was closed for that reason. Nothing is written to the viewer's
 account: no mark, no strike, no ban.</li>
 <li><strong>It is a courtesy, not a guarantee, and we want to be exact about why.</strong> A photo on a screen can
-always be photographed by some other means. And “view once” is something <strong>the Hey apps do</strong> — they
-open the photo once and then destroy it — not something the encryption itself can force. The encryption protects the
+always be photographed by some other means. And “view once” is something <strong>the Hey apps do</strong> (they
+open the photo once and then destroy it), not something the encryption itself can force. The encryption protects the
 <em>contents</em> of your photo, which stays unreadable to us either way. It does not stand guard over how the
 receiving app chooses to show it. So treat “view once” as a way of saying what you intend, which the app helps with,
 and not as a lock. Send view-once photos only to people you trust.</li>
@@ -344,19 +344,19 @@ and not as a lock. Send view-once photos only to people you trust.</li>
 <h2 id="verification">Face and ID verification (biometric data)</h2>
 <p><strong>Verification is optional.</strong> You can use Hey without it; unverified accounts simply show no verified
 badge. Nothing described in this section happens until you tap “I agree” on the consent screen in the app
-(consent text version {CONSENT_VERSION}) — <strong>a separate agreement from these terms</strong>, which agreeing to
+(consent text version {CONSENT_VERSION}), <strong>a separate agreement from these terms</strong>, which agreeing to
 the terms does not give. Ticking the box on the sign-in screen does not let us take a single camera frame. The
 checks run on the Hey server itself, with software we host: your face and your ID are <strong>not</strong> sent to
 any other company.</p>
 <div class="box"><strong>Your face data in four lines.</strong> We turn a few camera frames into
 {TEMPLATE_NUMBERS} numbers and throw the frames away. We keep those numbers, encrypted, to check it is still you
 later. We never use them for anything else and never give them to anyone. You can have them deleted at any time, by
-deleting your account or by writing to {op.email} — and your account carries on without a badge.</div>
+deleting your account or by writing to {op.email}, and your account carries on without a badge.</div>
 <ul>
 <li><strong>What we process.</strong> A few camera frames of your face while you follow on-screen prompts (to check
 that a live person is present), and a photo of the front (and, if needed, the back) of an identity document: an
 Aadhaar card, a passport, a national ID card or a driving licence.</li>
-<li><strong>What we do with it.</strong> From the frames we work out a <em>face template</em> —
+<li><strong>What we do with it.</strong> From the frames we work out a <em>face template</em>:
 {TEMPLATE_NUMBERS} numbers that describe your face. This is <strong>biometric data</strong>, and in several places
 the law treats it as a special kind of personal data. We read your document (its machine-readable zone, its QR code,
 or its printed text), compare the name on it with the name on your profile, compare the date of birth on it with the
@@ -367,15 +367,15 @@ turned back into your number <strong>without that secret key</strong>. We should
 means: the key is the protection, not the maths. Anyone holding the key could test a guessed number against the
 fingerprint. The key lives in the server's settings file, never in the database and never in a database backup. To
 notice one person opening several verified accounts, we also compare your face template with the templates of other
-accounts; if the same face is found, a person at Hey reviews the check — you are never blocked automatically.</li>
+accounts; if the same face is found, a person at Hey reviews the check. You are never blocked automatically.</li>
 <li><strong>What we keep.</strong> The face template, <strong>encrypted with a key that is kept apart from the
 database</strong>; <strong>the name on your ID</strong>; the document type and issuing country; its expiry date;
 whether the checks passed and their scores, and which rule decided; the times of the checks; the version of the
 consent you gave and when; at most the last four characters of the document number; the keyed fingerprint of the
 document number; and whether the date of birth on the ID agreed with your profile.</li>
 <li><strong>What we never keep.</strong> The camera frames and the photos of your ID are deleted as soon as the check
-has answered — with one exception (next point). We never store your Aadhaar number or any other full document number
-— only the keyed fingerprint described above — and the date of birth read from your ID is only compared with the
+has answered, with one exception (next point). We never store your Aadhaar number or any other full document number
+(only the keyed fingerprint described above), and the date of birth read from your ID is only compared with the
 one on your profile, not stored a second time.</li>
 <li><strong>Manual review.</strong> If the automatic check is unsure (for example the name matches only partly), the
 photos of your ID are kept <strong>encrypted for at most {REVIEW_DAYS} days</strong> so that the operator can look at
@@ -385,11 +385,11 @@ latest, whether anyone has looked or not. Every such decision goes into the audi
 older account, on a number you no longer use. If your face, your name and your date of birth all match that account,
 we offer you its number with <strong>most of the digits hidden</strong> (for example +91••••1234) and the date it was
 created, so that you can recognise it. <strong>Nothing happens unless you type DELETE</strong> to confirm: then that
-account and everything in it — its chats, messages, groups, connections and files — is <strong>deleted for good</strong>,
+account and everything in it (its chats, messages, groups, connections and files) is <strong>deleted for good</strong>,
 and this account becomes the verified one. There is no undo and no way to get it back. The offer
 <strong>expires after {RECOVER_MINUTES} minutes</strong> and can be used once. If anything does not match, we only tell you that the
 document is already linked to another account, and <strong>nothing about that account</strong>. We keep a record that
-an account was deleted this way — when, which account, and the IP address the deletion was confirmed from — in the
+an account was deleted this way (when, which account, and the IP address the deletion was confirmed from) in the
 operator audit trail described above, which has no end date today.</li>
 <li><strong>Aadhaar.</strong> We only use <em>offline</em> verification: the signed QR code printed on your Aadhaar, or
 the printed text. We do not contact UIDAI, do not use Aadhaar authentication or e-KYC, and do not store or share your
@@ -398,9 +398,9 @@ Aadhaar number. You may use a different document instead.</li>
 name matches an ID, and to re-check that it is still you (for example when you sign in on a new phone or open a chat
 that asks for a face check). The legal basis is your <strong>explicit consent</strong>. We do not use face data for
 anything else: no advertising, no profiling, no training of models, no sale or sharing, and no looking up who a
-face belongs to — the only comparison between accounts is the duplicate-account check described above.</li>
-<li><strong>How long.</strong> Until you delete your account, or until you ask us to delete your verification data
-— and in any case no longer than <strong>{RETENTION_YEARS} years after you last used Hey</strong>. That last limit is
+face belongs to. The only comparison between accounts is the duplicate-account check described above.</li>
+<li><strong>How long.</strong> Until you delete your account, or until you ask us to delete your verification data,
+and in any case no longer than <strong>{RETENTION_YEARS} years after you last used Hey</strong>. That last limit is
 not a promise we have to remember to keep: the server checks every half minute and deletes the verification data of
 anyone it has not seen for {RETENTION_YEARS} years, on its own.</li>
 <li id="withdraw"><strong>Withdrawing consent.</strong> You can withdraw your consent at any time, and you do not
@@ -408,7 +408,7 @@ have to give up your account to do it. Two ways:
 <ul>
 <li><strong>Keep the account.</strong> Write to {op.email} and ask us to delete your verification data. We delete the
 face template, the ID check result, the record of your consent and any ID photos still waiting for review.
-<strong>Your account stays and simply becomes unverified</strong> — you keep your chats, your groups and your
+<strong>Your account stays and simply becomes unverified</strong>: you keep your chats, your groups and your
 @username, you only lose the badge. You can verify again later if you want to.</li>
 <li><strong>Delete the account</strong> in the app. That deletes the verification data with everything else.</li>
 </ul>
@@ -426,31 +426,31 @@ law. We don't use your data for advertising, profiling or training, and we don't
 
 <h2>Who else receives data</h2>
 <ul>
-<li><strong>Twilio</strong>, our SMS provider (if the operator has set one up) — your phone number, so that it can
+<li><strong>Twilio</strong>, our SMS provider (if the operator has set one up): your phone number, so that it can
 text you a sign-in code. <strong>Twilio makes the code, sends it and holds it</strong>; the Hey server never sees it
 and never stores it, and asks Twilio whether the code you typed was right. Twilio is a company in the United States,
 so your phone number goes there to be texted.</li>
-<li><strong>Apple's push service</strong> — on an iPhone, your push token and the notifications described above go
-through Apple (APNs), to wake your phone. Apple sees the token, the words “Hey — New message”, the scrambled chat code
-and the unread count — and, for a call, the caller's display name and account id. Apple is a company in the United
+<li><strong>Apple's push service</strong>: on an iPhone, your push token and the notifications described above go
+through Apple (APNs), to wake your phone. Apple sees the token, the words “Hey” and “New message”, the scrambled chat code
+and the unread count, and, for a call, the caller's display name and account id. Apple is a company in the United
 States.</li>
-<li><strong>Google's push service</strong> — on an Android phone where Hey's notifications are set up, your push token
+<li><strong>Google's push service</strong>: on an Android phone where Hey's notifications are set up, your push token
 and the notifications described above go through Google (Firebase Cloud Messaging), to wake your phone. Google sees the
-token, the words “New message”, the scrambled chat code and the unread count — and, for a call, the caller's display
-name and account id — plus the identifier and app version that Google's own Firebase software on your phone sends to
+token, the words “New message”, the scrambled chat code and the unread count, and, for a call, the caller's display
+name and account id, plus the identifier and app version that Google's own Firebase software on your phone sends to
 make delivery work. Google is a company in the United States.</li>
-<li><strong>Network and hosting providers</strong> — the companies that host the server or carry its traffic (for
+<li><strong>Network and hosting providers</strong>: the companies that host the server or carry its traffic (for
 example a cloud provider or Cloudflare). They handle encrypted connections and envelopes on our behalf.
 <strong>Cloudflare deserves a plain word.</strong> When Hey runs behind Cloudflare, Cloudflare is where the secure
 (HTTPS) connection from your phone ends, before the traffic is passed on to our server. That means Cloudflare can see
 what any web server would see: your IP address, which addresses on our server your app talks to and when, and the
-information your app sends to sign in — <strong>including your phone number</strong>. It cannot see your messages,
+information your app sends to sign in, <strong>including your phone number</strong>. It cannot see your messages,
 which are still sealed when they pass through. Cloudflare keeps its own technical records under its own privacy
 policy and retention rules, which we do not control.</li>
-<li><strong>Call connection servers</strong> — to connect a call your device contacts a STUN/TURN server, which sees
+<li><strong>Call connection servers</strong>: to connect a call your device contacts a STUN/TURN server, which sees
 your IP address (by default a public STUN service operated by Google). The person you call also learns your IP address,
 as with any direct call.</li>
-<li><strong>Authorities</strong> — only when the law requires it. We can only ever hand over what the server has; we
+<li><strong>Authorities</strong>: only when the law requires it. We can only ever hand over what the server has; we
 cannot decrypt messages.</li>
 </ul>
 <p>We never sell, rent or trade personal data.</p>
@@ -463,11 +463,11 @@ opened (its file is deleted), or by the <strong>emergency wipe</strong> (after t
 sending, all your chats are deleted everywhere and you are signed out). Scheduled messages wait, encrypted, until their
 time.</li>
 <li>Your account and everything else stays until you delete your account.</li>
-<li>Verification data: see <a href="#verification">Face and ID verification</a> — camera frames and ID photos are
+<li>Verification data: see <a href="#verification">Face and ID verification</a>. Camera frames and ID photos are
 not kept (ID photos under manual review: encrypted, at most {REVIEW_DAYS} days); the encrypted face template and the
 result of the ID check stay until you delete your account or ask us to delete them, and in any case no longer than
 {RETENTION_YEARS} years after you last used Hey.</li>
-<li><strong>Deleting your account</strong> (in the app, or by writing to us — see
+<li><strong>Deleting your account</strong> (in the app, or by writing to us; see
 <a href="/legal/delete-account">Delete your account</a>) immediately and permanently removes your account, profile,
 photos, your face template and ID check result (and any ID photos awaiting review), connections, requests, blocks,
 messages you sent or received, your messages in groups, call log, devices and push tokens. Groups you were in continue
@@ -486,9 +486,9 @@ how the operator runs the server. Ask us and we will tell you what this server k
 <li>See and edit your profile in the app; make your account private; choose who sees your photo, last seen and about;
 turn read receipts off; set disappearing messages and the emergency wipe; remove linked devices; block and report
 people.</li>
-<li><a href="/legal/delete-account">Delete your account</a> at any time in the app — no need to contact us. This also
+<li><a href="/legal/delete-account">Delete your account</a> at any time in the app, with no need to contact us. This also
 deletes your face template and everything else from verification.</li>
-<li><strong>Delete only your verification data</strong> and keep the account — see
+<li><strong>Delete only your verification data</strong> and keep the account: see
 <a href="#withdraw">Withdrawing consent</a>.</li>
 <li>Depending on where you live you may have the right to see the data we hold about you, correct it, delete it, get
 a copy of it, object to or restrict what we do with it, and complain to a data-protection authority. Write to
@@ -517,7 +517,7 @@ that part does not depend on our good behaviour. Everything else here does, and 
 
 <h2>Younger people</h2>
 <p>You must be at least {MIN_AGE} to use Hey. Where your country sets a higher age for using a service like this
-without a parent's permission, that higher age applies to you — <strong>some countries set a higher age than
+without a parent's permission, that higher age applies to you. <strong>Some countries set a higher age than
 {MIN_AGE}</strong>, and a few set it as high as 18. The app asks for your date of birth while you set up your profile
 and refuses a date that makes you younger than {MIN_AGE}. We check the date you give us; we have no way to check it is
 true.</p>
@@ -525,7 +525,7 @@ true.</p>
 write to {op.email} and we will look into it and delete the account.</p>
 
 <h2>Changes</h2>
-<p>If this policy changes we give it a new version — the date at the top — and the app asks you to agree again before
+<p>If this policy changes we give it a new version (the date at the top) and the app asks you to agree again before
 you carry on. Your app can always read the current version at <code>/api/legal/version</code>.</p>
 """
 
@@ -533,7 +533,7 @@ you carry on. Your app can always read the current version at <code>/api/legal/v
 def _terms_body(op: _Operator) -> str:
     return f"""
 <h1>Terms of use</h1>
-<p class="meta">Version {LEGAL_VERSIONS["terms"]} — this is the version the Hey app records when you tick
+<p class="meta">Version {LEGAL_VERSIONS["terms"]}. This is the version the Hey app records when you tick
 “I agree to the Terms and Privacy Policy”.</p>
 
 <p>These terms are an agreement between you and {op.company} (“we”), the operator of this Hey service. By ticking the
@@ -571,14 +571,14 @@ accounts can't sign in. If we suspend your account we will tell you that it has 
 in; write to {op.email} to ask why, or if you think we got it wrong.</p>
 
 <h2>Your content</h2>
-<p>You own what you send. You give us only the permission needed to store and deliver it — and since messages are
+<p>You own what you send. You give us only the permission needed to store and deliver it, and since messages are
 encrypted, all we handle is the sealed envelope. Profile details and group names are visible to other users, so only
 post what you are entitled to share.</p>
 
 <h2>Verification, your face and your ID</h2>
 <ul>
 <li><strong>Verification is optional.</strong> Hey works without it; an unverified account simply shows no badge. It
-has its own consent screen in the app, which you must agree to separately — <strong>accepting these terms does not
+has its own consent screen in the app, which you must agree to separately: <strong>accepting these terms does not
 agree to it</strong>, and agreeing to it does not accept these terms. You can take that agreement back at any time
 without giving up your account: see <a href="/legal/privacy#withdraw">Withdrawing consent</a>.</li>
 <li>Verify only your own face and your own document. Using someone else's document, or a picture of a picture, is a
@@ -588,14 +588,14 @@ breach of these terms and we may suspend the account.</li>
 to look at it.</li>
 <li><strong>Recovering an older account.</strong> If your document is already on another Hey account and your face,
 name and date of birth all match it, we offer to move your verification to the account you are using now. If you
-confirm, the older account and everything in it — chats, messages, groups, connections and files — is
+confirm, the older account and everything in it (chats, messages, groups, connections and files) is
 <strong>deleted for good</strong>. We show you the older account's number with most of the digits hidden and ask you
 to type DELETE first. There is no undo. Do not confirm unless you are sure the older account is yours.</li>
 </ul>
 
 <h2>View-once photos</h2>
 <p>A view-once photo is deleted once it is opened, and the app tries to close it if it detects a screenshot or a
-camera pointed at the screen — a check made on the viewer's own phone, which sends us no image. We
+camera pointed at the screen. That check is made on the viewer's own phone, which sends us no image. We
 <strong>cannot promise that a view-once photo</strong>, or a disappearing message, is never copied: a screen can be
 photographed by other means. Send them only to people you trust, and do not treat them as a security guarantee.</p>
 
@@ -609,7 +609,7 @@ off in your phone's settings at any time.</p>
 <h2>The service</h2>
 <ul>
 <li>Hey is provided “as is”. We work to keep it running and secure but can't promise it will always be available or
-error-free. Keep copies of anything important: deleted, disappearing and wiped messages can't be recovered — not even
+error-free. Keep copies of anything important: deleted, disappearing and wiped messages can't be recovered, not even
 by us.</li>
 <li>To the extent the law allows, we are not liable for indirect or consequential losses, or for what other users send.
 Nothing in these terms limits rights you have under consumer law.</li>
@@ -622,7 +622,7 @@ reads the current version from <code>/api/legal/version</code>.</li>
 </ul>
 
 <h2>Contact</h2>
-<p>{op.company}, {op.address} — {op.email}.</p>
+<p>{op.company}, {op.address}. Email: {op.email}.</p>
 """
 
 
@@ -644,7 +644,7 @@ to read it.</p>
 <p>Your account is deleted immediately and permanently. Every device signed in to it is signed out at once.</p>
 <p>One detail, because it is the kind of thing a privacy policy should not round off. Your account and every record
 about it are removed in a single step, and the files you had uploaded are deleted in the same breath. If the server
-cannot remove a particular file at that exact moment — a file being downloaded at the time, for instance — that file
+cannot remove a particular file at that exact moment (a file being downloaded at the time, for instance), that file
 stays on the disk until it can be cleared away, which a tidying job running on the server does within the hour. For
 anything you sent in a chat that makes no practical difference:
 those files are encrypted, and the only keys were inside your messages, which are now gone, so nobody can open them
@@ -675,11 +675,11 @@ you were the only admin, the longest-standing member becomes admin. A group with
 everything in it.</li>
 <li><strong>Reports other people filed about you</strong> are kept so the operator can deal with them. Reports
 <em>you</em> filed are kept without your identity, so that evidence about someone else is not lost.</li>
-<li><strong>The operator's audit trail</strong> keeps the record of decisions already made about a verification — when,
+<li><strong>The operator's audit trail</strong> keeps the record of decisions already made about a verification: when,
 what and why. It holds no name from a document, no document number and no image.</li>
 <li><strong>Backups</strong> of the database are overwritten within {op.backup_days} days. Your data is gone from Hey
 itself straight away. It is gone from the backups as the old ones are overwritten, which takes at most
-{op.backup_days} days. Nobody can read a message out of a backup in any case — the envelopes in it are still
+{op.backup_days} days. Nobody can read a message out of a backup in any case: the envelopes in it are still
 sealed.</li>
 </ul>
 
@@ -694,7 +694,7 @@ us to reply to, and tell us:</p>
 <p>We will check that the number is yours before deleting anything. We will ask you to prove it, almost always by
 sending a <strong>one-time code</strong> to the number and asking you to quote it back, because the number is the
 only thing that proves a Hey account is yours. <strong>We cannot delete an account on the word of an email
-alone</strong> — if we did, anyone who learnt your email address could have your account deleted. If you cannot
+alone</strong>. If we did, anyone who learnt your email address could have your account deleted. If you cannot
 receive anything on that number any more, tell us, and we will work out together what else you can show us.</p>
 <p>Once we are satisfied, we delete the account and the data listed above within <strong>{DELETE_DAYS} days</strong>,
 and normally the same day. Database backups made before the deletion are overwritten within {op.backup_days} days,
@@ -703,7 +703,7 @@ which is inside that window. You do not need an account to ask, and we do not as
 <h2>Deleting only your verification data</h2>
 <p>If you want to keep your account but remove your face template and ID check result, write to {op.email} and ask for
 your verification data to be deleted. We delete the face template, the ID check result, the record of your consent and
-any ID photos still waiting for review. Your account stays and simply becomes unverified — you keep your chats, your
+any ID photos still waiting for review. Your account stays and simply becomes unverified: you keep your chats, your
 groups and your @username. You can verify again later. This is also how you withdraw your consent to the face check
 without losing anything else.</p>
 
@@ -722,7 +722,7 @@ def _support_body(op: _Operator) -> str:
 <p class="meta">We usually answer within one business day.</p>
 
 <div class="box"><strong>Contact us:</strong> {op.email}<br>Please don't send message contents unless you want us to
-see them — we can't read your chats, so we can only help with what you tell us.</div>
+see them. We can't read your chats, so we can only help with what you tell us.</div>
 
 <h2>Signing in</h2>
 <p>Enter your phone number with its country code and type the 6-digit code you receive by SMS. Codes expire after 10
@@ -736,7 +736,7 @@ connection at once and hides you from each other. Reports are reviewed within 24
 
 <h2>Notifications</h2>
 <p>Notifications never say what a message says. By default they say only “New message”, not who it is from. To see
-the sender's name, turn on <strong>Notification previews</strong> in the app's settings — the name is added on your
+the sender's name, turn on <strong>Notification previews</strong> in the app's settings. The name is added on your
 phone, not sent by our server. A call notification shows who is calling. If notifications don't arrive, check that
 notifications for Hey are allowed in your phone's settings. On Android, notifications reach you when Hey is closed
 only if this Hey service has notifications set up; otherwise open Hey to catch up.</p>
@@ -744,7 +744,7 @@ only if this Hey service has notifications set up; otherwise open Hey to catch u
 <h2>Lost your phone?</h2>
 <p>Sign in on a new phone with the same number. Your old messages <strong>cannot be moved to the new phone</strong>.
 The server does still hold them, but every one of them is sealed for the keys of the phone you lost, and a new phone
-has different keys. Nobody — not you, not us — can open them again. Start the chat afresh. Linked browsers can be
+has different keys. Nobody (not you, not us) can open them again. Start the chat afresh. Linked browsers can be
 removed from the app's Linked devices screen. The emergency wipe can delete your chats everywhere automatically if
 you stop using Hey.</p>
 

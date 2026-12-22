@@ -1,16 +1,24 @@
-"""The owner chose zero impostors over a slightly easier pass (8 Dec 2026).
+"""The face cutoff on an ID check.
 
-An ID portrait that scores below REVIEW_ID is a mismatch, so the cutoff is what an impostor must beat.
-Measured on LFW: of 3000 different-person pairs, 20 scored above 0.30 and the highest of all was 0.378.
-At 0.38 nothing in that set gets through; genuine acceptance falls from about 99.2% to about 98.3%.
+8 Dec 2026 the owner chose zero impostors (REVIEW_ID 0.38: of 3000 LFW different-person pairs the highest scored
+0.378). Day 4 the owner reversed that: "don't be too strict on the face in the ID, because most of us won't look
+similar to our ID photo; just check it lightly". The ID check now uses one floor, face.ID_FACE_FLOOR
+(VERIFY_ID_FACE_FLOOR, default 0.30): on LFW 99.2% of same-person pairs reach it and 0.67% (20 of 3000)
+different-person pairs do. The name and the birth date are the strict checks (app/verify/decide.py).
 """
-from app.verify import face
+from app.config import settings
+from app.verify import decide, face
 
 
-def test_no_different_person_pair_measured_on_lfw_can_reach_the_cutoff():
-    assert face.REVIEW_ID > 0.378
+def test_the_floor_is_light_but_still_rejects_clearly_different_people():
+    assert face.ID_FACE_FLOOR == settings.verify_id_face_floor == 0.30
+    # LFW different-person scores: median 0.08, 95th percentile 0.225 (verifytests/results/faces.json)
+    assert face.ID_FACE_FLOOR > 0.225
+    # and well under what the 8 Dec rule asked for
+    assert face.ID_FACE_FLOOR < face.REVIEW_ID < face.MATCH_ID
 
 
-def test_the_cutoff_still_leaves_room_below_a_confident_match():
-    # Between REVIEW_ID and MATCH_ID a person decides; collapsing that band would send genuine users straight out.
-    assert face.REVIEW_ID < face.MATCH_ID
+def test_the_floor_is_what_the_decision_uses(monkeypatch):
+    assert decide.band(0.31) == "match" and decide.band(0.29) == "below_review"
+    monkeypatch.setattr(face, "ID_FACE_FLOOR", 0.25)
+    assert decide.face_floor() == 0.25 and decide.band(0.26) == "match"

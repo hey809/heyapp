@@ -8,6 +8,75 @@ we drew ourselves. No real user, no real ID card and no phone-camera video was a
 pipeline works and where its thresholds sit; they are **not** the accuracy real users will see. Before relying on
 the badge, do the steps in "Before real users".
 
+## 0h. What changed on day 4 (owner: "don't be too strict on the face in the ID ... but make sure the name and DOB are right")
+
+The owner tested on a real phone and asked for two things: a light face check on the ID ("most of us won't look
+similar to our ID photo") with a strict name and birth date, and a nod step that works. This reverses §0d (the 0.38
+face cutoff of 8 Dec 2026). The code is `app/verify/decide.py` and `app/verify/liveness.py`; the settings are in
+`app/config.py` and `.env.example`.
+
+**The ID check now decides on four gates** (the 7.2 score and its `why` breakdown are still recorded for every
+answer, so the operator site and the logs still explain each case; a card that passes the gates always scores well
+above `VERIFY_AT`):
+
+| Check | Rule | Fails with (shown by the apps as is) |
+|---|---|---|
+| Live face | the live check (`/api/verify/face`) must have passed first | 400 "Verify your face first." |
+| Face on the ID, light | a face must be found on the card (`VERIFY_ID_REQUIRE_PORTRAIT`), and its similarity to the live face must be at least `VERIFY_ID_FACE_FLOOR` (0.30). At or above the floor it passes; it is no longer weighed against the name | below the floor: "Face doesn't match your ID. The photo on the ID must be of you." No face found: retry, "We couldn't see the photo on your ID. Take the photo again with the whole card in view and no glare." (no attempt used) |
+| Name, strict | the name read from the ID must be a `match` with the profile name (`names.py`, rules below). `partial` now fails too | mismatch: "Name doesn't match your profile. The name on your ID must be the same as your profile name." Partial: "Name doesn't match your profile. Use your full name exactly as it is printed on your ID." No name readable: retry, "We couldn't read the name on this ID. Take a sharper photo of the whole card." (no attempt used) |
+| Birth date, strict | the date on the ID must equal the profile's date of birth: day, month and year. A card that prints only the year of birth (older Aadhaar) is compared by year, because nothing else is printed | differs: "Date of birth doesn't match your profile. The date on your ID must be the one you entered." Unreadable: retry, "We couldn't read the date of birth on this ID. Take a sharper photo of the whole card." |
+
+Unchanged and still absolute: an expired card, a document already linked to another account, the relative's name
+instead of the holder's. Still a person's decision ("review"): the same face enrolled on another account, and an
+Aadhaar QR whose signature does not verify. Each reason starts with the phrase the apps choose their buttons by
+("Name doesn't match", "Date of birth doesn't match"), so Edit name and Edit date of birth still appear.
+
+**What counts as the same name** (unchanged `names.py`): case, accents, spacing and word order; honorifics (Mr, Dr,
+Smt ...); extra middle names on the ID that the profile leaves out; initials next to two full names ("Anna M.
+Eriksson"); a lone initial on one side ("Jerome Felixraj R" and "JEROME FELIXRAJ"); names run together
+("Abdulrahman"); common transliterations (Mohammed and Muhammad, Chaudhary and Chowdhury, Sunita and Sunitha); one
+OCR slip in a long name. **What does not:** a word in the profile name that is not on the ID ("Meera Lakshmi Rajan"
+against "MEERA RAJAN": partial, fails), only one word agreeing, a different name.
+
+**Why a portrait is required.** Without it a card whose photo the detector cannot find was verified on the name
+alone, so a thumb over the photo of someone else's card skipped the face check. Now that is a retry. The switch
+exists for the owner's lab use; leave it on in production.
+
+**The trade-off, in plain words.** The name and birth-date checks compare the card with what the person TYPED into
+their profile. They catch typos and mix-ups, but they do not stop someone using a stolen card: whoever holds the card
+can type its name and date. What ties the card to the person in front of the camera is the face on it (with the live
+check and the one-account-per-document rule). At the old 0.38 floor no different-person pair measured on LFW got
+through; at 0.30, 20 of 3,000 (0.67 %) do, and at 0.25 roughly 3 %. In return about 99.2 % of same-person LFW pairs
+pass at 0.30, and real ID portraits (older, printed, small) score lower than LFW, so the gain for genuine users is
+larger than that number suggests. If impostor attempts show up, raise `VERIFY_ID_FACE_FLOOR`; it is one line in
+`.env`.
+
+**The nod.** The 6.0.1 rule wanted the head DOWN first by 0.06 from the baseline of the front step, then back to
+within 0.045 of that same baseline. On real phones that failed in four ways: nodding up first never counted; a head
+that settled slightly lower or higher after the two turns could never get "back"; at 3 to 4 frames a second a normal
+nod rarely had a frame inside the narrow "back" window; and any frame with an aspect above 1.12 was refused as a
+tilted photo, which is every real nod over about 27 degrees. Now a nod is **any there-and-back movement in pitch,
+either direction first**: the pitch moves `VERIFY_NOD_MIN` (0.045, about 6 degrees) away from the lowest or highest
+pitch seen in the step (the front baseline counts), then comes back by at least half that, or overshoots. Frames with
+no face, a landmark glitch (a jump of more than 0.40, about 50 degrees) or the look of a tilted picture are skipped
+and change nothing. "More light needed" and "Hold still" no longer block the nod step. The flat-picture test
+(`not_flat_nod`) allows the up-down squeeze a real nod of that size makes (1 / cos of the implied angle) plus a margin
+(0.10 live, 0.14 final, 0.20 final after a guided session), in both directions. Moving, turning or zooming a flat
+picture never changes the pitch (affine invariance, §1), and a static photo still never gets past the first turn. The
+final check measures the nod as the peak-to-peak pitch over the front baseline and the nod frames: at least 0.045
+unguided, half of `VERIFY_NOD_MIN` after a guided session. Not validated on real video (§5): tune `VERIFY_NOD_MIN`
+from real sessions.
+
+**Settings** (`.env`; all optional, the defaults apply when unset):
+
+| Key | Default | Range (clamped) | Meaning |
+|---|---|---|---|
+| `VERIFY_ID_FACE_FLOOR` | 0.30 | 0.15 to 0.60 | lowest SFace cosine between the ID portrait and the live face that passes. LFW: 0.30 passes 99.2 % same-person, 0.67 % different-person; 0.25 about 3 % different-person; 0.38 none |
+| `VERIFY_ID_REQUIRE_PORTRAIT` | true | true / false | a card with no findable face is a retry (no attempt used). false brings back the 7.2 rule (no portrait can still verify) |
+| `VERIFY_NOD_MIN` | 0.045 | 0.02 to 0.15 | how far the head must move in the nod step, in affine nose units (about 0.0073 per degree, so 0.045 is about 6 degrees). Either direction; back by half of it |
+
+Tests: `tests/test_verify_d4_lenient_face_strict_name_dob_nod.py`, and the updated 7.x verify tests.
+
 ## 0c. What changed in 7.2 (almost every real ID came back "review")
 
 **Cause.** The decision was a chain of four gates — name *match*, face *match*, a "strong source", no date
@@ -210,7 +279,7 @@ The threshold table in §3 and the liveness table in §4.3 describe 6.0; the pos
 `POSE_YAW` 0.12, `POSE_FRONT` 0.10, `POSE_NOD_DOWN` 0.06, `POSE_NOD_BACK` 0.045 (guidance); `YAW_TURN` 0.09,
 `PITCH_NOD` 0.045, `FRONT_YAW_MAX` 0.14 (final, unguided); half of the guidance values for a guided final.
 
-## 0d. Face cutoff raised to 0.38 (owner's decision, 8 Dec 2026)
+## 0d. Face cutoff raised to 0.38 (owner's decision, 8 Dec 2026). Superseded on day 4 by §0h (floor 0.30)
 
 `REVIEW_ID` (the score an ID portrait must beat against the enrolled face) was raised from **0.30 to 0.38** so that
 no different-person pair measured on LFW can be auto-verified: of 3000 such pairs, 20 scored above 0.30 and the
@@ -369,11 +438,13 @@ Sources, SHA-256 and the conversion check: `models/LICENSES.md`. Transliteration
 | Setting | Value | Why |
 |---|---|---|
 | `MATCH_SELFIE` (live face vs template) | cosine ≥ 0.42 | LFW: 0 of 3,000 different-person pairs reach 0.40; 97.0 % of same-person pairs reach 0.42 |
-| `MATCH_ID` (ID portrait vs template) | ≥ 0.40 match | LFW: 0 false accepts in 3,000, 97.9 % true accepts |
-| `REVIEW_ID` | 0.30–0.40 → review, < 0.30 → failed | LFW at 0.30: 20 false accepts in 3,000 (0.67 %) — too many to auto-accept, so a person looks |
+| `ID_FACE_FLOOR` (day 4, `VERIFY_ID_FACE_FLOOR`; the one face rule of an ID check) | cosine ≥ 0.30 passes, below fails | owner's call, §0h: a light check. LFW at 0.30: 99.2 % true accepts, 20 false accepts in 3,000 (0.67 %) |
+| `VERIFY_ID_REQUIRE_PORTRAIT` (day 4) | on | no face found on the card is a retry, so covering the photo cannot skip the face check (§0h) |
+| `MATCH_ID` / `REVIEW_ID` (no longer decide an ID check since day 4) | 0.40 / 0.38 | kept as reference points. LFW at 0.40: 0 false accepts in 3,000, 97.9 % true accepts |
 | `SAME_PERSON_FRAMES` | ≥ 0.30 | turned heads score lower than frontal ones |
 | `YAW_TURN` | 0.22 (≈ 25° turn) | tilted flat photos moved yaw by 0.12 (95th pct) / 0.18 (99th) |
-| `PITCH_NOD` | 0.12 (≈ 15°) | tilted flat photos: 0.09 (95th) / 0.12 (99th). **Not validated on real nods** (§5) |
+| `VERIFY_NOD_MIN` / `POSE_NOD` (day 4, live nod) | 0.045 (about 6°) there, half of it back, either direction | §0h. Tilted flat photos are caught by the squeeze test (`not_flat_nod`), not by the amplitude. **Not validated on real nods** (§5) |
+| `PITCH_NOD` (final check, unguided) | 0.045 peak to peak (guided: half of `VERIFY_NOD_MIN`) | day 4: peak to peak over the front baseline and the nod frames, so up-first and a drifted baseline count |
 | `SPOOF_MIN_REAL` | 0.50 | upstream's decision point; see §4.3 for its false-alarm rate on press photos |
 | `MIN_SHARPNESS` (face) | 25 | LFW 1st percentile 35; Gaussian blur σ=2 gives a median of 17 |
 | `MIN_FACE_FRAC` / `MIN_FACE_PX` | 0.20 / 80 px | SFace works on 112 px crops |
@@ -519,6 +590,14 @@ were `review` under 7.1 and are `verified` under 7.2.
    dial, and the 7.2 position of that dial accepts the grey-band face when the rest of the card agrees.
 
 ## 5. Known limits
+
+### 5.0 What day 4 accepts on purpose (§0h)
+- **A light face check on the ID.** At `VERIFY_ID_FACE_FLOOR` 0.30, about 0.67 % of different-person LFW pairs pass
+  the face check (none did at 0.38). The name and birth-date checks do not make up for this against a stolen card,
+  because the holder of the card can type its name and date into the profile. The face floor, the live check and the
+  one-account-per-document rule are what tie a card to a person. Raise the floor if impostor attempts appear.
+- **The nod is judged loosely** (any there-and-back of about 6 degrees). The two turns, the squeeze tests, the
+  same-person check and the passive anti-spoof model carry most of the defence against photos and screens.
 
 ### 5a. What 7.2 accepts on purpose (the price of deciding instead of deferring)
 

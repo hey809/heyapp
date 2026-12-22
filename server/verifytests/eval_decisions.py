@@ -196,11 +196,10 @@ def _gate(res) -> str:
 # ---- the sets ----------------------------------------------------------------------------------------------------
 
 def band(score: float | None) -> str:
-    if score is None:
-        return "no_face"
-    from app.verify.face import MATCH_ID, REVIEW_ID  # noqa: PLC0415
+    """The engine's own face bands (day 4: strong | match = at or above VERIFY_ID_FACE_FLOOR | below_review)."""
+    from app.verify.decide import band as engine_band  # noqa: PLC0415
 
-    return "strong" if score >= 0.50 else ("match" if score >= MATCH_ID else ("weak" if score >= REVIEW_ID else "below_review"))
+    return engine_band(score)
 
 
 def draw(kind: str, i: int) -> float:

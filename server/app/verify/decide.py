@@ -1,64 +1,71 @@
-"""7.2 the decision: one score over independent signals, and hard fails that no score can buy off.
+"""The ID decision: strict on the name and the birth date, light on the face (day 4, the owner's call).
 
-Why not a chain of gates (7.0 / 7.1): every gate had to be perfect and anything imperfect fell through to a catch-all
-"review" — a weak-but-plausible card portrait, a card with no portrait the detector could find, a name read as
-"partial", an Aadhaar card with no UIDAI certificate on the server, a misread digit in a date. Measured on the lab
-sets, 54% of genuine cards ended up waiting for a human (verifytests/eval_decisions.py). The owner's point stands: if
-a person has to look at every card, the models are not deciding anything.
+Owner, day 4: "don't be too strict on the face in the ID, because most of us won't look similar to our ID photo;
+just check it lightly and pass, but make sure the name and DOB are right." So:
 
-So each signal now CONTRIBUTES EVIDENCE and the total decides:
+  name        must be a `match` (app/verify/names.py). `partial` and `mismatch` both FAIL, each with its own reason.
+              What passes: case, accents, spacing, word order, honorifics, extra middle names ON THE ID, initials next
+              to two full names ("Anna M. Eriksson"), a lone initial on one side ("Jerome Felixraj R" / "JEROME
+              FELIXRAJ"), run-together names and common transliterations. What fails: a name in the profile that is
+              not on the ID ("Meera Lakshmi Rajan" vs "MEERA RAJAN": partial), only one word agreeing, another name.
+  birth date  must equal the date the person entered (day, month and year; a card that prints only the year of
+              birth, older Aadhaar, is compared by year). Differs: fail. Unreadable: retry, "take a sharper photo".
+              The router supplies this (app/routers/verify.py dob_match); the document check alone says "unchecked".
+  face        a LIGHT sanity check: a face must be found on the card (VERIFY_ID_REQUIRE_PORTRAIT, default on; none
+              found is a retry that does not use up an attempt) and its similarity to the live face must be at least
+              face.ID_FACE_FLOOR (VERIFY_ID_FACE_FLOOR, default 0.30). Below the floor is "clearly someone else": fail.
+              Anything at or above it passes; it is no longer weighed against the name. Liveness (the live face
+              check) is still required before any ID check.
 
-    name            match 0.42   partial 0.22   (mismatch is a hard fail)
-    face            >= 0.50 0.42   >= 0.40 0.34   >= 0.38 0.20   no portrait found 0.10   (< 0.38 is a hard fail)
+Still absolute, as before: an expired card, a document already linked to another account, the relative's name
+instead of the holder's. Still a person's decision ("review"): the same face enrolled on another account, an Aadhaar
+QR whose signature does not verify.
+
+Each signal still scores points and every answer still carries its breakdown in `res.detail["why"]` (signals,
+points, total, the deciding rule), so the operator site and the logs explain every case. With the gates above a card
+that passes them always scores well above VERIFY_AT; the score is the record, the gates are the decision.
+
+    name            match 0.42   (partial / mismatch: hard fail)
+    face            >= 0.50 0.42   >= floor 0.34   no portrait found 0.10 (a retry when a portrait is required)
     integrity       MRZ check digits / Aadhaar signature 0.16   labelled fields 0.12   layout guess, unsigned 0.05
-    dates           expiry valid 0.08   no expiry printed 0.04   (expired, when labelled, is a hard fail)
-    birth date      agrees with the profile 0.10   not yet compared 0     (differs: hard fail; not readable: retry)
+    dates           expiry valid 0.08   no expiry printed 0.04
+    birth date      agrees with the profile 0.10
     number          read 0.04
     sharpness       comfortably sharp 0.02
     contradiction   dates that break a sanity rule -0.15
-
-    verified   total >= 0.62 and no hard fail and the two constraints below hold
-    review     total in [0.46, 0.62), or above it with a constraint unmet, or the same face on another account
-    failed     total < 0.46, or any hard fail
-    retry      7.3 C: the card is worth deciding but its date of birth could not be read — "take a sharper photo"
-               (above the review floor and no hard fail; it reverses the 7.2 rule that scored this as no evidence)
-
-Constraints (a score alone is not enough):
-    ANCHOR        one identity signal must be unambiguous: the name matches, or the face is at least 0.40.
-                  Two grey signals (a weak face AND a partial name) do not add up to a verification.
-    UNSUPPORTED   a document with nothing to check it against (an unlabelled layout guess, an Aadhaar card without
-                  the UIDAI certificate) needs the face at 0.40 or the birth date to agree: otherwise the only thing
-                  tying the card to the person is a printed name, which anyone can print.
-
-The weights are judgement, not measurement: they were chosen so that the cases the contract names outright
-(VERIFY-CONTRACT.md §7.2 A.3, A.4) come out as it says, and then measured on the lab sets in verifytests/. Every
-answer carries its own breakdown in `res.detail["why"]`, so a review is explainable and these numbers can be tuned
-from real cases instead of guessed at again.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from .face import MATCH_ID, REVIEW_ID
+from . import face as _face
+from ..config import settings
+from .face import MATCH_ID, REVIEW_ID  # noqa: F401  (kept for older callers and the eval scripts)
 
-# ---- what the apps show (unchanged strings; the router re-exports the last two) ---------------------------------
+# ---- what the apps show ------------------------------------------------------------------------------------------
+# Day 4: clearer reasons. Each one still STARTS with the 7.x wording, because the apps pick their buttons by looking
+# for it ("name doesn't match" -> Edit name, "date of birth doesn't match" -> Edit date of birth; Android Verify.kt
+# idActions, iOS Models.swift IdResult.problem). No em dashes anywhere in what the apps show.
 EXPIRED_REASON = "This ID has expired"
-NAME_REASON = "Name doesn't match your profile"
-FACE_REASON = "Face doesn't match your ID"
+NAME_REASON = "Name doesn't match your profile. The name on your ID must be the same as your profile name."
+NAME_PARTIAL_REASON = "Name doesn't match your profile. Use your full name exactly as it is printed on your ID."
+FACE_REASON = "Face doesn't match your ID. The photo on the ID must be of you."
+PORTRAIT_REASON = "We couldn't see the photo on your ID. Take the photo again with the whole card in view and no glare."
 RELATIVE_REASON = "That looks like your father's or guardian's name on the ID"
-DOB_MISMATCH = "Date of birth doesn't match your profile"
+DOB_MISMATCH = "Date of birth doesn't match your profile. The date on your ID must be the one you entered."
 ID_TAKEN = "This ID is already linked to another account"
-# 7.3 C: a birth date that could not be read is a RETRY — the one reversal of a 7.2 rule. Identity recovery
-# (VERIFY-CONTRACT.md §7.3 D) is decided on the birth date, so a card that never gave one cannot verify anybody.
+# 7.3 C: a birth date that could not be read is a RETRY. Identity recovery (VERIFY-CONTRACT.md §7.3 D) is decided on
+# the birth date, so a card that never gave one cannot verify anybody.
 DOB_UNREAD = "We couldn't read the date of birth on this ID. Take a sharper photo of the whole card."
+NAME_UNREAD = "We couldn't read the name on this ID. Take a sharper photo of the whole card."
 WEAK_REASON = "Couldn't match this ID to you"  # 7.2: too little evidence to decide for, and not enough to review
 
 # ---- weights ----------------------------------------------------------------------------------------------------
 FACE_STRONG = 0.50  # above the live-selfie threshold (MATCH_SELFIE 0.42): the portrait is not in doubt
 
 P_NAME = {"match": 0.42, "partial": 0.22, "mismatch": 0.0, "unreadable": 0.0}
-P_FACE = {"strong": 0.42, "match": 0.34, "weak": 0.20, "no_face": 0.10, "below_review": 0.0}
+P_FACE = {"strong": 0.42, "match": 0.34, "weak": 0.20, "no_face": 0.10, "below_review": 0.0}  # "weak" is no longer produced
 P_INTEGRITY = {"signed": 0.16, "labelled": 0.12, "unsigned": 0.05, "guess": 0.05, "tampered": 0.0, "unreadable": 0.0}
 P_EXPIRY = {"valid": 0.08, "unknown": 0.04, "expired": 0.0}
 P_DOB_MATCH = 0.10
@@ -81,16 +88,20 @@ class Decision:
     why: dict = field(default_factory=dict)
 
 
+def face_floor() -> float:
+    """The lowest ID-portrait score that passes (VERIFY_ID_FACE_FLOOR). Read at call time, so tests can change it."""
+    return float(_face.ID_FACE_FLOOR)
+
+
 def band(score: float | None) -> str:
-    """Which face band a cosine score falls in. None / no portrait found -> "no_face"."""
+    """Which face band a cosine score falls in. None / no portrait found -> "no_face".
+    Day 4: strong (>= 0.50) | match (>= the floor, a pass) | below_review (under the floor: clearly someone else)."""
     if score is None:
         return "no_face"
     if score >= FACE_STRONG:
         return "strong"
-    if score >= MATCH_ID:
+    if score >= face_floor():
         return "match"
-    if score >= REVIEW_ID:
-        return "weak"
     return "below_review"
 
 
@@ -109,7 +120,8 @@ def signals(*, name: str = "unreadable", face: float | None = None, face_found: 
 
 
 def _hard_fail(sig: dict) -> tuple[str, str] | None:
-    """The disqualifications, in the order their reasons are shown. None of them is ever a review (A.2)."""
+    """The disqualifications, in the order their reasons are shown. None of them is ever a review (A.2).
+    Day 4: the name and the birth date come before the face, because they are what the person can put right."""
     if sig.get("id_taken"):
         return "duplicate_document", ID_TAKEN
     if sig.get("expiry") == "expired":
@@ -118,10 +130,12 @@ def _hard_fail(sig: dict) -> tuple[str, str] | None:
         return "relatives_name", RELATIVE_REASON
     if sig.get("name") == "mismatch":
         return "name_mismatch", NAME_REASON
-    if sig.get("face_band") == "below_review":
-        return "face_mismatch", FACE_REASON
+    if sig.get("name") == "partial":
+        return "name_partial", NAME_PARTIAL_REASON
     if sig.get("dob") == "mismatch":
         return "dob_mismatch", DOB_MISMATCH
+    if sig.get("face_band") == "below_review":
+        return "face_mismatch", FACE_REASON
     return None
 
 
@@ -152,21 +166,30 @@ def decide(sig: dict) -> Decision:
         return Decision("failed", hard[1], why)
     clear_name = sig.get("name") == "match"
     clear_face = sig.get("face_band") in ("strong", "match")
+    floor = face_floor()
+    if not clear_name:
+        # day 4: nothing verifies without the name. Partial / mismatch already failed above; this is a card on which
+        # no name could be read at all, which is the photo's fault, not the person's.
+        why["rule"] = f"score {total}, but the name on the card could not be read (the name must match)"
+        return Decision("retry", NAME_UNREAD, why)
+    if sig.get("face_band") == "no_face" and settings.verify_id_require_portrait:
+        # day 4: the face check is light, but it is never skipped: a card whose photo cannot be found (glare, a thumb
+        # over it, a cut-off picture) is taken again. Covering the photo must not be a way around the face check.
+        why["rule"] = f"score {total}, but no face was found on the card (VERIFY_ID_REQUIRE_PORTRAIT)"
+        return Decision("retry", PORTRAIT_REASON, why)
     blocked = None  # a reason no score may verify this card; it can still only ever make the answer "review"
     if sig.get("dup_face"):
         blocked = "the same face is enrolled on another account: a person looks (7.1 rule 6)"
     elif sig.get("integrity") == "tampered":
         # a Secure QR whose signature does not verify: the data on it was altered. Never automatic, either way.
         blocked = "the signature on the card's QR does not verify"
-    elif not (clear_name or clear_face):
-        blocked = (f"no clear identity anchor: the name is {sig.get('name')} and the face {sig.get('face_band')} "
-                   f"(needs a name match or a face >= {MATCH_ID})")
     elif not (sig.get("integrity") in ("signed", "labelled") or clear_face or sig.get("dob") == "match"):
+        # only reachable with VERIFY_ID_REQUIRE_PORTRAIT off: no portrait and nothing else to hold the card to
         blocked = (f"nothing supports the document itself ({sig.get('integrity')}): a printed name alone is not "
-                   f"evidence (needs a face >= {MATCH_ID} or an agreeing birth date)")
-    elif sig.get("contradiction") and not (clear_name and clear_face):
-        blocked = ("the dates on the card contradict each other and the identity is not clear enough to call it a "
-                   f"misread (needs a name match and a face >= {MATCH_ID})")
+                   f"evidence (needs a face >= {floor} or an agreeing birth date)")
+    elif sig.get("contradiction") and not clear_face:
+        blocked = ("the dates on the card contradict each other and there is no face to call it a misread "
+                   f"(needs a face >= {floor})")
     if total < REVIEW_FLOOR:  # nothing much was read and nothing agrees: not a card a person could salvage either
         why["rule"] = f"score {total} below {REVIEW_FLOOR}: too little evidence to decide for or against a person"
         return Decision("failed", WEAK_REASON, why)
@@ -180,7 +203,9 @@ def decide(sig: dict) -> Decision:
         why["rule"] = f"score {total}, but {blocked}"
         return Decision("review", None, why)
     if total >= VERIFY_AT:
-        why["rule"] = f"score {total} >= {VERIFY_AT}, anchored by " + ("the name" if clear_name else "the face")
+        why["rule"] = (f"score {total} >= {VERIFY_AT}: the name matches, "
+                       + (f"the face passes the light check (>= {floor})" if clear_face else "no portrait was required")
+                       + ("" if sig.get("dob") == "unchecked" else f", the birth date is {sig.get('dob')}"))
         return Decision("verified", None, why)
     why["rule"] = f"score {total} in the review band [{REVIEW_FLOOR}, {VERIFY_AT})"
     return Decision("review", None, why)

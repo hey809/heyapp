@@ -91,7 +91,7 @@ def _describe(u: User) -> list[str]:
         f"  created   {_when(u.created_at)}",
         f"  last seen {_when(u.last_seen)}",
         f"  verified  {'yes' if u.verified else 'no'}",
-        f"  suspended {'yes — ' + (u.ban_reason or '') if u.banned_at else 'no'}",
+        f"  suspended {'yes: ' + (u.ban_reason or '') if u.banned_at else 'no'}",
     ]
 
 

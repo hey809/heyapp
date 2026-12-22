@@ -57,7 +57,7 @@ async def _room_for(session: AsyncSession, g: Group, adding: int) -> None:
         raise HTTPException(
             status.HTTP_400_BAD_REQUEST,
             f"{'A community' if g.kind == 'community' else 'A group'} can have up to {GROUP_MAX_MEMBERS} members"
-            + (f" — there is room for {left} more." if left else ", and this one is full."),
+            + (f", and there is room for {left} more." if left else ", and this one is full."),
         )
 
 

@@ -23,7 +23,7 @@ CERT_DOMAIN = b"HeyDevice/v1"
 FP_DOMAIN = b"HeyFP/v1"
 
 UPDATE_HEY = "Update Hey to keep messaging."
-MISSING_DEVICE = "Missing a device — refresh keys and retry"
+MISSING_DEVICE = "Missing a device: refresh keys and retry"
 
 
 # ---- encoding / primitives ----------------------------------------------------------------
@@ -182,7 +182,7 @@ def check_envelopes(envelopes, targets: dict[str, Device], from_device_id: str) 
             raise _bad("The same device appears twice in the envelopes.")
         seen.add(e.dev)
         if e.dev not in targets:
-            raise _bad("One of the envelopes is for an unknown or inactive device — refresh keys and retry.")
+            raise _bad("One of the envelopes is for an unknown or inactive device: refresh keys and retry.")
         for field, size in (("eph", 32), ("n", 24)):
             try:
                 b64u_decode(getattr(e, field), size)

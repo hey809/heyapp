@@ -13,7 +13,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "verifytests"))
 
 from app.config import settings  # noqa: E402
-from app.verify import aadhaar, face, mrz, ocr, pipeline, store  # noqa: E402
+from app.verify import aadhaar, decide, face, mrz, ocr, pipeline, store  # noqa: E402
 from app.verify.ocr import Line  # noqa: E402
 
 FIX = Path(__file__).parent / "fixtures"
@@ -44,6 +44,7 @@ def read(monkeypatch):
         return pipeline.run_id(b"jpeg", None, doc_type, profile, TEMPLATE, TODAY)
 
     run.state = state
+    run.monkeypatch = monkeypatch
     return run
 
 
@@ -82,7 +83,10 @@ def test_contradicting_dates_are_never_expired(read):
     res = read(boxes("dl_in_tn_contradiction"))
     assert (res.status, res.reason) == ("verified", None)
     assert res.expiry_state == "unknown" and res.detail["contradiction"] is True
-    read.state["face"] = None  # the same card with no portrait to compare: a person looks
+    read.state["face"] = None  # the same card with no portrait to compare: day 4, take the photo again ...
+    res = read(boxes("dl_in_tn_contradiction"))
+    assert (res.status, res.reason, res.expiry_state) == ("retry", decide.PORTRAIT_REASON, "unknown")
+    read.monkeypatch.setattr(decide.settings, "verify_id_require_portrait", False)  # ... or, with that off, a person looks
     res = read(boxes("dl_in_tn_contradiction"))
     assert (res.status, res.reason, res.expiry_state) == ("review", None, "unknown")
     assert "contradict" in res.detail["why"]["rule"]
@@ -157,6 +161,9 @@ def test_aadhaar_card_by_ocr_year_of_birth_only(read):
     # every one of them to a human. The residual risk is written down in VERIFICATION.md §"what we accept".
     assert (res.status, res.reason) == ("verified", None)
     assert res.detail["why"]["signals"]["integrity"] == "unsigned"
-    read.state["face"] = None  # with no portrait to compare, a printed Aadhaar on its own is not enough
+    read.state["face"] = None  # with no portrait to compare: day 4, take the photo again ...
+    res = read(lines, profile="Ravi Test Kumar")
+    assert (res.status, res.reason) == ("retry", decide.PORTRAIT_REASON)
+    read.monkeypatch.setattr(decide.settings, "verify_id_require_portrait", False)  # ... with that off: not enough alone
     res = read(lines, profile="Ravi Test Kumar")
     assert res.status == "review" and "supports the document" in res.detail["why"]["rule"]

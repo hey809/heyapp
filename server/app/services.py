@@ -4,6 +4,7 @@ from fastapi import HTTPException, status
 from dataclasses import dataclass
 
 from sqlalchemy import and_, func, or_, select
+from sqlalchemy.orm import aliased
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .db import as_utc, utcnow
@@ -112,6 +113,22 @@ async def active_connections(session: AsyncSession, user_id: str) -> list[Connec
 
 async def contact_ids(session: AsyncSession, user_id: str) -> list[str]:
     return [c.user_high if c.user_low == user_id else c.user_low for c in await active_connections(session, user_id)]
+
+
+async def group_comember_ids(session: AsyncSession, user_id: str) -> list[str]:
+    """Everyone who shares at least one group or community with `user_id`, deduplicated, never `user_id` itself and
+    never anyone on either side of a block with them. One query (a self-join on group_members plus NOT EXISTS)."""
+    mine, theirs = aliased(GroupMember), aliased(GroupMember)
+    blocked = select(Block.id).where(or_(
+        and_(Block.owner_id == user_id, Block.blocked_id == theirs.user_id),
+        and_(Block.owner_id == theirs.user_id, Block.blocked_id == user_id),
+    )).exists()
+    rows = await session.execute(
+        select(theirs.user_id).distinct()
+        .join(mine, mine.group_id == theirs.group_id)
+        .where(mine.user_id == user_id, theirs.user_id != user_id, ~blocked)
+    )
+    return list(rows.scalars())
 
 
 # ---- policies ------------------------------------------------------------------------
