@@ -444,7 +444,16 @@ final class SignUpWalkTests: XCTestCase {
         tap(["Continue"], "pin-1")
         enterPin("1357")
         tap(["Save PIN", "Continue"], "pin-2")
-        tap(["Not now"], "notifications", wait: 10)
+        // 74ca634 (walk-116): at this size the notifications primer's buttons are below the bottom of its sheet. The
+        // sheet (RootView) is a ScrollView with medium and large detents, so drag INSIDE it: the first drag grows it to
+        // full height, the next ones scroll to "Not now". The lenient retry's drags start above the sheet and miss it.
+        if find(["Not now"], wait: 8) == nil, element(containing: "Know when someone messages you", wait: 2) != nil {
+            for _ in 0..<5 {
+                drag(from: 0.88, to: 0.40)
+                if find(["Not now"], wait: 1) != nil { break }
+            }
+        }
+        tap(["Not now"], "notifications", wait: 4)
         shot("chats")
 
         for tab in ["Groups", "People", "Calls", "Chats"] {
