@@ -308,11 +308,15 @@ final class SignUpWalkTests: XCTestCase {
         hideKeyboard()
         // 42578b5: the burst arrived (the jump button showed "16") but the list stays where it is while it is not at the
         // bottom, so wait for the messages, then use the jump button the way a person would.
+        // 1f18c3a (walk-37 vs 41): the list follows now, but the check gave up before the last of the 15 landed, and it
+        // required the bubble to be hittable (the keyboard covers the bottom of the list). Up to 90 s; existence counts.
         var burst = false
-        let deadline = Date().addingTimeInterval(40)
+        let endQuery = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "end of the burst")).firstMatch
+        let deadline = Date().addingTimeInterval(90)
         repeat {
-            if let jump = find(["Go to the newest message"], wait: 1) { jump.tap(); sleep(2) }
-            if element(containing: "end of the burst", wait: 2) != nil { burst = true; break }
+            if let jump = find(["Go to the newest message"], wait: 1) { _ = safeTap(jump, "jump-to-newest"); sleep(1) }
+            if (softly("burst", wait: 5) { endQuery.exists ? true : nil }) == true { burst = true; break }
+            sleep(2)
         } while Date() < deadline && stalledAt == nil
         if burst { sleep(1); shot("peer-chat-many") } else { soft("burst-not-shown") }
         if halted() { return }
@@ -337,10 +341,12 @@ final class SignUpWalkTests: XCTestCase {
 
         if halted() { return }
         if let attach = find(["Attach"], wait: 4) ?? existing(button: "Attach", step: "attach") {
-            attach.tap()
-            sleep(2)
-            shot("attach-sheet")
-            dismissSheet()
+            if safeTap(attach, "attach") {
+                sleep(2)
+                shot("attach-sheet")
+                // 1f18c3a (walk-41): dismissSheet() found no dismiss region and left the sheet up over the ⋮.
+                if !closeAttachSheet() { soft("attach-sheet-close"); return }
+            }
         } else { soft("attach") }
 
         if halted() { return }
@@ -447,13 +453,22 @@ final class SignUpWalkTests: XCTestCase {
         // 74ca634 (walk-116): at this size the notifications primer's buttons are below the bottom of its sheet. The
         // sheet (RootView) is a ScrollView with medium and large detents, so drag INSIDE it: the first drag grows it to
         // full height, the next ones scroll to "Not now". The lenient retry's drags start above the sheet and miss it.
-        if find(["Not now"], wait: 8) == nil, element(containing: "Know when someone messages you", wait: 2) != nil {
-            for _ in 0..<5 {
-                drag(from: 0.88, to: 0.40)
-                if find(["Not now"], wait: 1) != nil { break }
+        // 1f18c3a (walk-116): no sheet at all. The first walk, on the same simulator, answered "Not now", and the primer
+        // then waits three days (PushPrimer) — so here it is usually not offered, which is right, not a miss.
+        if find(["Not now"], wait: 8) == nil {
+            if element(containing: "Know when someone messages you", wait: 2) != nil {
+                for _ in 0..<5 {
+                    drag(from: 0.88, to: 0.40)
+                    if find(["Not now"], wait: 1) != nil { break }
+                }
+                tap(["Not now"], "notifications", wait: 4)
+            } else {
+                print("WALK NOTE: xxxl: the notifications primer was not offered (declined in the first walk; it waits three days)")
+                shot("no-notifications-primer")
             }
+        } else {
+            tap(["Not now"], "notifications", wait: 4)
         }
-        tap(["Not now"], "notifications", wait: 4)
         shot("chats")
 
         for tab in ["Groups", "People", "Calls", "Chats"] {
@@ -526,9 +541,9 @@ final class SignUpWalkTests: XCTestCase {
     /// anyway; if not found at all, the buttons on screen are printed so the label can be compared.
     private func openBarMenu(_ step: String) -> Bool {
         if let more = find(["More options"], wait: 4) ?? existing(button: "More options", step: step) {
-            more.tap()
-            sleep(1)
-            return true
+            if safeTap(more, step) { sleep(1); return true }
+            soft(step)
+            return false
         }
         if stalledAt == nil {
             let labels = app.buttons.allElementsBoundByIndex.prefix(14).map { "'\($0.label)'" }.joined(separator: ", ")
@@ -543,8 +558,50 @@ final class SignUpWalkTests: XCTestCase {
         if stalledAt != nil { return nil }
         let e = app.buttons.matching(NSPredicate(format: "label == %@", label)).firstMatch
         guard e.exists else { return nil }
+        // Never through a sheet, menu or alert (1f18c3a: the attach sheet covered the ⋮, and the forced tap threw).
+        if overlayUp() {
+            print("WALK NOTE: \(step): '\(label)' exists but a sheet, menu or alert is over it; not tapping")
+            return nil
+        }
         print("WALK NOTE: \(step): '\(label)' exists but is not hittable; tapping it anyway")
         return e
+    }
+
+    /// A sheet, menu or alert is on screen (the attach sheet's actions, a message menu, a dismiss region, an alert).
+    private func overlayUp() -> Bool {
+        if app.alerts.count > 0 { return true }
+        for l in ["Photo or video", "Document", "View once", "What the server sees", "PopoverDismissRegion"] {
+            if app.buttons[l].firstMatch.exists || app.staticTexts[l].firstMatch.exists { return true }
+        }
+        return false
+    }
+
+    /// A tap whose XCTest failure (kAXErrorCannotComplete, "failed to scroll to visible") is a soft miss, not a failed walk.
+    private func safeTap(_ e: XCUIElement, _ step: String) -> Bool {
+        let done: Bool? = softly("tap \(step)", wait: 10) { e.tap(); return true }
+        if done == nil { print("WALK NOTE: \(step): the tap failed") }
+        return done == true
+    }
+
+    /// Closes the attachment sheet and checks it has gone: a drag down from its top edge, then a tap on the dimmed area
+    /// above it. True once "Photo or video" / "Document" are no longer on screen.
+    private func closeAttachSheet() -> Bool {
+        func up() -> Bool { app.buttons["Document"].firstMatch.exists || app.staticTexts["Document"].firstMatch.exists
+            || app.buttons["Photo or video"].firstMatch.exists || app.staticTexts["Photo or video"].firstMatch.exists }
+        if stalledAt != nil { return false }
+        dismissSheet()
+        if !up() { return true }
+        for y in [0.50, 0.40, 0.30] as [CGFloat] {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: y))
+                .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.98)))
+            sleep(1)
+            if !up() { return true }
+        }
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2)).tap()
+        sleep(1)
+        if !up() { return true }
+        print("WALK NOTE: the attach sheet is still open after a drag down and a tap above it")
+        return false
     }
 
     /// "Discard changes?" (Edit profile, left with edits): Discard — the walk never saves an edit it made by accident.
