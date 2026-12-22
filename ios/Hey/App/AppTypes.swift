@@ -334,3 +334,25 @@ func displayPhone(_ phone: String, dialCodes: [String]) -> String {
     if code == "91" && rest.count == 10 { return "+91 \(rest.prefix(5)) \(rest.dropFirst(5))" }
     return "+\(code) \(rest)"
 }
+
+/// Night 3 (IU2): the sign-in errors, worded once — the screens compare against these (`AppModel.wrongCodeText` …),
+/// never retype them.
+enum SignInText {
+    static let wrongCode = "Wrong code. Check the SMS and try again."
+    static let offline = "Can't reach the Hey server. Check your connection and try again."
+    static let rateLimited = "Too many attempts."
+
+    /// "Too many attempts. Try again in 2 minutes." — or "… Try again later." when the server gave no time.
+    static func rateLimited(retryAfter: TimeInterval?) -> String { "\(rateLimited) \(retryWait(retryAfter))" }
+
+    /// "Try again in 30 seconds." / "in 1 minute." / "in 5 minutes." / "in 2 hours.", or "Try again later." (nil / 0).
+    static func retryWait(_ seconds: TimeInterval?) -> String {
+        guard let s = seconds, s.isFinite, s > 0 else { return "Try again later." }
+        let secs = Int(s.rounded(.up))
+        if secs < 60 { return "Try again in \(secs) second\(secs == 1 ? "" : "s")." }
+        let mins = Int((s / 60).rounded(.up))
+        if mins < 60 { return "Try again in \(mins) minute\(mins == 1 ? "" : "s")." }
+        let hours = Int((s / 3600).rounded(.up))
+        return "Try again in \(hours) hour\(hours == 1 ? "" : "s")."
+    }
+}

@@ -149,6 +149,9 @@ final class AppModel: ObservableObject {
     @Published private(set) var mutedChats: [String]
     /// Call history.
     @Published private(set) var callHistory: [Call] = []
+    /// Night 3 (IU4): the call history has been loaded once this session (before that the tab shows a skeleton, not
+    /// "No calls yet"). Reset by sign-out.
+    @Published private(set) var callsLoaded = false
     /// The call ringing / running on this phone.
     @Published private(set) var activeCall: Call?
     /// STUN/TURN servers for the active call.
@@ -159,6 +162,8 @@ final class AppModel: ObservableObject {
     @Published private(set) var devices: [Device] = []
     /// My groups and communities (communities hold their groups in `groups`).
     @Published private(set) var groups: [HeyGroup] = []
+    /// Night 3 (IU4): the groups have been loaded once this session (skeleton until then, not the empty state).
+    @Published private(set) var groupsLoaded = false
     /// Members by group id (loaded with the group info).
     @Published private(set) var groupMembers: [String: [GroupMember]] = [:]
     /// Bumped when a profile / group photo changed (forces avatar reloads).
@@ -582,7 +587,7 @@ final class AppModel: ObservableObject {
             } catch let e as ApiError {
                 error = e.message
             } catch {
-                self.error = "Check your internet connection."
+                self.error = Self.offlineText
             }
         }
     }
@@ -705,16 +710,29 @@ final class AppModel: ObservableObject {
                 isNewAccount = out.isNew
                 stage = .verify
             } catch let e as ApiError where e.isRateLimited {
-                error = "Too many attempts. Try again later."
+                error = Self.rateLimitedText(retryAfter: e.retryAfter)
+            } catch let e as ApiError where e.offline {
+                error = Self.offlineText
             } catch let e as ApiError {
                 // 7.3 F: 404 under "Log in" → offer Create account; 409 under "Create account" → offer Log in.
                 error = e.message
                 authOffer = authIntent?.offer(for: e)
             } catch {
-                self.error = "Check your internet connection."
+                self.error = Self.offlineText
             }
         }
     }
+
+    // MARK: - Night 3 (IU2): the sign-in errors, in one place (`SignInText`, App/AppTypes.swift)
+
+    /// A wrong or expired SMS code.
+    nonisolated static let wrongCodeText = SignInText.wrongCode
+    /// The server can't be reached.
+    nonisolated static let offlineText = SignInText.offline
+    /// Too many tries; `rateLimitedText(retryAfter:)` adds the wait.
+    nonisolated static let rateLimitedText = SignInText.rateLimited
+    nonisolated static func rateLimitedText(retryAfter: TimeInterval?) -> String { SignInText.rateLimited(retryAfter: retryAfter) }
+    nonisolated static func retryWaitText(_ seconds: TimeInterval?) -> String { SignInText.retryWait(seconds) }
 
     /// Back from the code step to the phone step.
     func backToPhone() { error = nil; authOffer = nil; stage = .phone }
@@ -742,13 +760,15 @@ final class AppModel: ObservableObject {
                 session.token = out.token
                 moveOn()
             } catch let e as ApiError where e.isRateLimited {
-                error = "Too many attempts. Try again later."
+                error = Self.rateLimitedText(retryAfter: e.retryAfter)
+            } catch let e as ApiError where e.offline {
+                error = Self.offlineText
             } catch let e as ApiError where e.code == 400 || e.code == 401 {
-                error = "Wrong code. Check the SMS and try again."
+                error = Self.wrongCodeText
             } catch let e as ApiError {
                 error = e.message
             } catch {
-                self.error = "Check your internet connection."
+                self.error = Self.offlineText
             }
         }
     }
@@ -947,7 +967,7 @@ final class AppModel: ObservableObject {
         me = nil
         conversations = []; threads = [:]; groupThreads = [:]; hasMoreHistory = [:]; requests = Requests(); people = []
         profiles = [:]; permissions = [:]; callHistory = []; blocked = []; alias = nil
-        groups = []; groupMembers = [:]; devices = []
+        groups = []; groupMembers = [:]; devices = []; groupsLoaded = false; callsLoaded = false
         online = [:]; typing = [:]; path = []; tab = .chats
         opened = [:]; opening = []; lines = [:]; lineDevices = [:]; deviceReady = false; known = [:]
         chatNotices = [:]; sos = nil; sosWarning = nil; scheduledItems = []; scheduledLoaded = false
@@ -1178,7 +1198,7 @@ final class AppModel: ObservableObject {
     /// Reloads requests.
     func refreshRequests() { run { [self] in requests = try await api.requests() } }
     /// Reloads call history.
-    func refreshCalls() { run { [self] in callHistory = try await api.callHistory() } }
+    func refreshCalls() { run { [self] in callHistory = try await api.callHistory(); callsLoaded = true } }
     /// Reloads blocked people.
     func refreshBlocked() { run { [self] in blocked = try await api.blocks() } }
     /// Reloads my invite code.
@@ -1362,8 +1382,12 @@ final class AppModel: ObservableObject {
     }
 
     /// Send a connection request.
-    func connect(_ p: Person) {
+    /// Night 3 (IU5): `done(true)` after it worked, `done(false)` after it failed (the toast says why) — on the main
+    /// actor, once, so a row can stop its spinner and re-enable its button either way.
+    func connect(_ p: Person, done: ((Bool) -> Void)? = nil) {
         run { [self] in
+            var ok = false
+            defer { done?(ok) }
             let updated = try await api.sendRequest(to: p.id)
             replacePerson(updated)
             refreshRequests()
@@ -1373,35 +1397,45 @@ final class AppModel: ObservableObject {
             } else {
                 showToast("Request sent to \(p.first)")
             }
+            ok = true
         }
     }
 
-    /// Accept a request.
-    func accept(requestId: String, name: String) {
+    /// Accept a request. `done`: see `connect`.
+    func accept(requestId: String, name: String, done: ((Bool) -> Void)? = nil) {
         run { [self] in
+            var ok = false
+            defer { done?(ok) }
             replacePerson(try await api.accept(requestId: requestId))
             refreshRequests()
             refreshConversations()
             showToast("You and \(firstName(name)) are connected. Say hey!")
+            ok = true
         }
     }
 
-    /// Decline a request.
-    func decline(requestId: String) {
+    /// Decline a request. `done`: see `connect`.
+    func decline(requestId: String, done: ((Bool) -> Void)? = nil) {
         run { [self] in
+            var ok = false
+            defer { done?(ok) }
             try await api.decline(requestId: requestId)
             refreshRequests()
             searchPeople(peopleQuery, debounce: false)
+            ok = true
         }
     }
 
-    /// Cancel my request.
-    func cancelRequest(requestId: String, name: String) {
+    /// Cancel my request. `done`: see `connect`.
+    func cancelRequest(requestId: String, name: String, done: ((Bool) -> Void)? = nil) {
         run { [self] in
+            var ok = false
+            defer { done?(ok) }
             try await api.cancel(requestId: requestId)
             refreshRequests()
             searchPeople(peopleQuery, debounce: false)
             showToast("Request to \(firstName(name)) cancelled")
+            ok = true
         }
     }
 
@@ -2306,6 +2340,7 @@ final class AppModel: ObservableObject {
         run { [self] in
             let list = try await api.groups()
             groups = list
+            groupsLoaded = true // Night 3 (IU4)
             openAllGroup(list.flatMap { g in [g.lastMessage].compactMap { $0 } + g.groups.compactMap { $0.lastMessage } })
         }
     }
@@ -2652,11 +2687,44 @@ final class AppModel: ObservableObject {
         }
     }
 
+    private var catchUpTask: Task<Void, Never>?
+
+    /**
+     * Night 3 (SEC4, DO5's load test): after a reconnect, the catch-up waits a random moment (`LiveBackoff.catchUpDelay`)
+     * and comes in two steps — what is on screen first (conversations, the open chat), the rest a moment later — instead
+     * of every phone sending its full refresh in the same second as a restarted server comes back. One at a time.
+     */
+    private func catchUpAfterReconnect() {
+        guard catchUpTask == nil else { return }
+        let epoch = accountEpoch
+        catchUpTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(LiveBackoff.catchUpDelay(unit: Double.random(in: 0..<1)) * 1e9))
+            guard let self, epoch == self.accountEpoch, self.api.token != nil else { self?.catchUpTask = nil; return }
+            for (k, v) in self.opened where v == .failed { self.opened[k] = nil }
+            self.refreshConversations()
+            if let id = self.openChatId { self.loadThread(id) }
+            if let id = self.openGroupId { self.loadGroupThread(id) }
+            try? await Task.sleep(nanoseconds: 700_000_000)
+            guard epoch == self.accountEpoch, self.api.token != nil else { self.catchUpTask = nil; return }
+            self.refreshGroups()
+            self.refreshRequests()
+            self.refreshCalls()
+            self.run { [self] in
+                if let c = try await self.api.activeCall(), c.active, self.activeCall == nil { self.onCallEvent("incoming", c) }
+            }
+            try? await Task.sleep(nanoseconds: 700_000_000)
+            guard epoch == self.accountEpoch, self.api.token != nil else { self.catchUpTask = nil; return }
+            self.run { [self] in self.saveMe(try await self.api.me()) }
+            self.refreshSos()
+            self.catchUpTask = nil
+        }
+    }
+
     private func handleLive(_ signal: LiveSignal) {
         switch signal {
         case .opened(let reconnected):
             isLive = true
-            if reconnected { refreshAll() } // catch up on anything missed while offline
+            if reconnected { catchUpAfterReconnect() } // catch up on anything missed while offline
         case .closed(let rejected):
             isLive = false
             if rejected { run { [self] in _ = try await api.me() } } // a 401 here signs out

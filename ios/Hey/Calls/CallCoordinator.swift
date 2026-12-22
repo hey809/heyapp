@@ -25,6 +25,14 @@ final class CallCoordinator: ObservableObject {
     @Published private(set) var engine: CallEngine?
     /// The call screen is minimised to the pill.
     @Published var minimized = false
+    /**
+     * Night 3 (IU4): the microphone is not allowed for this call. The call screen stays up and says so, with
+     * "Open Settings" (`openMicrophoneSettings`) and End — it used to hang up at once with a toast hidden behind the
+     * call screen, so the call just vanished. No media starts meanwhile (nothing is sent, the other side hears
+     * nothing), and the call ends by itself after `micGiveUpSeconds` if nobody chooses.
+     */
+    @Published private(set) var micDenied = false
+    static let micGiveUpSeconds: UInt64 = 45
 
     private(set) weak var model: AppModel?
     private var bag = Set<AnyCancellable>()
@@ -99,6 +107,7 @@ final class CallCoordinator: ObservableObject {
 
     private func gone(_ old: Call) {
         engineDown()
+        micDenied = false
         let id = old.id
         minimized = false
         if pendingAnswer == id { pendingAnswer = nil }
@@ -162,8 +171,16 @@ final class CallCoordinator: ObservableObject {
         engine = e
         Task {
             guard await model.microphoneAllowed() else {
-                model.showToast("Allow the microphone for Hey in Settings to make calls.")
-                hangUp()
+                guard engine === e, call?.id == id else { return }
+                engineDown() // no media without the microphone
+                micDenied = true
+                Task { [weak self] in
+                    try? await Task.sleep(nanoseconds: CallCoordinator.micGiveUpSeconds * 1_000_000_000)
+                    guard let self, self.micDenied, self.call?.id == id else { return }
+                    self.micDenied = false
+                    model.showToast("Allow the microphone for Hey in Settings to make calls.")
+                    self.hangUp()
+                }
                 return
             }
             if c.isVideo, !(await model.cameraAllowed()) {
@@ -209,6 +226,15 @@ final class CallCoordinator: ObservableObject {
         CallKitBridge.shared.requestEnd(callId: id) { [weak self] in self?.endFromSystem(id) }
     }
 
+    /// Night 3 (IU4): "Open Settings" on the call screen when the microphone is denied. The call is ended first: iOS
+    /// restarts Hey when a privacy permission changes, so it could not go on, and the other side must not be left on
+    /// a silent line.
+    func openMicrophoneSettings() {
+        micDenied = false
+        hangUp()
+        if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
+    }
+
     func toggleMute() {
         guard let e = engine else { return }
         e.setMuted(!e.muted)
@@ -238,6 +264,8 @@ final class CallCoordinator: ObservableObject {
                 waited += 1
             }
             guard model.activeCall?.id == id else { return }
+            // Night 3 (IU4): not answered without the microphone — the caller would sit on a silent line.
+            guard !self.micDenied else { return }
             model.answerCall()
         }
     }

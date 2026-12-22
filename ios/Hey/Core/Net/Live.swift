@@ -338,7 +338,9 @@ final class Live: NSObject, URLSessionWebSocketDelegate, @unchecked Sendable {
     private func retryLater() {
         guard want else { return }
         retryItem?.cancel()
-        let delay = min(15.0, Double(1 << min(attempts, 4)))
+        // Night 3 (SEC4, DO5's load test): full random jitter. Every phone used to come back on the same 1-2-4-8-15 s beat
+        // after a server restart, so the reconnects (and their catch-up refreshes) arrived as synchronised storms.
+        let delay = LiveBackoff.delay(attempts: attempts, unit: Double.random(in: 0..<1))
         attempts += 1
         let item = DispatchWorkItem { [weak self] in
             guard let self, self.want, self.task == nil else { return }
@@ -389,4 +391,28 @@ final class Live: NSObject, URLSessionWebSocketDelegate, @unchecked Sendable {
         // A refused handshake (bad token: the server closes before accepting → HTTP 403) lands here.
         dropped(task, rejected: Self.refused(task))
     }
+}
+
+/**
+ * Night 3 (SEC4, DO5's reconnect-storm load test): the reconnect wait — "full jitter" (AWS architecture blog): a random
+ * point in [floor, cap], cap = min(15 s, 2^attempts s). Spreads the phones of a whole server out instead of every one
+ * retrying on the same beat. `unit` is a random number in [0, 1) (tests pass fixed ones).
+ */
+enum LiveBackoff {
+    static let maxDelay: TimeInterval = 15
+    /// Never a busy loop.
+    static let floor: TimeInterval = 0.25
+
+    static func cap(attempts: Int) -> TimeInterval { min(maxDelay, Double(1 << min(max(attempts, 0), 4))) }
+
+    static func delay(attempts: Int, unit: Double) -> TimeInterval {
+        let c = cap(attempts: attempts)
+        return floor + (c - floor) * min(max(unit, 0), 1)
+    }
+
+    /// The wait before the catch-up refresh after a reconnect: a random point in [0, `catchUpSpread`). A restarted
+    /// server otherwise gets every phone's full refresh in the same second as the sockets come back.
+    static let catchUpSpread: TimeInterval = 3
+
+    static func catchUpDelay(unit: Double) -> TimeInterval { catchUpSpread * min(max(unit, 0), 0.999) }
 }

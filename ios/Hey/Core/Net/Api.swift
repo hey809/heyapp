@@ -10,6 +10,8 @@ struct ApiError: Error, LocalizedError, Equatable {
     var retryAfter: TimeInterval? = nil
     /// 409 from `/api/verify/face/pose`: the step the server is actually on (`{"detail": …, "next": …}`).
     var next: String? = nil
+    /// Night 3 (IU2): the server wasn't reached at all (no connection, DNS, timeout) — `code` stays 0.
+    var offline = false
 
     init(_ message: String, code: Int = 0, retryAfter: TimeInterval? = nil) {
         self.message = message
@@ -271,7 +273,9 @@ final class Api: @unchecked Sendable {
                 throw ApiError("Use the https:// server address. iPhones only talk to Hey servers over https.")
             }
             if e.code == .badURL || e.code == .unsupportedURL { throw ApiError("The server address doesn't look right.") }
-            throw ApiError("Can't reach the server. Check the server address and that the laptop is running.")
+            var off = ApiError("Can't reach the server. Check the server address and that the laptop is running.")
+            off.offline = true // Night 3 (IU2): the onboarding steps word this as `AppModel.offlineText`
+            throw off
         }
         // Night 2: the person signed out while this was on its way — the answer belongs to nobody now.
         guard sessionEpoch == epoch else { throw CancellationError() }
