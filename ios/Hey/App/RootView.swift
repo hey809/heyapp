@@ -65,7 +65,8 @@ struct RootView: View {
                 PrivacyCover(message: message).zIndex(20)
             }
         }
-        .background(ShieldWindow(shown: model.locked || coverMessage != nil, shield: shield))
+        .background(ShieldWindow(shown: model.locked || coverMessage != nil,
+                                  takesKeyboard: model.locked || (coverMessage ?? nil) != nil, shield: shield))
         .animation(HeyMotion.small, value: model.locked)
         .onChange(of: model.locked) { locked in
             // Night 2: a link that came in while locked is acted on only now, after the PIN / Face ID.

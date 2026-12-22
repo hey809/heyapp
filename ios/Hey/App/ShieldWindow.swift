@@ -19,13 +19,18 @@ import UIKit
 struct ShieldWindow<Shield: View>: UIViewRepresentable {
     /// The shield is up (locked, Hey not active, or the screen is being recorded).
     var shown: Bool
+    /// Night 3: whether the app's keyboard is taken away while it is up. True for the lock screen and the recording cover;
+    /// false for the plain cover shown while Hey is briefly inactive (Control Center, the AutoFill/Passwords bar, an
+    /// alert from iOS): taking the keyboard then dropped focus from the field being typed in (CI: "Full name" lost focus
+    /// mid-sign-up), and the field is not reachable behind the cover anyway.
+    var takesKeyboard: Bool = true
     /// What it shows.
     var shield: Shield
 
     func makeUIView(context: Context) -> ShieldAnchor { ShieldAnchor(frame: .zero) }
 
     func updateUIView(_ anchor: ShieldAnchor, context: Context) {
-        anchor.apply(shown: shown, content: AnyView(shield))
+        anchor.apply(shown: shown, takesKeyboard: takesKeyboard, content: AnyView(shield))
     }
 }
 
@@ -34,6 +39,7 @@ final class ShieldAnchor: UIView {
     private var shieldWindow: UIWindow?
     private var host: UIHostingController<AnyView>?
     private var shown = false
+    private var takesKeyboard = true
     private var content: AnyView?
 
     private var keyboardObserver: NSObjectProtocol?
@@ -56,8 +62,9 @@ final class ShieldAnchor: UIView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("not used") }
 
-    func apply(shown: Bool, content: AnyView) {
+    func apply(shown: Bool, takesKeyboard: Bool, content: AnyView) {
         self.shown = shown
+        self.takesKeyboard = takesKeyboard
         self.content = content
         sync()
     }
@@ -100,7 +107,7 @@ final class ShieldAnchor: UIView {
      * app may use, so the app's own windows give up their first responder whenever the shield is up.
      */
     private func takeKeyboardAway() {
-        guard shown, let scene = window?.windowScene else { return }
+        guard shown, takesKeyboard, let scene = window?.windowScene else { return }
         for w in scene.windows where w !== shieldWindow { w.endEditing(true) }
     }
 }

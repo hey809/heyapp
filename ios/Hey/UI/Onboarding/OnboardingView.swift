@@ -684,11 +684,16 @@ struct VerifyCodeView: View {
         .toastHost(model.toast)
         .onAppear {
             model.error = nil
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { focused = true }
+            // Night 3 (CI walk on 74ca634): only while this is still the current step. A late focus here, or the one
+            // after an error below, could pull the keyboard back to this hidden field from under the profile step.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { if isCurrentStep && !model.busy { focused = true } }
         }
         .onReceive(ticker) { _ in if seconds > 0 { seconds -= 1 } }
+        // Leaving the step (the code was right, or Back / Edit): the hidden field gives up the keyboard at once, so it
+        // doesn't hold it while this screen fades out and the next screen's first field is tapped.
+        .onChange(of: model.stage) { s in if s != .verify { focused = false } }
         .onChange(of: model.error) { e in
-            guard let e else { return }
+            guard let e, isCurrentStep else { return }
             sent = nil
             // Night 3: only a WRONG code is wiped (and shaken). A dropped connection or a rate limit used to wipe a
             // right code too, so it had to be typed again; now Verify simply sends it again.
@@ -701,6 +706,9 @@ struct VerifyCodeView: View {
             focused = true
         }
     }
+
+    /// This screen is the step on show (it lingers for a moment while it fades out after the step has changed).
+    private var isCurrentStep: Bool { model.stage == .verify }
 
     /// The server's "wrong code" answer (`AppModel.wrongCodeText`).
     static func isWrongCode(_ error: String) -> Bool { error == AppModel.wrongCodeText }
