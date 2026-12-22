@@ -44,7 +44,7 @@ struct LineView: View {
                         if model.lineHeld(userId) {
                             heldCard(first: first)
                         } else if model.lineReissued(userId) {
-                            NoticePill(text: "\(first)'s line was re-issued — verify again", icon: "arrow.triangle.2.circlepath",
+                            NoticePill(text: "\(first)'s line was re-issued. Verify again.", icon: "arrow.triangle.2.circlepath",
                                        color: HeyColors.danger, background: HeyColors.dangerBg)
                         }
                     }
@@ -109,7 +109,7 @@ struct LineView: View {
                 Image(systemName: "exclamationmark.shield.fill").font(.system(size: 16)).foregroundColor(HeyColors.warn)
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Key changed — on hold")
+                    Text("Key changed, on hold")
                         .heyFont(.footnote)
                         .foregroundColor(HeyColors.warn)
                         .accessibilityAddTraits(.isHeader)

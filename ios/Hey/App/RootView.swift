@@ -44,6 +44,8 @@ struct RootView: View {
     var body: some View {
         ZStack {
             content
+                // Day 4 (D2/D4): the PIN screens, sign-up and verification only work upright.
+                .portraitOnly(when: model.locked || model.needsPinSetup || model.stage != .app)
             if model.stage == .app && !model.needsPinSetup {
                 CallOverlay().zIndex(5) // nothing when idle; full-screen call or the minimised pill
             }

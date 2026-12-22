@@ -340,11 +340,11 @@ struct NotificationPrimer: View {
                 .foregroundColor(HeyColors.ink)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityAddTraits(.isHeader)
-            Text("Without notifications, Hey only shows new messages while you have it open — and a call can't ring at all.")
+            Text("Without notifications, Hey only shows new messages while you have it open, and a call can't ring at all.")
                 .font(HeyFont.body(HeyType.body))
                 .foregroundColor(HeyColors.slate)
                 .fixedSize(horizontal: false, vertical: true)
-            Text("A Hey notification never carries what was written. At most it names who it is from, and only if you choose that in Settings ▸ Privacy & encryption ▸ Notification previews — it says nothing by default.")
+            Text("A Hey notification never carries what was written. At most it names who it is from, and only if you choose that in Settings ▸ Privacy & encryption ▸ Notification previews. By default it says nothing.")
                 .font(HeyFont.body(HeyType.secondary, relativeTo: .subheadline))
                 .foregroundColor(HeyColors.slate)
                 .fixedSize(horizontal: false, vertical: true)
@@ -536,6 +536,7 @@ struct TabMenu: View {
     var body: some View {
         Menu {
             Button { model.open(.me) } label: { Label("My profile", systemImage: "person.crop.circle") }
+            Button { model.openConnections() } label: { Label("My connections", systemImage: "person.2") } // Day 4 (D4)
             Button { model.open(.myCode) } label: { Label("Invite code & QR", systemImage: "qrcode") }
             Button { model.open(.linkedDevices) } label: { Label("Linked devices", systemImage: "laptopcomputer.and.iphone") }
             Button { model.open(.settings) } label: { Label("Settings", systemImage: "gearshape") }

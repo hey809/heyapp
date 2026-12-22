@@ -31,7 +31,9 @@ open class VNRequest: NSObject {
     public override init() {}
     open var revision: Int = 1
 }
-open class VNImageBasedRequest: VNRequest {}
+open class VNImageBasedRequest: VNRequest {
+    open var regionOfInterest: CGRect = CGRect(x: 0, y: 0, width: 1, height: 1)
+}
 open class VNDetectFaceRectanglesRequest: VNImageBasedRequest {
     open var results: [VNFaceObservation]? { nil }
 }
@@ -78,4 +80,19 @@ open class VNImageRequestHandler: NSObject {
     public init(cvPixelBuffer pixelBuffer: CVPixelBuffer, orientation: CGImagePropertyOrientation, options: [VNImageOption: Any] = [:]) {}
     public init(cvPixelBuffer pixelBuffer: CVPixelBuffer, options: [VNImageOption: Any] = [:]) {}
     open func perform(_ requests: [VNRequest]) throws {}
+}
+// Day 4 (D7, ID auto-capture): reading the text inside the card.
+public enum VNRequestTextRecognitionLevel: Int { case accurate = 0, fast = 1 }
+open class VNRecognizedText: NSObject {
+    open var string: String { "" }
+    open var confidence: Float { 0 }
+}
+open class VNRecognizedTextObservation: VNRectangleObservation {
+    open func topCandidates(_ maxCandidateCount: Int) -> [VNRecognizedText] { [] }
+}
+open class VNRecognizeTextRequest: VNImageBasedRequest {
+    open var recognitionLevel: VNRequestTextRecognitionLevel = .accurate
+    open var usesLanguageCorrection: Bool = true
+    open var minimumTextHeight: Float = 0
+    open var results: [VNRecognizedTextObservation]? { nil }
 }

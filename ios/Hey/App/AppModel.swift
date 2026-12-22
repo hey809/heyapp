@@ -44,7 +44,7 @@ final class AppModel: ObservableObject {
     private let placeStore: PlaceLockStore
     /// One-shot location for place locks.
     lazy var locator = Locator()
-    private lazy var flip = FlipDetector { [weak self] in self?.hideNow() }
+    private lazy var flip = FlipDetector { [weak self] in self?.onFlipDown() }
 
     // MARK: - app lock
 
@@ -108,6 +108,8 @@ final class AppModel: ObservableObject {
     @Published var tab: AppTab = .chats
     /// The pushed screens over the tabs (bind a NavigationStack to it). Appending a route loads what it needs.
     @Published var path: [Route] = [] { didSet { pathChanged(from: oldValue) } }
+    /// Day 4 (D4): my profile photo is being uploaded or removed (Edit profile and My profile show a spinner on it).
+    @Published private(set) var avatarSaving = false
 
     // MARK: - data from the server
 
@@ -969,6 +971,7 @@ final class AppModel: ObservableObject {
         profiles = [:]; permissions = [:]; callHistory = []; blocked = []; alias = nil
         groups = []; groupMembers = [:]; devices = []; groupsLoaded = false; callsLoaded = false
         online = [:]; typing = [:]; path = []; tab = .chats
+        avatarSaving = false // Day 4 (D4)
         opened = [:]; opening = []; lines = [:]; lineDevices = [:]; deviceReady = false; known = [:]
         chatNotices = [:]; sos = nil; sosWarning = nil; scheduledItems = []; scheduledLoaded = false
         verifyStatus = nil; lastIdResult = nil
@@ -1091,6 +1094,7 @@ final class AppModel: ObservableObject {
         case .scheduled: refreshScheduled()
         case .sos: refreshSos()
         case .verification: refreshVerifyStatus()
+        case .connections: refreshConversations() // Day 4 (D4)
         default: break
         }
     }
@@ -1111,6 +1115,12 @@ final class AppModel: ObservableObject {
 
     /// Connected (or me).
     func isConnected(_ userId: String) -> Bool { isSelf(userId) || conversations.contains { $0.contact.id == userId } }
+
+    /// Day 4 (D4): everyone I'm connected to (one per person, never me), in chat-list order. My connections sorts them.
+    var myConnections: [Contact] { ConnectionIndex.unique(conversations.map { $0.contact }, excluding: me?.id) }
+
+    /// Day 4 (D4): pushes My connections (the list is refreshed by `pathChanged`).
+    func openConnections() { open(.connections) }
 
     /// "Message yourself".
     func isSelf(_ userId: String) -> Bool { me?.id == userId }
@@ -1243,6 +1253,7 @@ final class AppModel: ObservableObject {
     /// Sets my photo (any image data; centre-cropped to square, 512×512 JPEG 0.85, no metadata).
     func setAvatar(imageData: Data) {
         run { [self] in
+            avatarSaving = true; defer { avatarSaving = false } // Day 4 (D4)
             guard let jpeg = ImageTools.squareCropJpeg(from: imageData, outputPixel: 512, quality: 0.85) else { throw ApiError("Couldn't read that photo.") }
             saveMe(try await api.setAvatar(jpeg: jpeg))
             if let id = me?.id { forgetAvatar("u:\(id)") }
@@ -1253,8 +1264,10 @@ final class AppModel: ObservableObject {
     /// Removes my photo.
     func removeAvatar() {
         run { [self] in
+            avatarSaving = true; defer { avatarSaving = false } // Day 4 (D4)
             saveMe(try await api.removeAvatar())
             if let id = me?.id { forgetAvatar("u:\(id)") }
+            showToast("Profile photo removed") // Day 4 (D4): it used to go without a word
         }
     }
 
@@ -2164,7 +2177,7 @@ final class AppModel: ObservableObject {
     fileprivate func lineSeen(_ userId: String, _ seen: KeyStore.Seen) {
         refreshLine(userId)
         if seen == .changed {
-            showToast("⟳ \(contact(userId)?.first ?? "Someone")'s line was re-issued — verify it again")
+            showToast("⟳ \(contact(userId)?.first ?? "Someone")'s line was re-issued. Verify it again.")
         }
     }
 
@@ -2837,6 +2850,10 @@ final class AppModel: ObservableObject {
             onSosWiped()
         case .world(let type, let payload):
             onWorldEvent?(type, payload)
+        case .unknown(let type, let payload) where type == "avatar_changed":
+            // Day 4 (D4): a connection changed or removed their photo. The old picture stayed cached for the rest of
+            // the session (Android drops it on `contacts_changed`); forget it so every avatar fetches the new one.
+            if let uid = payload["user_id"]?.string { forgetAvatar("u:\(uid)") }
         case .ping, .pong, .unknown:
             break
         }
@@ -3165,6 +3182,14 @@ final class AppModel: ObservableObject {
 
     private func updateFlip() {
         if resumed && flipEnabled && stage == .app { flip.start() } else { flip.stop() }
+    }
+
+    /// Day 4 (parity with Android's onFlipDown): the phone was turned face down. Not during a call (ringing or
+    /// connected): laying the phone face down is how people take a call on speaker, and hiding then would lock the
+    /// screen over the call controls. `/hide` typed in a chat still hides at any time.
+    private func onFlipDown() {
+        guard FlipRule.hides(inCall: activeCall != nil) else { return }
+        hideNow()
     }
 
     /// /hide and flip: lock Hey (PIN needed to come back) and open the decoy site if one is set.

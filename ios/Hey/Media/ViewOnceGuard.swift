@@ -164,14 +164,14 @@ enum ViewOnceGate: Equatable {
             return ""
         case .uncheckedCameraDenied:
             return "Without the camera, Hey can't check the light, your face or whether another camera is pointed at "
-                + "the screen. You can still open this photo once — the sender will be told it was opened without "
+                + "the screen. You can still open this photo once, but the sender will be told it was opened without "
                 + "the room check."
         case .refusedNoDetector:
             return "This phone can't run the check that looks for another camera pointed at the screen, so Hey won't "
-                + "show the photo here. It hasn't been opened — open it on a phone that can check."
+                + "show the photo here. It hasn't been opened. Open it on a phone that can check."
         case .refusedNoCamera:
             return "A view-once photo only opens while the front camera can check the room. This phone's camera "
-                + "isn't available, so the photo hasn't been opened — try another phone."
+                + "isn't available, so the photo hasn't been opened. Try another phone."
         }
     }
 }

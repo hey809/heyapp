@@ -284,3 +284,25 @@ open class UIPasteboard: NSObject {
 extension UIApplication {
     public static let willEnterForegroundNotification = Notification.Name("UIApplicationWillEnterForegroundNotification")
 }
+
+// Day 4 (D2): orientation (Hey/App/OrientationLock.swift).
+public struct UIInterfaceOrientationMask: OptionSet {
+    public var rawValue: UInt
+    public init(rawValue: UInt) { self.rawValue = rawValue }
+    public static let portrait = UIInterfaceOrientationMask(rawValue: 1 << 1)
+    public static let landscapeLeft = UIInterfaceOrientationMask(rawValue: 1 << 4)
+    public static let landscapeRight = UIInterfaceOrientationMask(rawValue: 1 << 3)
+    public static let portraitUpsideDown = UIInterfaceOrientationMask(rawValue: 1 << 2)
+    public static let allButUpsideDown: UIInterfaceOrientationMask = [.portrait, .landscapeLeft, .landscapeRight]
+}
+public enum UIInterfaceOrientation: Int { case unknown, portrait, portraitUpsideDown, landscapeLeft, landscapeRight }
+@MainActor public protocol UIApplicationDelegate: AnyObject {}
+extension UIApplication { public var connectedScenes: Set<UIScene> { [] } }
+extension UIViewController { public func setNeedsUpdateOfSupportedInterfaceOrientations() {} }
+extension UIWindowScene {
+    public var interfaceOrientation: UIInterfaceOrientation { .portrait }
+    public class GeometryPreferences {
+        public class iOS: GeometryPreferences { public init(interfaceOrientations: UIInterfaceOrientationMask) {} }
+    }
+    public func requestGeometryUpdate(_ p: GeometryPreferences, errorHandler: ((Error) -> Void)? = nil) {}
+}

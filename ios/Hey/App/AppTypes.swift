@@ -238,6 +238,8 @@ enum Route: Hashable {
     case scheduled
     /// Settings → Verification (6.0): face + ID status, retry, what is stored.
     case verification
+    /// Day 4 (D4): My connections, everyone I'm connected to A to Z (People tab, My profile, the tab ⋯ menu).
+    case connections
 }
 
 /// One conversation: a one-to-one chat (`userId`) or a group (`groupId`). `key` names it in local stores ("u:…" / "g:…").

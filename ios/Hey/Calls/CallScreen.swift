@@ -222,7 +222,7 @@ private struct MicDeniedView: View {
                          note: "Microphone is off. \(first) can't hear you.")
             Spacer()
             VStack(spacing: HeySpace.md) {
-                Text("Allow the microphone for Hey in Settings. Opening Settings ends this call — call \(first) again when you're back.")
+                Text("Allow the microphone for Hey in Settings. Opening Settings ends this call, so call \(first) again when you're back.")
                     .font(HeyFont.body(15))
                     .foregroundColor(.white)
                     .multilineTextAlignment(.center)

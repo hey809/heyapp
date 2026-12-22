@@ -329,7 +329,7 @@ struct ChatView: View {
                 Button { model.open(.line(userId: uid)) } label: {
                     HStack(spacing: 8) {
                         Image(systemName: "arrow.triangle.2.circlepath").font(.system(size: 14))
-                        Text("\(first)'s line was re-issued — verify again")
+                        Text("\(first)'s line was re-issued. Verify again.")
                             .font(HeyFont.body(HeyType.secondary, .medium))
                             .multilineTextAlignment(.leading)
                         Spacer(minLength: 0)
@@ -358,7 +358,7 @@ struct ChatView: View {
                 Image(systemName: "exclamationmark.shield.fill").font(.system(size: 16)).foregroundColor(HeyColors.warn)
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Key changed — messages on hold")
+                    Text("Key changed, messages on hold")
                         .font(HeyFont.body(HeyType.secondary, .semibold))
                         .foregroundColor(HeyColors.warn)
                         .accessibilityAddTraits(.isHeader)

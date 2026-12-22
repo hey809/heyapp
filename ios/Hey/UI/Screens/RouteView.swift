@@ -28,6 +28,7 @@ struct RouteView: View {
         case .flipHide: FlipHideView()
         case .scheduled: ScheduledView()
         case .verification: VerificationSettingsView()
+        case .connections: MyConnectionsView()
         }
     }
 }

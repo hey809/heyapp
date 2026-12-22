@@ -72,6 +72,7 @@ private struct MediaAttachModifier: ViewModifier {
                     }
                 }
                 .ignoresSafeArea()
+                .portraitOnly() // Day 4: the system camera is laid out for portrait
             }
     }
 
@@ -94,7 +95,8 @@ private struct MediaAttachModifier: ViewModifier {
     }
 }
 
-/// The system camera (photo or up to 3 minutes of video, medium quality).
+/// The system camera (photo or up to 3 minutes of video, medium quality). Day 4 (D4): `photosOnly` offers no video
+/// mode at all (the profile photo).
 struct CameraCapture: UIViewControllerRepresentable {
     enum Result {
         case photo(UIImage)
@@ -102,6 +104,7 @@ struct CameraCapture: UIViewControllerRepresentable {
         case cancelled
     }
 
+    var photosOnly: Bool = false
     let done: (Result) -> Void
 
     final class Coordinator: NSObject, UIImagePickerControllerDelegate, UINavigationControllerDelegate {
@@ -128,7 +131,7 @@ struct CameraCapture: UIViewControllerRepresentable {
     func makeUIViewController(context: Context) -> UIImagePickerController {
         let p = UIImagePickerController()
         p.sourceType = .camera
-        p.mediaTypes = [UTType.image.identifier, UTType.movie.identifier]
+        p.mediaTypes = photosOnly ? [UTType.image.identifier] : [UTType.image.identifier, UTType.movie.identifier]
         p.videoQuality = .typeMedium
         p.videoMaximumDuration = 180
         p.delegate = context.coordinator

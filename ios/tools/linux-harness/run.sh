@@ -35,20 +35,22 @@ FILES=(
   Hey/Core/E2ee.swift Hey/Core/Security/AppLock.swift Hey/Core/Security/FlipDetector.swift Hey/Core/Security/LocalStores.swift
   Hey/Core/Links/LinkAnalyser.swift Hey/Core/Links/Punycode.swift
   Hey/Core/Onboarding.swift Hey/Core/Legal.swift Hey/Media/ViewOnceGuard.swift Hey/Core/MessageOrder.swift Hey/Core/CappedRead.swift
-  Hey/App/AppTypes.swift Hey/App/AppModel.swift Hey/App/ShieldWindow.swift
+  Hey/App/AppTypes.swift Hey/App/AppModel.swift Hey/App/ShieldWindow.swift Hey/App/OrientationLock.swift
   Hey/UI/Theme.swift Hey/UI/Kit/Controls.swift Hey/UI/Kit/Rows.swift Hey/UI/Kit/Feedback.swift Hey/UI/Kit/TopBars.swift
   Hey/UI/Kit/Seal.swift Hey/UI/Kit/Avatar.swift
   Hey/UI/Onboarding/OnboardingView.swift
   Hey/UI/Screens/Settings/VerificationScreen.swift Hey/UI/Screens/Settings/SettingsScreens.swift
   Hey/UI/Screens/People/ProfileScreens.swift Hey/UI/Screens/Common/ScreenKit.swift Hey/UI/Screens/AppModel+Screens.swift
   Hey/UI/Screens/RouteView.swift Hey/UI/Lock/LockViews.swift Hey/App/RootView.swift Hey/UI/Screens/Chat/ChatItem.swift
-  Hey/Media/CameraSession.swift Hey/Media/VerifyCapture.swift Hey/Media/FaceVerifyView.swift
+  Hey/Media/CameraSession.swift Hey/Media/VerifyDecisions.swift Hey/Media/VerifyCapture.swift Hey/Media/FaceVerifyView.swift
   Hey/Media/IdCaptureView.swift Hey/Media/FaceScanView.swift
   Hey/Media/ViewOnce.swift Hey/Media/PhoneDetector.swift
   Hey/Media/QRCode.swift Hey/UI/Screens/People/LineAndCode.swift
   # Night 3 pass 2 (IU1): the chat, group and tab screens.
   Hey/UI/Screens/Chat/ChatView.swift Hey/UI/Screens/Chat/Bubbles.swift Hey/UI/Screens/Chat/ChatTools.swift Hey/UI/Screens/Tabs/ChatsTab.swift
   Hey/UI/Screens/Groups/GroupScreens.swift Hey/UI/Screens/Tabs/CallsTab.swift
+  # Day 4 (D4): the People tab and My connections.
+  Hey/UI/Screens/Tabs/PeopleTab.swift Hey/UI/Screens/People/MyConnectionsView.swift Hey/UI/Screens/People/ConnectionIndex.swift
 )
 ARGS=()
 for f in "${FILES[@]}"; do

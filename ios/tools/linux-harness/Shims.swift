@@ -24,11 +24,9 @@ extension AppModel { func unregisterPush() async {} }
 
 // Screens outside the checked set (RouteView / RootView name them; signatures as in their files).
 struct GroupsTab: View { var body: some View { EmptyView() } }
-struct PeopleTab: View { var body: some View { EmptyView() } }
+// Day 4 (D4): PeopleTab (and its InviteCodeEntry) are checked now (run.sh), so their stand-ins are gone.
 struct CallOverlay: View { var body: some View { EmptyView() } }                                      // Calls/CallScreen.swift
 
-// Hey/UI/Screens/Tabs/PeopleTab.swift (outside the checked set)
-struct InviteCodeEntry: View { @EnvironmentObject var model: AppModel; var body: some View { EmptyView() } }
 
 // Night 3 pass 2 (IU1): names ChatView reaches outside the checked set (signatures as in their files).
 import PhotosUI
@@ -55,3 +53,22 @@ struct VoiceNoteBubble: View {
     init(message: GroupMessage) {}
     var body: some View { EmptyView() }
 }
+// Day 4 (D4): Hey/Media/AttachSheet.swift's system camera, used by the profile photo options (ProfileScreens.swift).
+struct CameraCapture: View {
+    enum Result {
+        case photo(UIImage)
+        case video(URL)
+        case cancelled
+    }
+    var photosOnly: Bool = false
+    let done: (Result) -> Void
+    var body: some View { EmptyView() }
+}
+// UIKit's picker, which the UIKit stub doesn't have: only the camera check is used outside AttachSheet.swift.
+final class UIImagePickerController {
+    enum SourceType { case photoLibrary, camera, savedPhotosAlbum }
+    static func isSourceTypeAvailable(_ sourceType: SourceType) -> Bool { true }
+}
+
+// Day 4 (D2): Hey/Calls/PushCenter.swift (outside the checked set); Hey/App/OrientationLock.swift extends it.
+final class HeyAppDelegate: NSObject, UIApplicationDelegate {}

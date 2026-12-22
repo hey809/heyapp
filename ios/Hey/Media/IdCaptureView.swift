@@ -271,6 +271,8 @@ struct IdCheckView: View {
             flow.clear()
             camera.stop()
         }
+        // Day 4: the app can turn now (D2), but the ID camera's frame, guide and Vision checks are portrait geometry
+        .portraitOnly()
         .onChange(of: flow.phase) { p in
             if case .capture = p { camera.start(); flow.startWatching(camera) } else { camera.stop() }
             if p == .needsDob { editingDob = true } // 409 → straight to the date-of-birth field
@@ -328,11 +330,11 @@ struct IdCheckView: View {
                     .font(.system(size: 40)).foregroundColor(HeyColors.alert)
                 heading("You already have a Hey account",
                         "This ID is on another Hey account, and your face, name and date of birth all match it. "
-                        + "You can move to this number — but the old account is deleted, completely.")
+                        + "You can move to this number, but the old account is deleted, completely.")
                 VStack(alignment: .leading, spacing: 8) {
                     recoverRow("Old account", info.maskedPhone)
                     if let at = info.createdAt { recoverRow("Created", HeyTime.longDate(at)) }
-                    recoverRow("This phone", model.me?.phone ?? "—")
+                    recoverRow("This phone", model.me?.phone ?? "Not set")
                 }
                 .padding(14)
                 .background(RoundedRectangle(cornerRadius: 14).fill(Color.white.opacity(0.08)))
@@ -453,7 +455,7 @@ struct IdCheckView: View {
                     }
                 }
             }
-            Text("Your full ID number is never stored. The photos are deleted after the check — or, if a person needs to look at your ID, kept encrypted for at most 7 days.")
+            Text("Your full ID number is never stored. The photos are deleted after the check or, if a person needs to look at your ID, kept encrypted for at most 7 days.")
                 .font(HeyFont.body(13)).foregroundColor(HeyColors.onDarkMuted)
         }
     }
@@ -591,8 +593,8 @@ struct IdCheckView: View {
                 switch problem {
                 case .nameMismatch:
                     VStack(alignment: .leading, spacing: 6) {
-                        nameRow("On your ID", r.nameOnId ?? "—")
-                        nameRow("Your profile", r.nameMatch?.profileName ?? model.me?.name ?? "—")
+                        nameRow("On your ID", r.nameOnId ?? "Not read")
+                        nameRow("Your profile", r.nameMatch?.profileName ?? model.me?.name ?? "Not set")
                     }
                     .padding(14)
                     .background(RoundedRectangle(cornerRadius: 14).fill(Color.white.opacity(0.08)))
@@ -602,7 +604,8 @@ struct IdCheckView: View {
                 case .alreadyLinked:
                     note("Each ID can verify one Hey account. Use an ID that isn't linked to another account.")
                 case .expired, .other:
-                    EmptyView()
+                    // Day 4: no portrait found on the card (server PORTRAIT_REASON, a retry that costs no attempt)
+                    if let tip = idPortraitHint(r.reason) { note(tip) }
                 }
                 if let n = model.verifyStatus?.attemptsLeft {
                     Text(n == 1 ? "1 try left today." : "\(n) tries left today.").font(HeyFont.body(13)).foregroundColor(HeyColors.onDarkMuted)

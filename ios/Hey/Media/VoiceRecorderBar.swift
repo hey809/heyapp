@@ -179,7 +179,7 @@ struct VoiceRecorderBar: View {
                 Button {
                     style = s
                 } label: {
-                    if s == current { Label("\(s.label) — \(s.detail)", systemImage: "checkmark") } else { Text("\(s.label) — \(s.detail)") }
+                    if s == current { Label("\(s.label) · \(s.detail)", systemImage: "checkmark") } else { Text("\(s.label) · \(s.detail)") }
                 }
             }
         } label: {

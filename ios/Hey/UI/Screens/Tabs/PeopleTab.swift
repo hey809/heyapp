@@ -18,6 +18,30 @@ struct PeopleTab: View {
     @State private var busy: Set<String> = []
 
     var body: some View {
+        peopleList
+        .onAppear {
+            if query != model.peopleQuery { query = model.peopleQuery }
+            model.refreshRequests()
+            if model.people.isEmpty { model.searchPeople(model.peopleQuery, debounce: false) }
+        }
+        // After a request went through, the spinner stays until the lists show the new state (so the old Accept
+        // can't be tapped a second time in between); `done` below handles failures and the rare unchanged list.
+        .onChange(of: model.requests) { _ in busy.removeAll() }
+        .onChange(of: model.people) { _ in busy.removeAll() }
+        .alert("Cancel request?",
+               isPresented: Binding(get: { cancelTarget != nil }, set: { if !$0 { cancelTarget = nil } })) {
+            Button("Cancel request") {
+                if let t = cancelTarget { act(t.personId) { done in model.cancelRequest(requestId: t.id, name: t.name, done: done) } }
+            }
+            Button("Keep it", role: .cancel) {}
+        } message: {
+            Text("\(firstName(cancelTarget?.name ?? "")) won't see your request any more. You can send a new one later.")
+        }
+        .heySheet(isPresented: $codeSheet) { InviteCodeEntry().environmentObject(model) }
+    }
+
+    /// The People list: search, requests, My connections, invite code, results.
+    private var peopleList: some View {
         VStack(spacing: 0) {
             TabTopBar("People") {
                 IconBtn("qrcode.viewfinder", label: "Scan a QR code", tint: .white) { model.open(.scan(mode: .alias, target: nil)) }
@@ -49,6 +73,11 @@ struct PeopleTab: View {
                             }
                         }
                         if !incoming.isEmpty || !outgoing.isEmpty { HeyDivider().padding(.top, HeySpace.sm) }
+                        // Day 4 (D4): everyone you're connected to, A to Z (like WhatsApp's contacts).
+                        SettingsRow(icon: "person.2", title: "My connections",
+                                    subtitle: connectionsLine, chevron: true) {
+                            model.openConnections()
+                        }
                         SettingsRow(icon: "number", title: "Have an invite code?",
                                     subtitle: "Type it or scan their QR to send a request", chevron: true) {
                             codeSheet = true
@@ -66,25 +95,6 @@ struct PeopleTab: View {
             }
         }
         .background(HeyColors.surface)
-        .onAppear {
-            if query != model.peopleQuery { query = model.peopleQuery }
-            model.refreshRequests()
-            if model.people.isEmpty { model.searchPeople(model.peopleQuery, debounce: false) }
-        }
-        // After a request went through, the spinner stays until the lists show the new state (so the old Accept
-        // can't be tapped a second time in between); `done` below handles failures and the rare unchanged list.
-        .onChange(of: model.requests) { _ in busy.removeAll() }
-        .onChange(of: model.people) { _ in busy.removeAll() }
-        .alert("Cancel request?",
-               isPresented: Binding(get: { cancelTarget != nil }, set: { if !$0 { cancelTarget = nil } })) {
-            Button("Cancel request") {
-                if let t = cancelTarget { act(t.personId) { done in model.cancelRequest(requestId: t.id, name: t.name, done: done) } }
-            }
-            Button("Keep it", role: .cancel) {}
-        } message: {
-            Text("\(firstName(cancelTarget?.name ?? "")) won't see your request any more. You can send a new one later.")
-        }
-        .heySheet(isPresented: $codeSheet) { InviteCodeEntry().environmentObject(model) }
     }
 
     /// "Results" / "On Hey", with a small spinner while a search is running over results already shown.
@@ -157,6 +167,12 @@ struct PeopleTab: View {
                 }
             }
         }
+    }
+
+    /// "12 connections · see them all", or how to get the first one.
+    private var connectionsLine: String {
+        let n = model.myConnections.count
+        return n == 0 ? "People you connect with show up here" : "\(ConnectionIndex.countText(n)) · see them all"
     }
 
     /// The people under "Results" / "On Hey": not me, and (outside a search) not those already in Requests or Sent.

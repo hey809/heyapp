@@ -15,7 +15,7 @@ enum VerifyCopy {
         ("trash", "Photos are deleted after the check",
          "Your Hey server checks them right away and then deletes them. If an ID needs a person to look at it, it is kept encrypted for at most 7 days."),
         ("lock.shield", "An encrypted face template is kept",
-         "A set of numbers describing your face — not a photo — is stored encrypted, so Hey can re-check it's you later (for example on a new phone)."),
+         "A set of numbers describing your face (not a photo) is stored encrypted, so Hey can re-check it's you later (for example on a new phone)."),
         ("person.crop.circle.badge.xmark", "Deleted with your account",
          "The template, the name on your ID and the result are deleted when you delete your account. Hey never stores your full ID number."),
     ]
@@ -29,10 +29,10 @@ enum VerifyCopy {
         // Night 2 (claims audit, checked against server app/models.py VerifyState + routers/verify.py purge): the server
         // keeps at most the last 4 characters of the document number (masked) and a keyed fingerprint of it that can't
         // be turned back into the number — so "full" ID number; review images are swept once `review_until` (7 days) passes.
-        ("Not kept", "Your face photos and ID photos — they're deleted after the check, or kept encrypted for at most 7 days if a person needs to look at your ID. Your full ID number and Aadhaar number are never stored, and nor is the date of birth read from your ID."),
+        ("Not kept", "Your face photos and ID photos: they're deleted after the check, or kept encrypted for at most 7 days if a person needs to look at your ID. Your full ID number and Aadhaar number are never stored, and nor is the date of birth read from your ID."),
         ("Under review", "If a person has to look at your ID, the photos are kept encrypted for at most 7 days, then deleted automatically."),
         ("Deleting", "Everything here is deleted when you delete your account (Settings → Delete account)."),
-        ("Who sees it", "Other people only see the verified badge — never your photos, template or ID details."),
+        ("Who sees it", "Other people only see the verified badge, never your photos, template or ID details."),
     ]
 }
 
@@ -84,7 +84,7 @@ struct VerifyConsentSheet: View {
                         }
                         .accessibilityElement(children: .combine)
                     }
-                    Text("The checks run on your Hey server with its own software — no other company receives your photos.")
+                    Text("The checks run on your Hey server with its own software. No other company receives your photos.")
                         .font(HeyFont.body(13))
                         .foregroundColor(HeyColors.slate)
                         .fixedSize(horizontal: false, vertical: true)
@@ -176,7 +176,7 @@ final class FaceFlow: ObservableObject {
 
     init(mode: Mode) { self.mode = mode }
 
-    private struct StepTimeout: Error {}
+    private struct StepTimeout: Error { var step: String? = nil }
 
     var busy: Bool {
         switch phase {
@@ -267,12 +267,22 @@ final class FaceFlow: ObservableObject {
             recording = true
             hint = nil
             phase = .step(0)
+            var nodFollowing = false
+            var stepServerProgress = 0.0
+            var serverNodHint: String?
             poses: while true {
                 let remaining = Self.stepTimeout - (verifyClock() - stepStart)
-                if remaining <= 0 { throw StepTimeout() }
+                if remaining <= 0 { throw StepTimeout(step: steps[i]) }
                 // 8.1: the countdown, from `extendAt` seconds out (updated once per pose round, ~3–4 a second)
                 let left: Int? = remaining <= Double(Self.extendAt) ? Int(remaining.rounded(.up)) : nil
                 if left != secondsLeft { secondsLeft = left }
+                let step = steps[i]
+                // Day 4, the nod (D5 contract): frames keep going to the server 3 to 4 a second, exactly as in the
+                // other steps, and the server measures the nod. The phone follows the head only for the screen: a
+                // smooth ring inside each half and live words (FaceAnalyzer.nodStatus).
+                let isNod = step == "nod"
+                if isNod != nodFollowing { analyzer.setNod(isNod); nodFollowing = isNod }
+                if isNod { showNod(serverProgress: stepServerProgress, serverHint: serverNodHint) }
                 let wait = Self.poseGap - (verifyClock() - lastSent)
                 if wait > 0 { try await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000)) }
                 try Task.checkCancellation()
@@ -282,14 +292,13 @@ final class FaceFlow: ObservableObject {
                     continue
                 }
                 lastSent = verifyClock()
-                let step = steps[i]
                 let r: PoseOut
                 do {
                     r = try await api.facePose(sessionId: session.sessionId, step: step, frame: grab.small)
                 } catch let e as ApiError where e.code == 409 {
                     // the server is on another step: follow it
                     if let n = e.next, let j = steps.firstIndex(of: n), j != i {
-                        i = j; stepStart = verifyClock(); secondsLeft = nil; stepProgress = 0; phase = .step(i)
+                        i = j; stepStart = verifyClock(); secondsLeft = nil; stepProgress = 0; stepServerProgress = 0; phase = .step(i)
                         continue
                     }
                     throw StepTimeout() // out of step and no way to resync: start over
@@ -298,18 +307,25 @@ final class FaceFlow: ObservableObject {
                     // That is a fresh start, not an error: the same "Let's try that again" as a step running out.
                     throw StepTimeout()
                 }
-                hint = r.hint
+                if isNod {
+                    if let p = r.progress { analyzer.nodServerProgress(p) }
+                    serverNodHint = r.hint
+                } else {
+                    hint = r.hint
+                }
                 if r.ok {
                     // keep the first and the newest accepted frames (a nod's "down" and "back up" both stay)
                     if kept[i].count >= perStep { kept[i].remove(at: min(1, kept[i].count - 1)) }
                     kept[i].append(grab.full)
                 }
-                if let p = r.progress { stepProgress = min(1, max(0, p)) }
+                if let p = r.progress { stepServerProgress = min(1, max(0, p)) }
+                if isNod { showNod(serverProgress: stepServerProgress, serverHint: serverNodHint) }
+                else if r.progress != nil { stepProgress = stepServerProgress }
                 if r.done { stepProgress = 1; notify(nil); break poses }
                 if let n = r.next, n != step {
                     notify(nil) // step complete
                     guard let j = steps.firstIndex(of: n) else { break poses }
-                    i = j; stepStart = verifyClock(); secondsLeft = nil; stepProgress = 0; hint = nil; phase = .step(i)
+                    i = j; stepStart = verifyClock(); secondsLeft = nil; stepProgress = 0; stepServerProgress = 0; hint = nil; phase = .step(i)
                 }
             }
             recording = false
@@ -332,9 +348,9 @@ final class FaceFlow: ObservableObject {
             }
         } catch is CancellationError {
             analyzer.clear()
-        } catch is StepTimeout {
+        } catch let t as StepTimeout {
             analyzer.clear()
-            phase = .retry("Let's try that again")
+            phase = .retry(stepTimeoutReason(t.step))
             notify(.warning)
         } catch let e as ApiError {
             analyzer.clear()
@@ -348,6 +364,19 @@ final class FaceFlow: ObservableObject {
         }
         recording = false
         secondsLeft = nil
+    }
+
+    /// Day 4: the nod step's ring and words. The server's progress (0, 0.5, 1) is the floor and the only way to finish;
+    /// the phone's own follower fills in between (never past 0.95). A real problem from the server ("Move closer",
+    /// "Only one face please", "Bring your face into the oval") is shown as it is; its generic nod words are replaced
+    /// by the live ones (same as Android's NodGuide).
+    private func showNod(serverProgress: Double, serverHint: String?) {
+        let st = analyzer.nodStatus()
+        let local = serverProgress >= 0.5 ? max(0.5, st.progress) : min(0.45, st.progress)
+        let p = max(serverProgress, min(0.95, local))
+        if abs(p - stepProgress) > 0.005 { stepProgress = p }
+        let h = nodShownHint(server: serverHint, local: st.hint)
+        if h != hint { hint = h }
     }
 
     private func notify(_ kind: UINotificationFeedbackGenerator.FeedbackType?) {
@@ -432,6 +461,9 @@ struct FaceCheckView: View {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { onPassed() }
             }
         }
+        // Day 4: the app can turn to landscape now (D2), but the camera frames, the oval and the Vision checks are
+        // portrait geometry (CameraSession fixes the video to portrait): hold portrait while the face check is shown.
+        .portraitOnly()
         .sheet(isPresented: $consent) {
             VerifyConsentSheet {
                 consented = true

@@ -316,7 +316,7 @@ struct ViewOnceScreen: View {
                 .foregroundColor(Color(hex: 0xD2DBF2))
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
-            Text("Still unopened — the sender has not been told anything.")
+            Text("Still unopened. The sender has not been told anything.")
                 .font(HeyFont.body(13))
                 .foregroundColor(HeyColors.onDarkMuted)
                 .multilineTextAlignment(.center)
@@ -390,7 +390,7 @@ struct ViewOnceScreen: View {
 
     private var footnote: String {
         if openedUnchecked {
-            return "Opened without the room check — the sender was told. View-once photos are never saved on this phone."
+            return "Opened without the room check, and the sender was told. View-once photos are never saved on this phone."
         }
         guard checking else { return "View-once photos are never saved on this phone." }
         return "Checked \(room.frames) frames · the photo closes at once if the light drops, your face leaves, or a camera appears"

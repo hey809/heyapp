@@ -202,6 +202,14 @@ final class FaceAnalyzer: @unchecked Sendable {
     private var hints = true
     private var waiter: CheckedContinuation<Grab?, Never>?
     private var ticket = 0
+    // Day 4, the nod step: the head is also followed on the phone (face landmarks, ~12 a second) for a smooth ring and
+    // live words. It never picks or holds back frames: the server measures the nod (D5 contract).
+    private var nodOn = false
+    private var nodBusy = false
+    private var lastNod: TimeInterval = 0
+    private var tracker = NodTracker()
+    /// Seconds between landmark looks in the nod step.
+    static let nodEvery: TimeInterval = 0.08
 
     /// The most recent Vision look (nil until the first frame).
     var latest: Sample? { lock.lock(); defer { lock.unlock() }; return _latest }
@@ -243,8 +251,65 @@ final class FaceAnalyzer: @unchecked Sendable {
         waiter = nil
         _latest = nil
         hints = true
+        nodOn = false
+        tracker = NodTracker()
         lock.unlock()
         w?.resume(returning: nil)
+    }
+
+    // MARK: nod
+
+    /// What the app's own nod follower says right now (screen only).
+    struct NodStatus {
+        var progress: Double
+        var hint: String
+    }
+
+    /// Starts (fresh) or stops following the head for the nod step.
+    func setNod(_ on: Bool) {
+        lock.lock()
+        nodOn = on
+        tracker = NodTracker()
+        lock.unlock()
+    }
+
+    func nodStatus(now: TimeInterval = verifyClock()) -> NodStatus {
+        lock.lock(); defer { lock.unlock() }
+        return NodStatus(progress: tracker.progress, hint: tracker.hint(now: now))
+    }
+
+    /// The server's progress for the nod step (0, 0.5, 1): moves the on-screen follower to the second half.
+    func nodServerProgress(_ p: Double) {
+        lock.lock(); defer { lock.unlock() }
+        if p >= 1 { tracker.finished() } else if p >= 0.5 { tracker.serverAcceptedDown() }
+    }
+
+    /// The head's tilt in one frame (see `nodValue`), nil if there is no clear face.
+    private func nodReading(_ pb: CVPixelBuffer) -> Double? {
+        let request = VNDetectFaceLandmarksRequest()
+        let handler = VNImageRequestHandler(cvPixelBuffer: pb, orientation: .up, options: [:])
+        try? handler.perform([request])
+        guard let face = (request.results ?? []).filter({ $0.confidence >= 0.5 }).max(by: { $0.boundingBox.width < $1.boundingBox.width }),
+              let marks = face.landmarks else { return nil }
+        let w = CGFloat(CVPixelBufferGetWidth(pb)), h = CGFloat(CVPixelBufferGetHeight(pb))
+        let bb = face.boundingBox
+        // landmark points are 0…1 inside the face box; into pixels (y up), so both axes have the same scale
+        func centre(_ r: VNFaceLandmarkRegion2D?) -> CGPoint? {
+            guard let pts = r?.normalizedPoints, !pts.isEmpty else { return nil }
+            let n = CGFloat(pts.count)
+            let x = pts.reduce(0) { $0 + $1.x } / n, y = pts.reduce(0) { $0 + $1.y } / n
+            return CGPoint(x: (bb.minX + x * bb.width) * w, y: (bb.minY + y * bb.height) * h)
+        }
+        guard let l = centre(marks.leftEye), let r = centre(marks.rightEye), let nose = centre(marks.nose),
+              let mouth = centre(marks.outerLips) else { return nil }
+        return nodValue(NodFace(leftEye: l, rightEye: r, nose: nose, mouth: mouth))
+    }
+
+    private func nodFrame(_ pb: CVPixelBuffer, at now: TimeInterval) {
+        let v = nodReading(pb)
+        lock.lock()
+        if nodOn { _ = tracker.feed(at: now, value: v) }
+        lock.unlock()
     }
 
     private func frame(_ pb: CVPixelBuffer) {
@@ -254,6 +319,8 @@ final class FaceAnalyzer: @unchecked Sendable {
         waiter = nil
         let look = hints && now - lastRun >= 0.2 && !busy
         if look { lastRun = now; busy = true }
+        let nod = nodOn && now - lastNod >= Self.nodEvery && !nodBusy
+        if nod { lastNod = now; nodBusy = true }
         lock.unlock()
 
         if let w {
@@ -263,6 +330,10 @@ final class FaceAnalyzer: @unchecked Sendable {
             } else {
                 w.resume(returning: nil)
             }
+        }
+        if nod {
+            nodFrame(pb, at: now)
+            lock.lock(); nodBusy = false; lock.unlock()
         }
         guard look else { return }
         defer { lock.lock(); busy = false; lock.unlock() }
@@ -296,7 +367,7 @@ func faceStepPrompt(_ step: String) -> String {
     case "front": return "Look straight at the camera"
     case "turn_left": return "Turn your head left"
     case "turn_right": return "Turn your head right"
-    case "nod": return "Nod your head"
+    case "nod": return "Nod your head: chin down, then back up"
     case "blink": return "Blink"
     default: return step.replacingOccurrences(of: "_", with: " ").capitalized
     }
@@ -317,56 +388,60 @@ func faceStepIcon(_ step: String) -> String {
 
 /**
  * Watches back-camera frames for the ID check (about 6 a second): the document's outline (Vision rectangle
- * detection, card-like proportions) and how sharp the picture is inside the on-screen card frame.
+ * detection, limited to the chosen document's proportions), how sharp the picture is inside the on-screen card frame,
+ * and (day 4, about 3 a second while a card-shaped outline is in view) whether there is printed text inside that
+ * outline. `AutoShutter` (VerifyDecisions.swift) decides from these readings.
  */
 final class CardDetector: @unchecked Sendable {
-    struct Reading {
-        var at: TimeInterval
-        /// Corners top-left, top-right, bottom-right, bottom-left; 0…1 with the origin at the TOP left (view-like).
-        var quad: [CGPoint]?
-        /// Bounding box of `quad` in the same coordinates.
-        var box: CGRect?
-        /// `VerifyImages.sharpness` inside the on-screen card frame only (`region`).
-        var sharpness: Double
-        var luma: Double
-    }
+    typealias Reading = CardReading
 
     private let lock = NSLock()
     private var _latest: Reading?
     private var lastRun: TimeInterval = 0
+    private var lastText: TimeInterval = 0
+    private var text: CardText?
     private var busy = false
 
     private var _region = CGRect(x: 0.07, y: 0.3, width: 0.86, height: 0.4)
 
     var latest: Reading? { lock.lock(); defer { lock.unlock() }; return _latest }
 
-    /// The on-screen card frame in frame coordinates (0…1, origin top-left): sharpness is measured inside it only.
+    /// The on-screen card frame in frame coordinates (0…1, origin top-left): sharpness is measured inside it only, and
+    /// its proportions say which card shape to look for.
     var region: CGRect {
         get { lock.lock(); defer { lock.unlock() }; return _region }
-        set { lock.lock(); _region = newValue; _latest = nil; lock.unlock() }
+        set { lock.lock(); _region = newValue; _latest = nil; text = nil; lock.unlock() }
     }
+
+    /// Seconds between text readings (the text reader is the slow part).
+    static let textEvery: TimeInterval = 0.33
 
     func attach(_ camera: CameraSession) {
         camera.onFrame = { [weak self] pb in self?.analyse(pb) }
     }
 
-    func clear() { lock.lock(); _latest = nil; lock.unlock() }
+    func clear() { lock.lock(); _latest = nil; text = nil; lock.unlock() }
 
     private func analyse(_ pb: CVPixelBuffer) {
         let now = verifyClock()
         lock.lock()
         let due = now - lastRun >= 0.15 && !busy
         if due { lastRun = now; busy = true }
+        let frame = _region
         lock.unlock()
         guard due else { return }
         defer { lock.lock(); busy = false; lock.unlock() }
 
+        let pw = CVPixelBufferGetWidth(pb), ph = CVPixelBufferGetHeight(pb)
+        let frameAspect = pw > 0 && ph > 0 ? Double(pw) / Double(ph) : 0.75
+        // Vision's ratio is short side / long side; the chosen card's, with room for a little perspective
+        let expected = CardGeometry.expectedAspect(target: frame)
         let request = VNDetectRectanglesRequest()
-        request.minimumAspectRatio = 0.5   // short / long side: ID-1 0.63, passport page 0.70
-        request.maximumAspectRatio = 0.85
+        request.minimumAspectRatio = Float(min(1, 1 / (expected * 1.2)))
+        request.maximumAspectRatio = Float(min(1, 1 / (expected * 0.83)))
         request.minimumSize = 0.3
-        request.minimumConfidence = 0.6
-        request.quadratureTolerance = 25
+        request.minimumConfidence = 0.7
+        request.quadratureTolerance = 20
         request.maximumObservations = 1
         let handler = VNImageRequestHandler(cvPixelBuffer: pb, orientation: .up, options: [:])
         try? handler.perform([request])
@@ -374,42 +449,27 @@ final class CardDetector: @unchecked Sendable {
         let flip = { (p: CGPoint) in CGPoint(x: p.x, y: 1 - p.y) }
         let quad = r.map { [flip($0.topLeft), flip($0.topRight), flip($0.bottomRight), flip($0.bottomLeft)] }
         let box = r.map { CGRect(x: $0.boundingBox.minX, y: 1 - $0.boundingBox.maxY, width: $0.boundingBox.width, height: $0.boundingBox.height) }
-        let frame = region // top-left origin → Vision's bottom-left origin
+
+        // Text inside the outline, only while the outline looks like the card (no point reading a phone screen).
+        var seen: CardText?
+        lock.lock(); seen = text; let textDue = now - lastText >= Self.textEvery; lock.unlock()
+        if let r, let q = quad, textDue,
+           let a = CardGeometry.aspect(q, frameAspect: frameAspect), abs(a - expected) / expected <= AutoShutter.aspectTolerance {
+            let reader = VNRecognizeTextRequest()
+            reader.recognitionLevel = .fast
+            reader.usesLanguageCorrection = false
+            reader.regionOfInterest = r.boundingBox.intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
+            try? handler.perform([reader])
+            let strings = (reader.results ?? []).compactMap { $0.topCandidates(1).first }
+                .filter { $0.confidence >= 0.3 }.map(\.string)
+            seen = CardText.from(strings, at: now)
+            lock.lock(); text = seen; lastText = now; lock.unlock()
+        }
         let sharp = VerifyImages.sharpness(pb, in: CGRect(x: frame.minX, y: 1 - frame.maxY, width: frame.width, height: frame.height))
-        let reading = Reading(at: now, quad: quad, box: box, sharpness: sharp, luma: VerifyImages.meanLuma(pb))
+        let reading = Reading(at: now, quad: quad, box: box, sharpness: sharp, luma: VerifyImages.meanLuma(pb),
+                              frameAspect: frameAspect, text: seen)
         lock.lock(); _latest = reading; lock.unlock()
     }
 }
 
-/**
- * Decides when to take the ID photo by itself: the document is found, big enough, roughly where the on-screen frame
- * is, held still for ~0.6 s, and at least as sharp as 85 % of the sharpest view seen in the last 2.5 s (sharpness is
- * relative to the scene, so no fixed number would fit every card and light).
- */
-struct AutoShutter {
-    private var history: [CardDetector.Reading] = []
-    private(set) var hint: String = "Fit the card inside the frame"
-
-    /// Feed the latest reading; true when it's time to take the photo.
-    mutating func feed(_ r: CardDetector.Reading?, target: CGRect) -> Bool {
-        guard let r else { hint = "Starting the camera…"; return false }
-        if history.last?.at != r.at { history.append(r) }
-        history.removeAll { r.at - $0.at > 2.5 }
-        if r.luma < 0.15 { hint = "More light needed"; return false }
-        guard let box = r.box, let quad = r.quad else { hint = "Fit the card inside the frame"; return false }
-        if box.width < target.width * 0.72 { hint = "Move closer"; return false }
-        if box.width > min(0.98, target.width * 1.18) { hint = "Move back a little"; return false }
-        if abs(box.midX - target.midX) > 0.12 || abs(box.midY - target.midY) > 0.12 { hint = "Fit the card inside the frame"; return false }
-        // still: corners moved less than 2 % over the last ~0.6 s
-        let recent = history.filter { r.at - $0.at <= 0.65 && $0.quad != nil }
-        guard recent.count >= 3, let first = recent.first?.quad else { hint = "Hold still"; return false }
-        let moved = zip(first, quad).map { hypot($0.x - $1.x, $0.y - $1.y) }.max() ?? 1
-        if moved > 0.02 { hint = "Hold still"; return false }
-        let best = history.map(\.sharpness).max() ?? 0
-        if r.sharpness < best * 0.85 || r.sharpness < 2 { hint = "Hold still — focusing"; return false }
-        hint = "Hold still"
-        return true
-    }
-
-    mutating func reset() { history = []; hint = "Fit the card inside the frame" }
-}
+// AutoShutter (when to take the ID photo by itself) lives in VerifyDecisions.swift with the other pure decisions.

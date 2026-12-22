@@ -902,7 +902,7 @@ struct VerificationFlowView: View {
                         idPoint("checkmark.seal",
                                 "This is what the seal means: a document showed this name is yours. Nobody else can get a seal with your document.")
                         idPoint("eye.slash",
-                                "Other people never see it — only the seal beside your name. If the automatic check is unsure, a person at Hey looks at the photos, which are kept encrypted for at most 7 days.")
+                                "Other people never see it, only the seal beside your name. If the automatic check is unsure, a person at Hey looks at the photos, which are kept encrypted for at most 7 days.")
                         idPoint("camera",
                                 "Next, Hey asks for the camera. You photograph the front of the document, and the back if it has one. You can pick a photo from your library instead.")
                         idPoint("clock.arrow.circlepath",
@@ -995,7 +995,7 @@ struct ProfileBasicsView: View {
                     VStack(alignment: .leading, spacing: 6) {
                         HeyTextField(label: "Full name", text: Binding(get: { name }, set: { name = String($0.prefix(80)); model.error = nil }),
                                      contentType: .name, capitalization: .words)
-                        hint("As it's written on your ID — the optional ID check compares them", HeyColors.slate)
+                        hint("As it's written on your ID. The optional ID check compares them.", HeyColors.slate)
                     }
                     VStack(alignment: .leading, spacing: 6) {
                         HeyTextField(label: "Username", text: Binding(
@@ -1154,7 +1154,7 @@ struct TermsUpdatedView: View {
                         .foregroundColor(HeyColors.ink)
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityAddTraits(.isHeader)
-                    Text("Nothing has changed about your chats — they stay end-to-end encrypted. Please read the updated Terms and Privacy Policy and agree to them to carry on using Hey.")
+                    Text("Nothing has changed about your chats: they stay end-to-end encrypted. Please read the updated Terms and Privacy Policy and agree to them to carry on using Hey.")
                         .font(HeyFont.body(HeyType.body, relativeTo: .body))
                         .foregroundColor(HeyColors.slate)
                         .fixedSize(horizontal: false, vertical: true)

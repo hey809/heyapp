@@ -533,8 +533,8 @@ final class CoreTests: XCTestCase {
         XCTAssertNil(ViewOnceFlag(rawValue: ""))
         XCTAssertNil(ViewOnceFlag(rawValue: "something_new"))
         XCTAssertEqual(ViewOnceFlag(rawValue: "unchecked"), .unchecked)
-        XCTAssertEqual(ViewOnceFlag.camera.senderRow, "Camera detected — your photo was closed")
-        XCTAssertEqual(ViewOnceFlag.screenshot.senderRow, "Screenshot taken — your photo was closed")
+        XCTAssertEqual(ViewOnceFlag.camera.senderRow, "Camera detected, your photo was closed")
+        XCTAssertEqual(ViewOnceFlag.screenshot.senderRow, "Screenshot taken, your photo was closed")
         XCTAssertEqual(ViewOnceFlag.unchecked.senderRow, "Your photo was opened without the room check")
         XCTAssertEqual(ViewOnceFlag.senderRow(reason: "unchecked"), "Your photo was opened without the room check")
         XCTAssertEqual(ViewOnceFlag.chatPreview(reason: "unchecked"), "View-once photo opened without the room check")
@@ -547,9 +547,9 @@ final class CoreTests: XCTestCase {
         XCTAssertTrue(ViewOnceFlag.reasonRefused(ApiError("value is not a valid enumeration member", code: 422)))
         XCTAssertFalse(ViewOnceFlag.reasonRefused(ApiError("Input should be 'camera' or 'screenshot'", code: 400)))
         XCTAssertFalse(ViewOnceFlag.reasonRefused(ApiError("Message not found", code: 404)))
-        XCTAssertEqual(ViewOnceFlag.senderRow(reason: "camera"), "Camera detected — your photo was closed")
-        XCTAssertEqual(ViewOnceFlag.senderRow(reason: "screenshot"), "Screenshot taken — your photo was closed")
-        XCTAssertEqual(ViewOnceFlag.senderRow(reason: nil), "Camera detected — your photo was closed",
+        XCTAssertEqual(ViewOnceFlag.senderRow(reason: "camera"), "Camera detected, your photo was closed")
+        XCTAssertEqual(ViewOnceFlag.senderRow(reason: "screenshot"), "Screenshot taken, your photo was closed")
+        XCTAssertEqual(ViewOnceFlag.senderRow(reason: nil), "Camera detected, your photo was closed",
                        "an older server sends no reason; it only ever flagged cameras")
         XCTAssertEqual(ViewOnceFlag.senderRow(reason: "whatever a later server adds"), "Your view-once photo was closed")
         // the chat list's one-line preview
@@ -956,10 +956,10 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(Api.cleanAddress("192.168.1.5:8000"), "http://192.168.1.5:8000")
         XCTAssertEqual(Api.cleanAddress("localhost:8000/x?y"), "http://localhost:8000")
         XCTAssertEqual(Api.cleanAddress(""), "")
-        XCTAssertEqual(Api.errorText(code: 400, body: Data(#"{"detail":"Missing a device — refresh keys and retry"}"#.utf8)),
-                       "Missing a device — refresh keys and retry")
+        XCTAssertEqual(Api.errorText(code: 400, body: Data(#"{"detail":"Missing a device: refresh keys and retry"}"#.utf8)),
+                       "Missing a device: refresh keys and retry")
         XCTAssertEqual(Api.errorText(code: 422, body: Data(#"{"detail":[{"msg":"field required"}]}"#.utf8)), "field required")
-        XCTAssertTrue(ApiError("Missing a device — refresh keys and retry", code: 400).keysOutdated)
+        XCTAssertTrue(ApiError("Missing a device: refresh keys and retry", code: 400).keysOutdated)
     }
 
     // ---- app lock ----

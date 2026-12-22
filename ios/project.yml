@@ -87,8 +87,14 @@ targets:
           UIImageRespectsSafeAreaInsets: true
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
+        # Day 4: Hey turns with the phone (the owner: "the whole app ain't even flipping"). iOS applies the person's
+        # Portrait Orientation Lock itself. Upside down stays off on iPhone (Apple's own apps don't use it, and Face ID
+        # phones don't support it). The screens built on portrait camera frames or a tall keypad hold themselves to
+        # portrait while shown: Hey/App/OrientationLock.swift (`.portraitOnly()`), wired in through HeyAppDelegate.
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
         UIRequiresFullScreen: true
         # Every top bar is Ink (DESIGN.md): light status-bar content everywhere.
         UIViewControllerBasedStatusBarAppearance: false
@@ -115,7 +121,7 @@ targets:
           - CFBundleURLName: co.peacehaven.hey
             CFBundleURLSchemes:
               - hey
-        NSCameraUsageDescription: Hey uses the camera for video calls, photos and videos you send, scanning invite codes, checking the room before a view-once photo opens, and the optional identity check — a face check and photos of your ID, which your Hey server checks and then deletes.
+        NSCameraUsageDescription: Hey uses the camera for video calls, photos and videos you send, scanning invite codes, checking the room before a view-once photo opens, and the optional identity check (a face check and photos of your ID, which your Hey server checks and then deletes).
         NSMicrophoneUsageDescription: Hey uses the microphone for calls and voice notes.
         NSPhotoLibraryAddUsageDescription: Hey saves photos and videos you choose to keep to your library.
         NSLocationWhenInUseUsageDescription: Hey checks where you are only to open chats you locked to a place. Your location never leaves this phone.

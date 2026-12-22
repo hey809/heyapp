@@ -30,11 +30,13 @@ printf 'module Clibsodium [system] {\n  header "%s"\n  link "sodium"\n  export *
 FILES=(Hey/Core/Net/Api.swift Hey/Core/Net/Models.swift Hey/Core/Net/JSONValue.swift Hey/Core/Net/HeyTime.swift
   Hey/Core/Net/Defaults.swift Hey/Core/Net/Live.swift Hey/Core/Net/SendAttempt.swift Hey/Core/ImageTools.swift Hey/Core/Crypto/HeyCrypto.swift
   Hey/Core/Crypto/KeyStore.swift Hey/Core/Crypto/Keychain.swift Hey/Core/Crypto/LibSodium.swift Hey/Core/Crypto/ServerDistrust.swift Hey/Core/E2ee.swift
-  Hey/Core/Security/AppLock.swift
+  Hey/Core/Security/AppLock.swift Hey/Core/Security/FlipDetector.swift
   Hey/Core/Security/LocalStores.swift
   Hey/Core/Onboarding.swift Hey/Core/Legal.swift Hey/Media/ViewOnceGuard.swift
   Hey/Core/MessageOrder.swift Hey/Core/CappedRead.swift
-  Hey/App/AppTypes.swift)
+  Hey/App/AppTypes.swift
+  Hey/UI/Screens/People/ConnectionIndex.swift
+  Hey/Media/VerifyDecisions.swift)
 ARGS=()
 for f in "${FILES[@]}"; do
   dst="$OUT/src/$(echo "$f" | tr / _)"
@@ -43,7 +45,7 @@ for f in "${FILES[@]}"; do
 done
 
 # Each test file becomes one XCTMain entry; `@testable import Hey` goes (everything is one module here).
-SUITES=(CoreTests UITests ViewOnceTests MessageOrderTests SessionTests SecurityNight3Tests ServerDistrustTests Night3CoreTests)
+SUITES=(FlipDetectorTests CoreTests UITests ViewOnceTests MessageOrderTests SessionTests SecurityNight3Tests ServerDistrustTests Night3CoreTests MyConnectionsTests VerifyDecisionTests)
 {
   echo "import XCTest"
   echo "XCTMain(["

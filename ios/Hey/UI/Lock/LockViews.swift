@@ -149,7 +149,7 @@ struct LockView: View {
         .alert("Forgot your PIN?", isPresented: $showForgot) {
             Button("OK", role: .cancel) {}
         } message: {
-            Text("Hey keeps only a scrambled form of your PIN, on this phone, so it can't be shown or sent to you — not by Hey, not by your server.\n\nThe way back is to delete Hey, install it again and sign in with your phone number. Your account, your profile and your connections come back. Your older messages don't: they were sealed to the keys on this phone, and a new install has new keys.")
+            Text("Hey keeps only a scrambled form of your PIN, on this phone, so it can't be shown or sent to you, not by Hey and not by your server.\n\nThe way back is to delete Hey, install it again and sign in with your phone number. Your account, your profile and your connections come back. Your older messages don't: they were sealed to the keys on this phone, and a new install has new keys.")
         }
     }
 

@@ -51,13 +51,13 @@ struct VerificationSettingsView: View {
                             .padding(.horizontal, HeySpace.gutter)
                             .padding(.bottom, 4)
                         if me?.faceVerified != true {
-                            Text("Do the face check first — the ID's photo is compared with it.")
+                            Text("Do the face check first. The ID's photo is compared with it.")
                                 .font(HeyFont.body(HeyType.caption)).foregroundColor(HeyColors.slate)
                                 .padding(.horizontal, HeySpace.gutter)
                         }
                     }
                     if let n = st?.attemptsLeft {
-                        Text(n == 0 ? "No tries left today — try again tomorrow." : (n == 1 ? "1 try left today." : "\(n) tries left today."))
+                        Text(n == 0 ? "No tries left today. Try again tomorrow." : (n == 1 ? "1 try left today." : "\(n) tries left today."))
                             .font(HeyFont.body(HeyType.caption)).foregroundColor(HeyColors.slate)
                             .padding(.horizontal, HeySpace.gutter)
                             .padding(.top, 8)
@@ -175,5 +175,7 @@ struct VerifyFlowSheet: View {
         }
         .background(HeyColors.ink.ignoresSafeArea())
         .toastHost(model.toast)
+        // Day 4: the face and ID cameras only work upright (portrait frames and guides): hold portrait while open.
+        .portraitOnly()
     }
 }

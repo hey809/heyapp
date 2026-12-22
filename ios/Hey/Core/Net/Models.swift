@@ -402,8 +402,8 @@ enum ViewOnceFlag: String, Equatable, CaseIterable {
     /// The red row in the sender's chat.
     var senderRow: String {
         switch self {
-        case .camera: return "Camera detected — your photo was closed"
-        case .screenshot: return "Screenshot taken — your photo was closed"
+        case .camera: return "Camera detected, your photo was closed"
+        case .screenshot: return "Screenshot taken, your photo was closed"
         case .unchecked: return "Your photo was opened without the room check"
         }
     }
@@ -870,8 +870,8 @@ enum IdDocType: String, CaseIterable, Identifiable, Hashable {
     /// One line under the label.
     var hint: String {
         switch self {
-        case .aadhaar: return "Card or letter — the secure QR code is read first"
-        case .passport: return "Any country — the photo page with the two lines of code"
+        case .aadhaar: return "Card or letter: the secure QR code is read first"
+        case .passport: return "Any country: the photo page with the two lines of code"
         case .nationalId: return "A government identity card"
         case .drivingLicence: return "A photocard driving licence"
         case .auto: return "We'll work out what it is"

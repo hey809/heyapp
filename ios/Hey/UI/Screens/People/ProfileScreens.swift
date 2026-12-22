@@ -93,6 +93,7 @@ struct ProfileShell<MenuContent: View, Actions: View, Sections: View>: View {
         Button { avatarTap?.run() } label: {
             AvatarImage(id: facts.id, name: facts.name, hasPhoto: facts.hasPhoto, size: HeySpace.profileAvatar,
                         online: facts.online)
+                .overlay { if avatarBadge && model.avatarSaving { PhotoSavingVeil(size: HeySpace.profileAvatar) } }
                 .padding(4)
                 .background(Circle().fill(Color.white))
                 .overlay(alignment: .bottomTrailing) {
@@ -387,7 +388,7 @@ struct ProfileView: View {
                             Text("Pair alias").font(HeyFont.body(HeyType.caption)).foregroundColor(HeyColors.slate)
                             Text(alias ?? "PAIR-····-····-····-····").font(HeyFont.mono(15)).foregroundColor(HeyColors.ink)
                                 .lineLimit(1).minimumScaleFactor(0.8)
-                            Text(model.lineHeld(userId) ? "Key changed — on hold"
+                            Text(model.lineHeld(userId) ? "Key changed, on hold"
                                  : (sealed ? "Sealed on this phone" : "Not verified yet · compare it in person"))
                                 .font(HeyFont.body(HeyType.caption, .medium))
                                 .foregroundColor(HeyColors.slate)
@@ -529,10 +530,7 @@ struct PermissionsView: View {
 /// My profile: same layout, Edit profile, change photo (PhotosPicker), contact info, invite code, verification.
 struct MeView: View {
     @EnvironmentObject var model: AppModel
-    @State private var photoItem: PhotosPickerItem? = nil
-    @State private var showPicker = false
     @State private var photoSheet = false
-    @State private var confirm: ConfirmSpec? = nil
 
     var body: some View {
         if let me = model.me {
@@ -541,7 +539,8 @@ struct MeView: View {
                                      website: me.website)
             ProfileShell(facts: facts, avatarBadge: true, avatarTap: AvatarTap { photoTapped(me) }) {
                 Button { model.open(.editProfile) } label: { Label("Edit profile", systemImage: "pencil") }
-                Button { photoTapped(me) } label: { Label("Change photo", systemImage: "camera") }
+                Button { photoTapped(me) } label: { Label(me.hasAvatar ? "Change photo" : "Add a photo", systemImage: "camera") }
+                Button { model.openConnections() } label: { Label("My connections", systemImage: "person.2") }
                 Button { model.open(.myCode) } label: { Label("Invite code & QR", systemImage: "qrcode") }
                 Button { model.open(.settings) } label: { Label("Settings", systemImage: "gearshape") }
             } actions: {
@@ -562,6 +561,13 @@ struct MeView: View {
                 }
                 if !me.title.isEmpty || !me.company.isEmpty {
                     ProfileSection(title: "Experience") { ExperienceRow(title: me.title, company: me.company) }
+                }
+                // Day 4 (D4): everyone you're connected to, A to Z (the People tab's My connections).
+                ProfileSection(title: "Connections") {
+                    let n = model.myConnections.count
+                    SettingsRow(icon: "person.2", title: "My connections",
+                                subtitle: n == 0 ? "People you connect with show up here" : ConnectionIndex.countText(n),
+                                chevron: true) { model.openConnections() }
                 }
                 ProfileSection(title: "Contact info") {
                     SettingsRow(icon: "phone", title: displayPhone(me.phone, dialCodes: model.countries.map(\.dialCode)),
@@ -584,35 +590,9 @@ struct MeView: View {
                     }
                 }
             }
-            .photosPicker(isPresented: $showPicker, selection: $photoItem, matching: .images)
             // The country list (for the phone number's spacing) is fetched once per run; after a restart it may not be.
             .onAppear { model.loadCountriesAndGeo() }
-            .onChange(of: photoItem) { item in
-                guard let item else { return }
-                photoItem = nil
-                Task {
-                    if let data = try? await item.loadTransferable(type: Data.self) { model.setAvatar(imageData: data) }
-                    else { model.showToast("Couldn't read that photo") }
-                }
-            }
-            .heySheet(isPresented: $photoSheet) {
-                VStack(spacing: 0) {
-                    SheetHeading("Profile photo")
-                    SettingsRow(icon: "photo", title: "Choose a new photo") {
-                        photoSheet = false
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { showPicker = true }
-                    }
-                    SettingsRow(icon: "trash", title: "Remove photo", danger: true) {
-                        photoSheet = false
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-                            confirm = ConfirmSpec(title: "Remove photo?", message: "People will see your initials instead.",
-                                                  confirmLabel: "Remove") { model.removeAvatar() }
-                        }
-                    }
-                    Spacer(minLength: 0)
-                }
-            }
-            .confirmAlert($confirm)
+            .profilePhotoActions(isPresented: $photoSheet)
         } else {
             VStack(spacing: 0) {
                 ScreenTopBar("My profile", onBack: { model.back() })
@@ -623,7 +603,8 @@ struct MeView: View {
     }
 
     private func photoTapped(_ me: Me) {
-        if me.hasAvatar { photoSheet = true } else { showPicker = true }
+        guard !model.avatarSaving else { return }
+        photoSheet = true
     }
 
     private func statusRow(_ icon: String, _ title: String, _ done: Bool, extra: String? = nil) -> some View {
@@ -676,8 +657,8 @@ struct EditProfileView: View {
     @State private var check: (available: Bool, reason: String?)? = nil
     @State private var saving = false
     @State private var confirm: ConfirmSpec? = nil
-    @State private var photoItem: PhotosPickerItem? = nil
-    @State private var showPicker = false
+    /// Day 4 (D4): the photo options (choose, take, remove).
+    @State private var photoSheet = false
     /// Night 3: errors show once the person has tried to save (or left the field), not while they are still typing.
     @State private var triedSave = false
 
@@ -794,26 +775,32 @@ struct EditProfileView: View {
         }
         .onChange(of: model.toast) { t in if saving && t != nil && t != "Profile saved" { saving = false } }
         .confirmAlert($confirm)
-        .photosPicker(isPresented: $showPicker, selection: $photoItem, matching: .images)
-        .onChange(of: photoItem) { item in
-            guard let item else { return }
-            photoItem = nil
-            Task {
-                if let data = try? await item.loadTransferable(type: Data.self) { model.setAvatar(imageData: data) }
-                else { model.showToast("Couldn't read that photo") }
-            }
-        }
+        .profilePhotoActions(isPresented: $photoSheet)
     }
 
-    /// The photo, editable here too (it was only on My profile): tap to choose a new one.
+    /// The photo, editable here too (it was only on My profile). Day 4 (D4): a tap offers choose from your photos,
+    /// take a photo and (when there is one) remove; a spinner shows while it is saved.
     @ViewBuilder private var photoRow: some View {
         if let me = model.me {
-            Button { showPicker = true } label: {
+            Button { if !model.avatarSaving { photoSheet = true } } label: {
                 HStack(spacing: 14) {
                     AvatarImage(id: me.id, name: me.name, hasPhoto: me.hasAvatar, size: 64)
+                        .overlay { if model.avatarSaving { PhotoSavingVeil(size: 64) } }
+                        .overlay(alignment: .bottomTrailing) {
+                            Image(systemName: "camera.fill")
+                                .font(.system(size: 10))
+                                .foregroundColor(.white)
+                                .frame(width: 22, height: 22)
+                                .background(Circle().fill(HeyColors.ink))
+                                .overlay(Circle().stroke(Color.white, lineWidth: 2))
+                                .accessibilityHidden(true)
+                        }
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(me.hasAvatar ? "Change photo" : "Add a photo").heyFont(.bodyStrong).foregroundColor(HeyColors.cobalt)
-                        Text("Saved as soon as you pick it").heyFont(.footnote).foregroundColor(HeyColors.slate)
+                        Text(model.avatarSaving ? "Saving photo…" : (me.hasAvatar ? "Change or remove photo" : "Add a photo"))
+                            .heyFont(.bodyStrong).foregroundColor(HeyColors.cobalt)
+                        Text("Saved as soon as you pick it. Shown in chats, People and your profile.")
+                            .heyFont(.footnote).foregroundColor(HeyColors.slate)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                     Spacer(minLength: 0)
                 }
@@ -821,6 +808,7 @@ struct EditProfileView: View {
             }
             .buttonStyle(PressFadeStyle())
             .accessibilityElement(children: .combine)
+            .accessibilityLabel(me.hasAvatar ? "Profile photo. Change or remove photo" : "Profile photo. Add a photo")
             .accessibilityAddTraits(.isButton)
         }
     }
@@ -875,6 +863,101 @@ struct EditProfileView: View {
         model.saveProfile(patch) {
             saving = false
             model.back()
+        }
+    }
+}
+
+// MARK: - profile photo (Day 4, D4)
+
+/// A dark veil with a spinner over my photo while it is uploaded or removed.
+struct PhotoSavingVeil: View {
+    let size: CGFloat
+
+    var body: some View {
+        Circle().fill(HeyColors.ink.opacity(0.45))
+            .frame(width: size, height: size)
+            .overlay(ProgressView().tint(.white))
+            .accessibilityLabel("Saving photo")
+    }
+}
+
+extension View {
+    /// The profile photo options sheet (`isPresented`): Choose from your photos, Take a photo (when there is a camera)
+    /// and Remove photo (when there is one, after a confirmation). Used by My profile and Edit profile.
+    func profilePhotoActions(isPresented: Binding<Bool>) -> some View { modifier(ProfilePhotoActions(isPresented: isPresented)) }
+}
+
+/**
+ * Day 4 (D4): set, change and remove my profile photo in one place. The picked or taken picture goes to
+ * `AppModel.setAvatar` (square crop, 512 px JPEG, no metadata); the old one leaves every cached avatar at once.
+ */
+struct ProfilePhotoActions: ViewModifier {
+    @EnvironmentObject var model: AppModel
+    @Binding var isPresented: Bool
+    @State private var photoItem: PhotosPickerItem? = nil
+    @State private var showPicker = false
+    @State private var camera = false
+    @State private var confirmRemove = false
+
+    func body(content: Content) -> some View {
+        content
+            .heySheet(isPresented: $isPresented, title: "Profile photo") {
+                VStack(spacing: 0) {
+                    SettingsRow(icon: "photo.on.rectangle", title: "Choose from your photos") { after { showPicker = true } }
+                    SettingsRow(icon: "camera", title: "Take a photo") { after { openCamera() } }
+                    if model.me?.hasAvatar == true {
+                        SettingsRow(icon: "trash", title: "Remove photo", danger: true) { after { confirmRemove = true } }
+                    }
+                    SheetNote("Choose who can see it in Settings, Privacy & encryption, under Who sees you.")
+                        .padding(.top, HeySpace.sm)
+                    Spacer(minLength: 0)
+                }
+            }
+            .photosPicker(isPresented: $showPicker, selection: $photoItem, matching: .images)
+            .onChange(of: photoItem) { item in
+                guard let item else { return }
+                photoItem = nil
+                Task {
+                    if let data = try? await item.loadTransferable(type: Data.self) { model.setAvatar(imageData: data) }
+                    else { model.showToast("Couldn't read that photo") }
+                }
+            }
+            .fullScreenCover(isPresented: $camera) {
+                CameraCapture(photosOnly: true) { result in
+                    camera = false
+                    switch result {
+                    case .photo(let image):
+                        if let data = image.jpegData(compressionQuality: 0.92) { model.setAvatar(imageData: data) }
+                        else { model.showToast("Couldn't read that photo") }
+                    case .video(let url):
+                        try? FileManager.default.removeItem(at: url)
+                        model.showToast("Take a photo for your profile, not a video")
+                    case .cancelled:
+                        break
+                    }
+                }
+                .ignoresSafeArea()
+                .portraitOnly() // Day 4: the system camera is laid out for portrait
+            }
+            .alert("Remove photo?", isPresented: $confirmRemove) {
+                Button("Remove", role: .destructive) { model.removeAvatar() }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("People will see your initials instead.")
+            }
+    }
+
+    /// Closes the sheet, then runs `next` once it has gone (a picker or alert can't open over a closing sheet).
+    private func after(_ next: @escaping () -> Void) {
+        isPresented = false
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: next)
+    }
+
+    private func openCamera() {
+        guard UIImagePickerController.isSourceTypeAvailable(.camera) else { model.showToast("This device has no camera."); return }
+        Task {
+            if await model.cameraAllowed() { camera = true }
+            else { model.showToast("Allow the camera for Hey in Settings to take a photo.") }
         }
     }
 }

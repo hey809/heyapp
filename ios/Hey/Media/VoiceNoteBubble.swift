@@ -129,7 +129,7 @@ struct VoiceNoteBubble: View {
         } else if webOnly {
             HStack(spacing: 10) {
                 Image(systemName: "waveform.slash").foregroundColor(dim)
-                Text("Voice note recorded on the web — open it on the web or Android.")
+                Text("Voice note recorded on the web. Open it on the web or Android.")
                     .font(HeyFont.body(14))
                     .foregroundColor(fg)
             }

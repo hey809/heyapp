@@ -49,8 +49,15 @@ struct SettingsView: View {
                         .accessibilityHint("Opens your profile")
                     }
 
-                    let account = ["verification face id seal verified check", "invite code qr share request"]
+                    // Day 4: the owner asked for "My connections" as its own option (like WhatsApp); first in Account.
+                    let account = ["verification face id seal verified check", "invite code qr share request",
+                                   "my connections contacts people friends list everyone connected"]
                     if f.any("Account", account) { SectionHeader("Account") }
+                    if f.matches("Account", account[2]) {
+                        SettingsRow(icon: "person.2", title: "My connections", subtitle: "Everyone you're connected with", chevron: true) {
+                            model.open(.connections)
+                        }
+                    }
                     if f.matches("Account", account[0]) {
                         SettingsRow(icon: "checkmark.seal", title: "Verification", subtitle: verificationSummary, chevron: true) {
                             model.open(.verification)
@@ -649,7 +656,7 @@ struct SosView: View {
                     }
                 }
                 SectionHeader("What a wipe deletes")
-                Text("Every one-to-one message you sent or received, every group message you sent, their photos, files and voice notes, your scheduled messages and pins — on the server, on this phone and in your linked browsers. Your account, profile and connections stay.")
+                Text("Every one-to-one message you sent or received, every group message you sent, their photos, files and voice notes, your scheduled messages and pins: on the server, on this phone and in your linked browsers. Your account, profile and connections stay.")
                     .font(HeyFont.body(HeyType.secondary))
                     .foregroundColor(HeyColors.slate)
                     .fixedSize(horizontal: false, vertical: true)
@@ -737,6 +744,13 @@ struct FlipHideView: View {
 
     private let presets = ["https://www.google.com", "https://news.ycombinator.com", "https://en.wikipedia.org"]
 
+    /// Day 4: how flip to hide works, in full (no em dashes: the owner wants none in the app).
+    static let howItWorks = "How it works: while Hey is open on your screen, put the phone face down (on a table, for "
+        + "example) and leave it there for half a second. Hey locks straight away and, if you picked one below, opens "
+        + "your decoy site. It works with the rotation lock on or off. It doesn't hide Hey during a call, so you "
+        + "can lay the phone down on speaker. It doesn't work while Hey is closed or in the "
+        + "background, because iPhone only lets an app read its motion sensor while the app is open."
+
     var body: some View {
         let available = model.flipAvailable
         VStack(spacing: 0) {
@@ -745,8 +759,14 @@ struct FlipHideView: View {
                 VStack(spacing: 0) {
                     SwitchRow(icon: "iphone.and.arrow.forward", title: "Flip to hide",
                               subtitle: available ? "Turn the phone face down to lock Hey and open your decoy site" : "This phone has no motion sensor",
-                              isOn: Binding(get: { model.flipEnabled && available }, set: { model.setFlipHide($0) }),
+                              isOn: Binding(get: { model.flipEnabled && available }, set: { on in
+                                  model.setFlipHide(on)
+                                  // Day 4: say how to try it, right where it was turned on.
+                                  if on { model.showToast("Flip to hide is on. Put the phone face down to try it.") }
+                              }),
                               enabled: available)
+                    // Day 4 (the owner: "the flip to hide option is not working"): what it does and when, step by step.
+                    SheetNote(FlipHideView.howItWorks)
                     SheetNote("Coming back to Hey needs your PIN. /hide in any chat does the same.")
                     SectionHeader("Decoy site")
                     ChoiceRow(label: "Just lock", detail: "Don't open anything", selected: model.decoyURL == nil) { model.setDecoy(url: nil) }
@@ -1042,7 +1062,7 @@ struct LockSettingsView: View {
                     // Wave 3 (CI walk-38/39): greyed out with no reason given when the phone has none set up.
                     SwitchRow(icon: "faceid", title: AppLock.biometryName,
                               subtitle: AppLock.biometricsAvailable ? "Unlock Hey without the PIN"
-                                                                    : "Not set up on this iPhone — turn it on in the Settings app",
+                                                                    : "Not set up on this iPhone. Turn it on in the Settings app.",
                               isOn: Binding(get: { model.appLock.biometrics }, set: { model.setBiometricsEnabled($0) }),
                               enabled: AppLock.biometricsAvailable)
                     SectionHeader("Lock Hey")
