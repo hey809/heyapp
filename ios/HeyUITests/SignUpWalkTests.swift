@@ -182,10 +182,12 @@ final class SignUpWalkTests: XCTestCase {
                 sleep(2)
                 shot("edit-profile")
                 hideKeyboard()
-                app.swipeUp()
-                usleep(600_000)
+                // 42578b5: app.swipeUp() started on the inline date-of-birth wheel and turned it (December → October),
+                // so Back asked "Discard changes?". Scroll from above the wheel instead, and never save here.
+                drag(from: 0.30, to: 0.08)
                 shot("edit-profile-2")
                 softTap(["Back"], "back-from-edit-profile", shotAfter: false)
+                discardIfAsked()
             } else { soft("edit-profile") }
             app.swipeUp()
             usleep(600_000)
@@ -285,9 +287,7 @@ final class SignUpWalkTests: XCTestCase {
         if halted() { return }
         // Group info, from the group chat's ⋮.
         hideKeyboard()
-        if let more = find(["More options"], wait: 4) {
-            more.tap()
-            sleep(1)
+        if openBarMenu("group-menu") {
             if let info = find(["Group info"], wait: 3) {
                 info.tap()
                 sleep(2)
@@ -296,7 +296,7 @@ final class SignUpWalkTests: XCTestCase {
                 usleep(600_000)
                 shot("group-info-2")
             } else { soft("group-info"); closeMenu() }
-        } else { soft("group-menu") }
+        }
     }
 
     /// In Meera's chat, after her reply: a longer conversation (she sends ~15 messages when asked "more please"), the
@@ -306,7 +306,15 @@ final class SignUpWalkTests: XCTestCase {
         print("WALK NOTE: chat extras: a longer conversation, message menu, attach sheet, chat menu, Line page")
         if softType(into: "Message", "Could you write more please") { softTap(["Send"], "burst-sent", shotAfter: false) }
         hideKeyboard()
-        if element(containing: "end of the burst", wait: 40) != nil { sleep(1); shot("peer-chat-many") } else { soft("burst-not-shown") }
+        // 42578b5: the burst arrived (the jump button showed "16") but the list stays where it is while it is not at the
+        // bottom, so wait for the messages, then use the jump button the way a person would.
+        var burst = false
+        let deadline = Date().addingTimeInterval(40)
+        repeat {
+            if let jump = find(["Go to the newest message"], wait: 1) { jump.tap(); sleep(2) }
+            if element(containing: "end of the burst", wait: 2) != nil { burst = true; break }
+        } while Date() < deadline && stalledAt == nil
+        if burst { sleep(1); shot("peer-chat-many") } else { soft("burst-not-shown") }
         if halted() { return }
         app.swipeDown()
         usleep(700_000)
@@ -323,11 +331,11 @@ final class SignUpWalkTests: XCTestCase {
             bubble.press(forDuration: 1.2)
             sleep(1)
             shot("message-menu")
-            closeMenu()
+            closeContextMenu()
         } else { soft("message-long-press") }
 
         if halted() { return }
-        if let attach = find(["Attach"], wait: 4) {
+        if let attach = find(["Attach"], wait: 4) ?? existing(button: "Attach", step: "attach") {
             attach.tap()
             sleep(2)
             shot("attach-sheet")
@@ -336,9 +344,7 @@ final class SignUpWalkTests: XCTestCase {
 
         if halted() { return }
         hideKeyboard()
-        if let more = find(["More options"], wait: 4) {
-            more.tap()
-            sleep(1)
+        if openBarMenu("chat-menu") {
             shot("chat-menu")
             if let line = find(["Line & security code"], wait: 3) {
                 line.tap()
@@ -349,7 +355,7 @@ final class SignUpWalkTests: XCTestCase {
                 shot("line-page-2")
                 softTap(["Back"], "back-from-line", shotAfter: false)
             } else { soft("line-page"); closeMenu() }
-        } else { soft("chat-menu") }
+        }
     }
 
     /// Settings: the top level in four scroll positions, then the first screen of each row, each from a freshly opened
@@ -457,6 +463,8 @@ final class SignUpWalkTests: XCTestCase {
             shot("my-profile")
             softTap(["Edit profile"], "edit-profile")
             backToTabs()
+            discardIfAsked()
+            backToTabs()
         }
         if !halted(), openMenuItem("Invite code & QR", step: "my-code") { sleep(2); shot("my-code"); backToTabs() }
         if !halted(), openMenuItem("Settings", step: "settings") {
@@ -489,6 +497,64 @@ final class SignUpWalkTests: XCTestCase {
         if confirm.waitForExistence(timeout: 4) { confirm.tap() } else { soft("\(name)-confirm-button") }
         sleep(4)
         shot("signed-out")
+    }
+
+    /// A message's context menu: closed with a tap on the blurred background at the bottom right, away from the menu
+    /// (the walk long-presses Meera's bubbles, whose menu opens on the left). 42578b5: a tap at the very top did not
+    /// close it, and the attach and chat-menu steps then found nothing.
+    private func closeContextMenu() {
+        if stalledAt != nil { return }
+        for _ in 0..<2 {
+            guard app.buttons["What the server sees"].firstMatch.exists || app.buttons["Copy"].firstMatch.exists else { return }
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.94)).tap()
+            sleep(1)
+        }
+        if app.buttons["What the server sees"].firstMatch.exists { print("WALK NOTE: the message menu is still open") }
+    }
+
+    /// The ⋮ of a chat or group chat ("More options"). If XCTest finds it but calls it not hittable, it is tapped
+    /// anyway; if not found at all, the buttons on screen are printed so the label can be compared.
+    private func openBarMenu(_ step: String) -> Bool {
+        if let more = find(["More options"], wait: 4) ?? existing(button: "More options", step: step) {
+            more.tap()
+            sleep(1)
+            return true
+        }
+        if stalledAt == nil {
+            let labels = app.buttons.allElementsBoundByIndex.prefix(14).map { "'\($0.label)'" }.joined(separator: ", ")
+            print("WALK NOTE: \(step): no 'More options' button; buttons on screen: \(labels)")
+        }
+        soft(step)
+        return false
+    }
+
+    /// A button with this exact label that exists but did not count as hittable (keyboard up), or nil.
+    private func existing(button label: String, step: String) -> XCUIElement? {
+        if stalledAt != nil { return nil }
+        let e = app.buttons.matching(NSPredicate(format: "label == %@", label)).firstMatch
+        guard e.exists else { return nil }
+        print("WALK NOTE: \(step): '\(label)' exists but is not hittable; tapping it anyway")
+        return e
+    }
+
+    /// "Discard changes?" (Edit profile, left with edits): Discard — the walk never saves an edit it made by accident.
+    private func discardIfAsked() {
+        if stalledAt != nil { return }
+        let discard = app.alerts.buttons["Discard"].firstMatch
+        if discard.exists {
+            print("WALK NOTE: 'Discard changes?' was asked; discarding")
+            discard.tap()
+            sleep(1)
+        }
+    }
+
+    /// A vertical drag between two heights (fractions of the screen), at the left third, for scrolling where a plain
+    /// swipe would start on a control such as a date wheel.
+    private func drag(from y0: CGFloat, to y1: CGFloat) {
+        if stalledAt != nil { return }
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: y0))
+            .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: y1)))
+        usleep(600_000)
     }
 
     /// Closes an open menu or context menu: a tap on the dimmed background, high up, away from every control.
@@ -765,11 +831,12 @@ final class SignUpWalkTests: XCTestCase {
     /// Back to the tab bar: Back buttons until the Chats tab is on screen (at most four).
     private func backToTabs() {
         if stalledAt != nil { return }
+        discardIfAsked()
         dismissKeyboard()
         for _ in 0..<4 {
             if app.tabBars.buttons["Chats"].firstMatch.exists && app.tabBars.buttons["Chats"].firstMatch.isHittable { return }
             let back = app.buttons["Back"].firstMatch
-            if back.exists && back.isHittable { back.tap(); sleep(1) } else { break }
+            if back.exists && back.isHittable { back.tap(); sleep(1); discardIfAsked() } else { break }
         }
     }
 
@@ -808,9 +875,17 @@ final class SignUpWalkTests: XCTestCase {
     private func tap(_ labels: [String], _ after: String, wait: TimeInterval = 8) {
         var found = find(labels, wait: wait)
         if found == nil && lenient && stalledAt == nil {
-            // At the largest text size the button may be below the fold.
-            app.swipeUp()
-            found = find(labels, wait: 3)
+            // At the largest text size the control may be under the keyboard or below the fold (42578b5: the date of
+            // birth). Keyboard away, then up to three short scrolls from the top of the screen (clear of date wheels).
+            hideKeyboard()
+            dismissKeyboard()
+            found = find(labels, wait: 2)
+            var tries = 0
+            while found == nil && tries < 3 && stalledAt == nil {
+                drag(from: 0.40, to: 0.15)
+                found = find(labels, wait: 2)
+                tries += 1
+            }
         }
         guard let e = found else {
             if lenient { soft(after); return }
