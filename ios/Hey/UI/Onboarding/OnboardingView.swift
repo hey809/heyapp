@@ -281,10 +281,11 @@ struct PrivacyNote: View {
     }
 }
 
-/// Night 3: AppModel's errors that are not about what was typed (its wording: AppModel.startSignIn / verify).
+/// Night 3: AppModel's errors that are not about what was typed — a lost connection, a rate limit.
 enum OnboardingErrors {
     static func isNotAboutTheInput(_ error: String) -> Bool {
-        error.hasPrefix("Check your internet connection") || error.hasPrefix("Too many attempts")
+        // AppModel's own wording (SEC4's constants); a rate limit carries its wait after the fixed words.
+        error == AppModel.offlineText || error.hasPrefix(AppModel.rateLimitedText)
     }
 }
 
@@ -308,10 +309,12 @@ struct StepLabel: View {
     var body: some View {
         if counted, let text = SignUpStep.label(for: stage), let n = SignUpStep.number(of: stage) {
             VStack(alignment: .leading, spacing: 6) {
-                Text(text.uppercased())
-                    .font(HeyFont.mono(HeyType.caption, relativeTo: .caption))
+                // Night 3 (as on Android): "Step 2 of 3" in sentence case — capitals in a mono face were the
+                // hardest line on the screen to read, and the two apps wrote it differently.
+                Text(text)
+                    .font(HeyFont.body(HeyType.caption, .semibold, relativeTo: .caption))
+                    .tracking(0.4)
                     .foregroundColor(onDark ? HeyColors.onDarkMuted : HeyColors.slate)
-                    .accessibilityLabel(text)
                 StepBar(at: n, of: SignUpStep.total, onDark: onDark)
             }
         }
@@ -699,8 +702,8 @@ struct VerifyCodeView: View {
         }
     }
 
-    /// The server's "wrong code" answer, as AppModel.verify words it ("Wrong code. Check the SMS and try again.").
-    static func isWrongCode(_ error: String) -> Bool { error.hasPrefix("Wrong code") }
+    /// The server's "wrong code" answer (`AppModel.wrongCodeText`).
+    static func isWrongCode(_ error: String) -> Bool { error == AppModel.wrongCodeText }
 
     private func resend() {
         seconds = 30
@@ -806,7 +809,10 @@ struct VerificationFlowView: View {
                 }
                 Spacer()
                 VStack(alignment: .trailing, spacing: 6) {
-                    Text(stepLabel).font(HeyFont.mono(13)).foregroundColor(HeyColors.onDarkMuted)
+                    Text(stepLabel)
+                        .font(HeyFont.body(HeyType.caption, .semibold, relativeTo: .caption))
+                        .tracking(0.4)
+                        .foregroundColor(HeyColors.onDarkMuted)
                     // Night 3: the same segmented bar as the required steps, on Ink.
                     if let n = optionalStep { StepBar(at: n, of: 2, onDark: true) }
                 }
@@ -837,8 +843,8 @@ struct VerificationFlowView: View {
 
     private var stepLabel: String {
         switch model.stage {
-        case .face: return "STEP 1 OF 2 · OPTIONAL"
-        case .idPhoto: return "STEP 2 OF 2 · OPTIONAL"
+        case .face: return "Step 1 of 2 · Optional"
+        case .idPhoto: return "Step 2 of 2 · Optional"
         default: return ""
         }
     }

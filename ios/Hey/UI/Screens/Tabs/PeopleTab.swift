@@ -12,7 +12,7 @@ struct PeopleTab: View {
     @EnvironmentObject var model: AppModel
     @State private var query = ""
     /// The request I may cancel ("Cancel request?" with "Keep it", as on Android).
-    @State private var cancelTarget: (id: String, name: String)? = nil
+    @State private var cancelTarget: (id: String, personId: String, name: String)? = nil
     @State private var codeSheet = false
     /// People with a request action in flight (their button spins and ignores taps until the answer arrives).
     @State private var busy: Set<String> = []
@@ -44,7 +44,7 @@ struct PeopleTab: View {
                             SectionHeader("Sent · \(outgoing.count)")
                             ForEach(outgoing) { r in
                                 personRow(r.person, subtitle: "Waiting for \(r.person.first) · \(HeyTime.shortTime(r.createdAt))") {
-                                    pendingButton { confirmCancel(r) }
+                                    pendingButton(working: busy.contains(r.person.id)) { confirmCancel(r) }
                                 }
                             }
                         }
@@ -71,14 +71,14 @@ struct PeopleTab: View {
             model.refreshRequests()
             if model.people.isEmpty { model.searchPeople(model.peopleQuery, debounce: false) }
         }
-        // A request answered (the lists change) or refused (a toast says why): the buttons are live again.
+        // After a request went through, the spinner stays until the lists show the new state (so the old Accept
+        // can't be tapped a second time in between); `done` below handles failures and the rare unchanged list.
         .onChange(of: model.requests) { _ in busy.removeAll() }
         .onChange(of: model.people) { _ in busy.removeAll() }
-        .onChange(of: model.toast) { t in if t != nil { busy.removeAll() } }
         .alert("Cancel request?",
                isPresented: Binding(get: { cancelTarget != nil }, set: { if !$0 { cancelTarget = nil } })) {
             Button("Cancel request") {
-                if let t = cancelTarget { model.cancelRequest(requestId: t.id, name: t.name) }
+                if let t = cancelTarget { act(t.personId) { done in model.cancelRequest(requestId: t.id, name: t.name, done: done) } }
             }
             Button("Keep it", role: .cancel) {}
         } message: {
@@ -143,16 +143,16 @@ struct PeopleTab: View {
                     case "connected":
                         HeyButton("Message", variant: .outline, small: true) { model.open(.chat(userId: p.id)) }
                     case "outgoing":
-                        pendingButton { if let rid = p.requestId { confirmCancel(id: rid, name: p.name) } }
+                        pendingButton(working: working) { if let rid = p.requestId { confirmCancel(id: rid, personId: p.id, name: p.name) } }
                     case "incoming":
                         HeyButton("Accept", small: true, loading: working, haptic: .success) {
                             guard let rid = p.requestId else { return }
-                            act(p.id) { model.accept(requestId: rid, name: p.name) }
+                            act(p.id) { done in model.accept(requestId: rid, name: p.name, done: done) }
                         }
                     case "blocked":
                         HeyButton("Unblock", variant: .outline, small: true) { model.unblock(p.id, name: p.name) }
                     default:
-                        HeyButton("Connect", small: true, loading: working, haptic: .tap) { act(p.id) { model.connect(p) } }
+                        HeyButton("Connect", small: true, loading: working, haptic: .tap) { act(p.id) { done in model.connect(p, done: done) } }
                     }
                 }
             }
@@ -167,8 +167,8 @@ struct PeopleTab: View {
     }
 
     /// The state of a request I sent: a clock says "waiting"; a tap offers to cancel it.
-    private func pendingButton(_ action: @escaping () -> Void) -> some View {
-        HeyButton("Pending", variant: .outline, small: true, icon: "clock", action: action)
+    private func pendingButton(working: Bool = false, _ action: @escaping () -> Void) -> some View {
+        HeyButton("Pending", variant: .outline, small: true, icon: "clock", loading: working, action: action)
             .accessibilityHint("Cancels the request")
     }
 
@@ -204,10 +204,10 @@ struct PeopleTab: View {
                 .lineLimit(1)
             HStack(spacing: 8) {
                 HeyButton("Decline", variant: .outline, small: true, enabled: !working) {
-                    act(p.id) { model.decline(requestId: r.id) }
+                    act(p.id) { done in model.decline(requestId: r.id, done: done) }
                 }
                 HeyButton("Accept", small: true, loading: working, haptic: .success) {
-                    act(p.id) { model.accept(requestId: r.id, name: p.name) }
+                    act(p.id) { done in model.accept(requestId: r.id, name: p.name, done: done) }
                 }
             }
             .padding(.top, 6)
@@ -215,17 +215,23 @@ struct PeopleTab: View {
         .onTap { model.open(.profile(userId: p.id)) }
     }
 
-    /// Runs a request action once per person until it is answered (or 10 s pass with no answer at all).
-    private func act(_ personId: String, _ run: () -> Void) {
+    /**
+     * Runs a request action once per person. Pass 3: the spinner follows the request itself (`done`, SEC4) — a
+     * refusal frees the button the moment it comes back (its toast says why); a success leaves it spinning until the
+     * refreshed lists replace the row, or at most 2 s if they come back unchanged.
+     */
+    private func act(_ personId: String, _ run: (@escaping (Bool) -> Void) -> Void) {
         guard !busy.contains(personId) else { return }
         busy.insert(personId)
-        run()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 10) { busy.remove(personId) }
+        run { ok in
+            if !ok { busy.remove(personId); return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { busy.remove(personId) }
+        }
     }
 
-    private func confirmCancel(_ r: ConnRequest) { confirmCancel(id: r.id, name: r.person.name) }
+    private func confirmCancel(_ r: ConnRequest) { confirmCancel(id: r.id, personId: r.person.id, name: r.person.name) }
 
-    private func confirmCancel(id: String, name: String) { cancelTarget = (id, name) }
+    private func confirmCancel(id: String, personId: String, name: String) { cancelTarget = (id, personId, name) }
 }
 
 /// "Have someone's code?": type HEY-XXXX-… and send a request.

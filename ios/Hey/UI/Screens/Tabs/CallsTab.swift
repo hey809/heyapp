@@ -27,7 +27,7 @@ struct CallsTab: View {
         ZStack(alignment: .bottomTrailing) {
             VStack(spacing: 0) {
                 TabTopBar("Calls") { TabMenu() }
-                if all.isEmpty && !model.loaded {
+                if all.isEmpty && !model.callsLoaded {
                     LoadingState(skeleton: .circle) // night 3 (pass 2): the list's shape, not "No calls yet", while it loads
                 } else if all.isEmpty {
                     ScrollView {

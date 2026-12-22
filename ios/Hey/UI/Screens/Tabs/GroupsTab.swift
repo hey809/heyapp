@@ -39,7 +39,7 @@ struct GroupsTab: View {
         ZStack(alignment: .bottomTrailing) {
             VStack(spacing: 0) {
                 TabTopBar("Groups") { TabMenu() }
-                if visible.isEmpty && !model.loaded {
+                if visible.isEmpty && !model.groupsLoaded {
                     LoadingState(skeleton: .square) // night 3 (pass 2): the list's shape, not "No groups yet", while it loads
                 } else if visible.isEmpty {
                     ScrollView {

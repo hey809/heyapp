@@ -303,12 +303,13 @@ struct ProfileView: View {
         // Same words as the People tab and Android: "Cancel request?" / "Keep it".
         .alert("Cancel request?",
                isPresented: Binding(get: { withdrawId != nil }, set: { if !$0 { withdrawId = nil } })) {
-            Button("Cancel request") { if let rid = withdrawId { model.cancelRequest(requestId: rid, name: name) } }
+            Button("Cancel request") {
+                if let rid = withdrawId { start { done in model.cancelRequest(requestId: rid, name: name, done: done) } }
+            }
             Button("Keep it", role: .cancel) {}
         } message: {
             Text("\(first) won't see your request any more. You can send a new one later.")
         }
-        .onChange(of: model.toast) { t in if t != nil { busy = false } }
     }
 
     @ViewBuilder private func actionRow(_ p: Profile?, relation: String, name: String) -> some View {
@@ -325,21 +326,21 @@ struct ProfileView: View {
                     CircleOutlineButton(icon: "video", label: "Video call") { model.startCall(userId, video: true) }
                 }
             case "outgoing":
-                HeyButton("Request sent", variant: .outline, icon: "clock", fullWidth: true) {
+                HeyButton("Request sent", variant: .outline, icon: "clock", fullWidth: true, loading: busy) {
                     withdrawId = p?.requestId
                 }
             case "incoming":
                 HeyButton("Accept", fullWidth: true, loading: busy, haptic: .success) {
-                    if let rid = p?.requestId { start { model.accept(requestId: rid, name: name) } }
+                    if let rid = p?.requestId { start { done in model.accept(requestId: rid, name: name, done: done) } }
                 }
                 HeyButton("Decline", variant: .outline, enabled: !busy, fullWidth: true) {
-                    if let rid = p?.requestId { start { model.decline(requestId: rid) } }
+                    if let rid = p?.requestId { start { done in model.decline(requestId: rid, done: done) } }
                 }
             case "blocked":
                 HeyButton("Unblock", variant: .outline, fullWidth: true) { model.unblock(userId, name: name) }
             default:
                 HeyButton("Connect", icon: "person.badge.plus", fullWidth: true, loading: busy, haptic: .tap) {
-                    if let p { start { model.connect(p.asPerson) } }
+                    if let p { start { done in model.connect(p.asPerson, done: done) } }
                 }
             }
         }
@@ -363,12 +364,15 @@ struct ProfileView: View {
         }
     }
 
-    /// Runs a request action once; the button spins until the profile changes or a toast answers.
-    private func start(_ run: () -> Void) {
+    /// Runs a request action once; the button spins until `done` (SEC4) says it finished — at once on a refusal, and
+    /// on success until the profile's relation changes (or at most 2 s).
+    private func start(_ run: (@escaping (Bool) -> Void) -> Void) {
         guard !busy else { return }
         busy = true
-        run()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 10) { busy = false }
+        run { ok in
+            if !ok { busy = false; return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { busy = false }
+        }
     }
 
     private func connection(_ p: Profile?, _ contact: Contact?, first: String, online: Bool) -> some View {

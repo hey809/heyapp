@@ -41,7 +41,9 @@ struct CallScreen: View {
         ZStack {
             HeyColors.stage.ignoresSafeArea()
             if let c = calls.call {
-                if let e = calls.engine {
+                if calls.micDenied {
+                    MicDeniedView(call: c)
+                } else if let e = calls.engine {
                     LiveCallView(call: c, engine: e)
                 } else {
                     RingingView(call: c)
@@ -199,6 +201,42 @@ private struct PermissionCard: View {
         .background(RoundedRectangle(cornerRadius: HeyRadius.lg, style: .continuous).fill(Color.white.opacity(0.12)))
         .padding(.horizontal, HeySpace.gutter)
         .accessibilityElement(children: .contain)
+    }
+}
+
+/**
+ * Night 3 (IU4, pass 3): the microphone isn't allowed, so no media runs. Says so in words, with the only two ways
+ * out: Open Settings (which ends the call first — iOS restarts Hey after a permission change, so it can't go on) and
+ * End. The coordinator ends it by itself after `micGiveUpSeconds` if neither is chosen.
+ */
+private struct MicDeniedView: View {
+    @ObservedObject private var calls = CallCoordinator.shared
+    let call: Call
+
+    var body: some View {
+        let first = firstName(calls.displayName(call))
+        VStack(spacing: 0) {
+            EncryptedLine().padding(.top, 16)
+            Spacer()
+            CallIdentity(call: call, status: "Microphone is off",
+                         note: "Microphone is off. \(first) can't hear you.")
+            Spacer()
+            VStack(spacing: HeySpace.md) {
+                Text("Allow the microphone for Hey in Settings. Opening Settings ends this call — call \(first) again when you're back.")
+                    .font(HeyFont.body(15))
+                    .foregroundColor(.white)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                HeyButton("Open Settings", variant: .white, icon: "mic.fill", fullWidth: true) {
+                    calls.openMicrophoneSettings()
+                }
+                .accessibilityHint("Ends the call and opens Settings")
+            }
+            .padding(.horizontal, HeySpace.xl)
+            .padding(.bottom, HeySpace.xl)
+            RoundControl(icon: "phone.down.fill", label: "End", danger: true, size: 72, spoken: "End call") { calls.hangUp() }
+                .padding(.bottom, 28)
+        }
     }
 }
 
@@ -471,6 +509,7 @@ private struct CallPill: View {
             return "\(name) · \(callClock(since: at, now: now))"
         }
         if let e = calls.engine, e.phase == .reconnecting { return "\(name) · Reconnecting…" }
+        if calls.micDenied { return "\(name) · Microphone is off" }
         return "\(name) · \(c.incoming && calls.engine == nil ? "Ringing" : "Connecting…")"
     }
 }

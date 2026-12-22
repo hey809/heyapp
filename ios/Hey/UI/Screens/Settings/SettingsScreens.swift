@@ -1077,12 +1077,18 @@ private struct ChangePinView: View {
             subtitle: step == 1 ? "4 to 6 digits." : nil,
             pin: pin,
             error: error,
-            onDigit: { d in if !cooling && pin.count < 6 { pin.append(d); error = nil } },
+            onDigit: { d in if !cooling && pin.count < (step == 2 ? first.count : 6) { pin.append(d); error = nil } },
             onDelete: { if !pin.isEmpty { pin.removeLast() } },
             primary: step == 2 ? "Save PIN" : "Continue",
-            primaryEnabled: pin.count >= 4 && !cooling,
+            primaryEnabled: (step == 2 ? pin.count == first.count : pin.count >= 4) && !cooling,
             onPrimary: next,
-            onBiometric: nil
+            onBiometric: nil,
+            // Night 3 (IU2): a way back to step 1 from the confirm step, without losing the screen.
+            footer: step == 2 ? "Choose a different PIN" : nil,
+            onFooter: step == 2 ? { pin = ""; first = ""; error = nil; step = 1 } : nil,
+            // Night 3 (IU2): the confirm step shows as many dots as the PIN being confirmed; keys rest during a wait.
+            dotCount: step == 2 ? first.count : 6,
+            keysEnabled: !cooling
         )
         .overlay(alignment: .topLeading) {
             IconBtn("xmark", label: "Cancel", tint: .white) { dismiss() }.padding(8)
@@ -1105,9 +1111,10 @@ private struct ChangePinView: View {
                 Haptics.success()
                 dismiss()
             } else {
+                // Night 3 (IU2): a slip on the second entry no longer throws the new PIN away — ask for it again.
                 Haptics.error()
-                error = "The PINs don't match. Start again."
-                pin = ""; first = ""; step = 1
+                error = "That doesn't match. Enter the new PIN again."
+                pin = ""
             }
         }
     }
