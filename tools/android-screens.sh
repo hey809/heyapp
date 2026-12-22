@@ -481,8 +481,10 @@ signed_out_walk() {
 chat_extras_walk() {
   log "chat extras: a longer conversation, message menu, attach sheet, chat menu, Line page"
   if step burst-message-field '^message$'; then
-    adb shell input text 'Send%smore%splease'
-    step burst-send '^send'
+    # 22d8350: the text was 'Send more please' and /^send/ then matched the typed text in the field, above the Send
+    # button, so nothing was sent. The text no longer starts with "Send", and the button is matched exactly first.
+    adb shell input text 'Could%syou%swrite%smore%splease'
+    tap_text '^send$' || step burst-send '^send'
     hide_keyboard
     for i in 1 2 3 4 5 6 7 8 9 10 11 12; do on_screen 'end of the burst' && break; sleep 3; done
     if on_screen 'end of the burst'; then shot peer-chat-many 1; else missing burst-not-shown; fi

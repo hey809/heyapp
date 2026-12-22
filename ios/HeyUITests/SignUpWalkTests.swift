@@ -304,7 +304,7 @@ final class SignUpWalkTests: XCTestCase {
     private func walkChatExtras() {
         if halted() { return }
         print("WALK NOTE: chat extras: a longer conversation, message menu, attach sheet, chat menu, Line page")
-        if softType(into: "Message", "Send more please") { softTap(["Send"], "burst-sent", shotAfter: false) }
+        if softType(into: "Message", "Could you write more please") { softTap(["Send"], "burst-sent", shotAfter: false) }
         hideKeyboard()
         if element(containing: "end of the burst", wait: 40) != nil { sleep(1); shot("peer-chat-many") } else { soft("burst-not-shown") }
         if halted() { return }
