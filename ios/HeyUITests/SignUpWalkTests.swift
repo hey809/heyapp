@@ -575,9 +575,9 @@ final class SignUpWalkTests: XCTestCase {
             for f in candidates {
                 switch probe(f, "field '\(label)'") {
                 case .found(let e):
-                    e.tap()
-                    e.typeText(text)
-                    return true
+                    if focusAndType(e, text, label) { return true }
+                    soft("focus-\(label.lowercased())")
+                    return false
                 case .slow: return false
                 case .absent: break
                 }
@@ -830,8 +830,11 @@ final class SignUpWalkTests: XCTestCase {
         let candidates = [app.textFields[label].firstMatch, app.textViews[label].firstMatch, app.secureTextFields[label].firstMatch]
         for _ in 0..<20 {
             if let f = candidates.first(where: { $0.exists }) {
-                f.tap()
-                f.typeText(text)
+                if focusAndType(f, text, label) { return }
+                let tag = label.lowercased().replacingOccurrences(of: " ", with: "-")
+                if lenient { soft("focus-\(tag)"); return }
+                shot("missing-focus-\(tag)")
+                XCTFail("Field \(label) never took keyboard focus after four taps")
                 return
             }
             usleep(400_000)
@@ -839,6 +842,27 @@ final class SignUpWalkTests: XCTestCase {
         if lenient { soft("field-\(label.lowercased().replacingOccurrences(of: " ", with: "-"))"); return }
         shot("missing-field-\(label.lowercased().replacingOccurrences(of: " ", with: "-"))")
         XCTFail("No field \(label)")
+    }
+
+    /// Taps a field and types only once it HAS keyboard focus. 306565a (macos-15-intel): the tap on "Full name" landed,
+    /// but typeText ran before focus arrived and failed with "Neither element nor any descendant has keyboard focus".
+    /// Waits up to 3 s per tap for focus, taps again (up to four taps in all), and never types into nothing.
+    private func focusAndType(_ f: XCUIElement, _ text: String, _ label: String) -> Bool {
+        for attempt in 0..<4 {
+            if attempt == 0 { f.tap() } else {
+                print("WALK NOTE: field '\(label)' has no keyboard focus after tap \(attempt); tapping again")
+                f.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.5)).tap()
+            }
+            let deadline = Date().addingTimeInterval(3)
+            repeat {
+                if (f.value(forKey: "hasKeyboardFocus") as? Bool) == true {
+                    f.typeText(text)
+                    return true
+                }
+                usleep(200_000)
+            } while Date() < deadline
+        }
+        return false
     }
 
     /// The Terms line is one control; only the box itself ticks (the words open the pages), so tap its left edge.
@@ -852,6 +876,14 @@ final class SignUpWalkTests: XCTestCase {
         dismissKeyboard()
         e.coordinate(withNormalizedOffset: CGVector(dx: 0.0, dy: 0.5)).withOffset(CGVector(dx: 14, dy: 0)).tap()
         sleep(1)
+        // 306565a, largest text: the line wraps to three lines and the box sits beside the FIRST one, not the middle,
+        // so the tap above missed it and Continue stayed disabled. If Continue is still disabled, tap beside line one.
+        let next = app.buttons["Continue"].firstMatch
+        if next.exists && !next.isEnabled {
+            print("WALK NOTE: Continue still disabled after ticking Terms; tapping the box beside the first line")
+            e.coordinate(withNormalizedOffset: CGVector(dx: 0.0, dy: 0.0)).withOffset(CGVector(dx: 14, dy: 24)).tap()
+            sleep(1)
+        }
     }
 
     private func enterPin(_ pin: String) {
