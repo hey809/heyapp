@@ -316,14 +316,15 @@ final class SignUpWalkTests: XCTestCase {
         } while Date() < deadline && stalledAt == nil
         if burst { sleep(1); shot("peer-chat-many") } else { soft("burst-not-shown") }
         if halted() { return }
-        app.swipeDown()
-        usleep(700_000)
+        // Drags on the message list itself (between the header and the composer, which with the keyboard up is roughly
+        // 0.15–0.50 of the screen). A plain app.swipeUp() starts mid-screen, on the keyboard/composer, and did not scroll
+        // the list back down (IU3, walk-39/41 still near the top).
+        drag(from: 0.22, to: 0.48)
         shot("peer-chat-scrolled-up")
-        app.swipeDown()
-        usleep(700_000)
+        drag(from: 0.22, to: 0.48)
         shot("peer-chat-scrolled-up-2")
-        app.swipeUp(); app.swipeUp(); app.swipeUp()
-        usleep(700_000)
+        for _ in 0..<4 { drag(from: 0.46, to: 0.18) }
+        if let jump = find(["Go to the newest message"], wait: 1) { jump.tap(); sleep(1) }
 
         if halted() { return }
         // Long-press a bubble: its menu (Pin, Copy, What the server sees, Report…). A tap on the dimmed background closes it.
