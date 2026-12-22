@@ -475,7 +475,7 @@ fun ChatScreen(vm: HeyViewModel, userId: String) {
                             // photo in the chat list. Same face in both places now.
                             userId, if (self) vm.me?.name ?: name else name,
                             if (self) vm.me?.hasAvatar == true else contact?.hasAvatar == true, { vm.avatar(it) }, HeySpace.BarAvatar,
-                            online = online, ring = HeyColors.Ink, version = if (self) vm.avatarVersion else 0,
+                            online = online, ring = HeyColors.Ink, version = vm.avatarVersion, // Day 4 (D3): theirs refreshes too
                         )
                         Column {
                             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -604,7 +604,7 @@ fun ChatScreen(vm: HeyViewModel, userId: String) {
                                     .padding(horizontal = 12.dp, vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                T("⟳ $first's line was re-issued — verify again", size = HeyType.Caption, weight = FontWeight.Medium, color = HeyColors.Danger, align = TextAlign.Center)
+                                T("⟳ $first's line was re-issued. Verify again.", size = HeyType.Caption, weight = FontWeight.Medium, color = HeyColors.Danger, align = TextAlign.Center)
                             }
                         }
                         when {
@@ -867,7 +867,7 @@ fun ChatScreen(vm: HeyViewModel, userId: String) {
         // Night 3 (SEC3): accepting a new key is a security decision, so it is said once more before it happens.
         "accept-key" -> ConfirmDialog(
             title = "Accept $first's new key?",
-            body = "Messages you send will be sealed to $first's new phone. If you weren't expecting this, compare codes on the Line page first — in person if you can.",
+            body = "Messages you send will be sealed to $first's new phone. If you weren't expecting this, compare codes on the Line page first, in person if you can.",
             confirmLabel = "Accept new key",
             onConfirm = { vm.acceptNewKey(userId) },
             onDismiss = { confirm = null },
@@ -937,7 +937,7 @@ private fun KeyHeldBanner(first: String, onCompare: () -> Unit, onAccept: () -> 
         ) {
             Icon(Icons.Outlined.Key, contentDescription = null, tint = HeyColors.Danger, modifier = Modifier.padding(top = 2.dp).size(18.dp))
             Column(Modifier.weight(1f).padding(end = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                T("Key changed — messages on hold", size = HeyType.Secondary, weight = FontWeight.SemiBold, color = HeyColors.Ink)
+                T("Key changed, messages on hold", size = HeyType.Secondary, weight = FontWeight.SemiBold, color = HeyColors.Ink)
                 T(
                     "$first's phone has a new key. Compare codes on the Line page to be sure it's them.",
                     size = HeyType.Caption, color = HeyColors.Ink, lineHeight = 17.sp,

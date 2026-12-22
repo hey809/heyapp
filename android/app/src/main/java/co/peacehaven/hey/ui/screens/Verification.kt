@@ -127,7 +127,8 @@ import co.peacehaven.hey.verify.FrameMath
 import co.peacehaven.hey.verify.takeCardPhoto
 import co.peacehaven.hey.verify.IdAnalyzer
 import co.peacehaven.hey.verify.Jpeg
-import co.peacehaven.hey.verify.SharpnessGate
+import co.peacehaven.hey.verify.IdFrameGate
+import co.peacehaven.hey.verify.NodGuide
 import java.time.LocalDate
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -286,6 +287,13 @@ private const val STEP_WARN_SECONDS = 20
 /** About 3–4 pose frames a second, one in flight at a time. */
 private const val POSE_INTERVAL_MS = 280L
 
+/**
+ * Day 4: the nod step's pace. Frames go continuously, 3 to 4 a second, one in flight, and none is chosen or dropped
+ * by the head's angle on the phone: the server measures the pitch itself and takes a nod either way first
+ * (D5 contract, docs/VERIFY-CONTRACT.md "Day 4" B).
+ */
+private const val NOD_INTERVAL_MS = 280L
+
 /** At most this many accepted frames are uploaded per step (16 in all). */
 private const val KEEP_PER_STEP = 4
 
@@ -294,7 +302,7 @@ private const val KEEP_PER_STEP = 4
  * Nothing here runs on a timer: small frames go to POST /api/verify/face/pose one at a time; the ring moves only with
  * the server's `progress`, the step changes only when the server says `next`, and the full-size twin of every frame the
  * server answered `ok` for is kept and handed to [onCaptured] once the server says `done`.
- * [onTimeout]: a step wasn't completed in 30 s. [onProblem]: the server refused (expired session, limit) or is unreachable.
+ * [onTimeout]: a step (named) wasn't completed in 30 s. [onProblem]: the server refused (expired session, limit) or is unreachable.
  */
 @Composable
 private fun FaceChallengeView(
@@ -302,11 +310,15 @@ private fun FaceChallengeView(
     sessionId: String,
     steps: List<String>,
     onCaptured: (List<FaceFrame>) -> Unit,
-    onTimeout: () -> Unit,
+    onTimeout: (String?) -> Unit,
     onProblem: (Throwable) -> Unit,
     onCameraFailed: () -> Unit,
 ) {
     val capture = remember { FaceCapture() }
+    // Day 4: the nod step's words, tilt meter and gentle tips (the server still decides; verify/NodGuide.kt).
+    val nod = remember { NodGuide() }
+    var nodTick by remember { mutableIntStateOf(0) }
+    var nowMs by remember { mutableStateOf(0L) }
     val haptics = LocalHapticFeedback.current
     val done by rememberUpdatedState(onCaptured)
     val timedOut by rememberUpdatedState(onTimeout)
@@ -328,7 +340,7 @@ private fun FaceChallengeView(
         var misses = 0
         while (true) {
             val current = step ?: break
-            if (SystemClock.elapsedRealtime() - stepStarted > STEP_TIMEOUT_MS) { timedOut(); return@LaunchedEffect }
+            if (SystemClock.elapsedRealtime() - stepStarted > STEP_TIMEOUT_MS) { timedOut(current); return@LaunchedEffect }
             val sentAt = SystemClock.elapsedRealtime()
             // The camera gives the next frame; if it stalls, the step timeout above ends the wait.
             val shot = withTimeoutOrNull(3000) { capture.next() } ?: continue
@@ -359,6 +371,10 @@ private fun FaceChallengeView(
             }
             hint = r.hint?.takeIf { it.isNotBlank() }
             progress = r.progress.toFloat().coerceIn(0f, 1f)
+            if (current == "nod") {
+                nod.feed(face = r.face, progress = r.progress, pitchDeg = r.pitch, done = r.done || (r.next != null && r.next != current), nowMs = SystemClock.elapsedRealtime())
+                nodTick++
+            }
             if (r.done) {
                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                 finished = true
@@ -375,14 +391,18 @@ private fun FaceChallengeView(
                 hint = null
                 stepStarted = SystemClock.elapsedRealtime()
             }
-            val wait = POSE_INTERVAL_MS - (SystemClock.elapsedRealtime() - sentAt)
+            val wait = (if (current == "nod") NOD_INTERVAL_MS else POSE_INTERVAL_MS) - (SystemClock.elapsedRealtime() - sentAt)
             if (wait > 0) delay(wait)
         }
     }
 
+    // A fresh nod guide each time the nod step comes up (first time, or after the server moved there).
+    LaunchedEffect(step) { if (step == "nod") { nod.reset(SystemClock.elapsedRealtime()); nodTick++ } }
+
     // The time left in this step, from the same clock the loop above enforces.
     LaunchedEffect(ready, finished) {
         while (ready && !finished) {
+            nowMs = SystemClock.elapsedRealtime()
             if (stepStarted > 0L) {
                 val used = SystemClock.elapsedRealtime() - stepStarted
                 secondsLeft = ((STEP_TIMEOUT_MS - used + 999) / 1000).toInt().coerceAtLeast(0)
@@ -396,7 +416,12 @@ private fun FaceChallengeView(
     // Both parts come from the server: which step it is on, and how far through it.
     val overall = if (finished) 1f else if (steps.isEmpty()) 0f else ((index + progress) / steps.size).coerceIn(0f, 1f)
 
+    val nodding = ready && !finished && shown == "nod"
+    @Suppress("UNUSED_VARIABLE") val nodSeen = nodTick // recompose when the nod guide has news
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+      Row(verticalAlignment = Alignment.CenterVertically) {
+        // The same width on both sides of the oval, so it stays centred; the right one is the nod's tilt meter.
+        Spacer(Modifier.width(28.dp))
         Box(Modifier.size(width = 236.dp, height = 304.dp), contentAlignment = Alignment.Center) {
             Box(
                 Modifier.size(width = 216.dp, height = 284.dp).clip(OvalShape).background(HeyColors.Ground),
@@ -427,6 +452,10 @@ private fun FaceChallengeView(
                 }
             }
         }
+        Box(Modifier.width(28.dp).height(200.dp), contentAlignment = Alignment.Center) {
+            if (nodding) NodMeter(nod.meter(), nod.phase, Modifier.width(14.dp).height(200.dp))
+        }
+      }
         Spacer(Modifier.height(20.dp))
         Column(
             Modifier.semantics { liveRegion = LiveRegionMode.Polite },
@@ -437,16 +466,18 @@ private fun FaceChallengeView(
                 when {
                     !ready -> "Starting the camera…"
                     finished || shown == null -> "Done"
+                    shown == "nod" -> nod.prompt()
                     else -> Challenge.prompt(shown)
                 },
                 size = 22.sp, weight = FontWeight.SemiBold, color = HeyColors.Ink, align = TextAlign.Center,
             )
-            val tip = if (ready && !finished) hint else null
+            val tip = if (!ready || finished) null else if (shown == "nod") nod.tip(hint, nowMs) else hint
             // One line is always reserved, so the prompt doesn't jump when a hint comes and goes.
             T(
                 tip ?: if (ready && !finished && shown != null) "Step ${index + 1} of ${steps.size}" else "",
                 size = 15.sp, weight = if (tip != null) FontWeight.SemiBold else FontWeight.Normal,
-                color = if (tip != null) HeyColors.Warn else HeyColors.Slate, align = TextAlign.Center,
+                // The nod's own guidance is an instruction, not a warning: only the server's problems are in Warn.
+                color = if (tip != null && (shown != "nod" || tip == hint)) HeyColors.Warn else HeyColors.Slate, align = TextAlign.Center,
             )
         }
         // A warning with time to act on it, and one tap for more time (STEP_WARN_SECONDS). The space is reserved
@@ -473,6 +504,31 @@ private fun FaceChallengeView(
             }
         }
     }
+}
+
+/**
+ * Day 4: the nod step's tilt meter beside the oval: a track, a mark at "level" (the middle), and a dot that follows
+ * the chin (down = lower). The dot is Cobalt once the first half is done.
+ */
+@Composable
+private fun NodMeter(value: Float, phase: NodGuide.Phase, modifier: Modifier = Modifier) {
+    Canvas(modifier.semantics { contentDescription = if (phase == NodGuide.Phase.FIRST) "Head tilt: lower your chin" else "Head tilt: back to level" }) {
+        val cx = size.width / 2f
+        val r = size.width / 2f
+        val top = r
+        val bottom = size.height - r
+        drawLine(HeyColors.LineStrong, Offset(cx, top), Offset(cx, bottom), strokeWidth = 4.dp.toPx(), cap = StrokeCap.Round)
+        val mid = (top + bottom) / 2f
+        drawLine(HeyColors.Slate, Offset(0f, mid), Offset(size.width, mid), strokeWidth = 2.dp.toPx(), cap = StrokeCap.Round)
+        val y = mid + value.coerceIn(-1f, 1f) * (bottom - top) / 2f
+        drawCircle(if (phase == NodGuide.Phase.FIRST) HeyColors.Slate else HeyColors.Cobalt, radius = r, center = Offset(cx, y))
+    }
+}
+
+/** Day 4: what the problem page says after a step ran out of time; the nod gets its own, gentler words. */
+internal fun stepTimeoutText(step: String?): String = when (step) {
+    "nod" -> "The nod wasn't picked up. Look at the screen, slowly lower your chin a little, then bring it back. Small moves are fine."
+    else -> "Follow each prompt until the ring moves on. There's no rush."
 }
 
 /** A round status mark for results: check, hourglass or exclamation. */
@@ -580,9 +636,9 @@ fun FaceVerifyFlow(
     }
 
     /** A step wasn't completed in 30 s: a new session (POST /face/start) on "Try again". */
-    fun stepTimedOut() {
+    fun stepTimedOut(step: String? = null) {
         problemTitle = "Let's try that again"
-        problem = "Follow each prompt until the ring moves on. There's no rush."
+        problem = stepTimeoutText(step)
         canRetry = true
         phase = FacePhase.PROBLEM
     }
@@ -726,7 +782,7 @@ fun FaceVerifyFlow(
                     sessionId = sessionId,
                     steps = steps,
                     onCaptured = { upload(it) },
-                    onTimeout = { stepTimedOut() },
+                    onTimeout = { stepTimedOut(it) },
                     onProblem = { fail(it) },
                     onCameraFailed = { cameraFailed = true; phase = FacePhase.READY },
                 )
@@ -796,9 +852,9 @@ fun FaceGateScreen(vm: HeyViewModel, userId: String) {
     }
 
     /** A step wasn't completed in 30 s: a new session (POST /face/start) on "Try again". */
-    fun stepTimedOut() {
+    fun stepTimedOut(step: String? = null) {
         problemTitle = "Let's try that again"
-        problem = "Follow each prompt until the ring moves on. There's no rush."
+        problem = stepTimeoutText(step)
         canRetry = true
         phase = FacePhase.PROBLEM
     }
@@ -871,7 +927,7 @@ fun FaceGateScreen(vm: HeyViewModel, userId: String) {
                 FaceChallengeView(
                     vm, sessionId, steps,
                     onCaptured = { check(it) },
-                    onTimeout = { stepTimedOut() },
+                    onTimeout = { stepTimedOut(it) },
                     onProblem = { fail(it) },
                     onCameraFailed = { cameraFailed = true; phase = FacePhase.READY },
                 )
@@ -1322,7 +1378,7 @@ fun IdVerifyFlow(
                         HeyButton(laterLabel, onClick = onLater, variant = Variant.GHOST, modifier = Modifier.fillMaxWidth())
                     }) {
                         // The server's reason is the headline.
-                        IdMessage(Icons.Outlined.PriorityHigh, HeyColors.Warn, reason, idHint(actions, r?.reason))
+                        IdMessage(Icons.Outlined.PriorityHigh, HeyColors.Warn, reason, idResultHint(actions, r?.reason))
                         if (IdAction.EDIT_NAME in actions) {
                             if (!r?.nameOnId.isNullOrBlank()) NameLine("Name on ID", r?.nameOnId.orEmpty())
                             val profile = r?.nameMatch?.profileName?.takeIf { it.isNotBlank() } ?: vm.me?.name.orEmpty()
@@ -1420,8 +1476,9 @@ private fun NameLine(label: String, value: String) {
 }
 
 /**
- * Back camera with the card frame. Takes the photo by itself when the card is sharp and steady (variance of the
- * Laplacian on the luma plane); the shutter button always works too. Without a camera, a photo can be chosen instead.
+ * Back camera with the card frame. Day 4: takes the photo by itself only when an ID card is really in the window
+ * (IdAnalyzer / CardFinder: card-shaped edges, big enough, writing on it, sharp, held still for a moment), with live
+ * words on what to fix; the shutter button always works too. Without a camera, a photo can be chosen instead.
  */
 @Composable
 private fun IdCamera(title: String, onBack: () -> Unit, onShot: (ByteArray) -> Unit, onSkip: (() -> Unit)?, vm: HeyViewModel) {
@@ -1433,7 +1490,11 @@ private fun IdCamera(title: String, onBack: () -> Unit, onShot: (ByteArray) -> U
     var capture by remember { mutableStateOf<ImageCapture?>(null) }
     var taking by remember { mutableStateOf(false) }
     var auto by remember { mutableIntStateOf(0) }
-    var hint by remember { mutableStateOf(SharpnessGate.Hint.NONE) }
+    var hint by remember { mutableStateOf(IdFrameGate.Hint.NONE) }
+    var steady by remember { mutableFloatStateOf(0f) }
+    /** When this side's camera started looking (for the "tap Take photo" tip if it never takes itself). */
+    var lookingSince by remember { mutableStateOf(0L) }
+    var now by remember { mutableStateOf(0L) }
     val analyzer = remember { IdAnalyzer() }
     /** The preview's size on screen: the card window is mapped from it into the photo and the analysis frames. */
     var viewSize by remember { mutableStateOf(IntSize.Zero) }
@@ -1469,17 +1530,18 @@ private fun IdCamera(title: String, onBack: () -> Unit, onShot: (ByteArray) -> U
             if (bytes == null) {
                 vm.showToast("Couldn't take the photo. Try again.")
                 analyzer.arm()
+                lookingSince = SystemClock.elapsedRealtime()
             } else {
                 shotDone(bytes)
             }
         }
     }
 
-    // The analyser (camera thread) raises `auto` when the card is sharp and steady; the photo is taken here.
+    // The analyser (camera thread) raises `auto` when a real card is sharp and steady; the photo is taken here.
     LaunchedEffect(auto) { if (auto > 0) snap() }
-    // The hint under the frame, refreshed a few times a second.
+    // The hint under the frame, refreshed several times a second.
     LaunchedEffect(Unit) {
-        while (true) { delay(250); hint = analyzer.hint }
+        while (true) { delay(150); hint = analyzer.hint; steady = analyzer.steady; now = SystemClock.elapsedRealtime() }
     }
 
     val cameraOn = granted && !cameraFailed
@@ -1489,13 +1551,14 @@ private fun IdCamera(title: String, onBack: () -> Unit, onShot: (ByteArray) -> U
                 CameraPreview(
                     modifier = Modifier.fillMaxSize(),
                     front = false,
-                    onReady = { analyzer.arm() },
+                    onReady = { analyzer.arm(); lookingSince = SystemClock.elapsedRealtime() },
                     onError = { cameraFailed = true },
                     onFrame = { image -> if (analyzer.analyze(image)) auto += 1 },
                     captureRef = { capture = it },
                 )
                 // Same box as the preview, so the window drawn here is the window that is cut out of the photo.
-                CardViewfinder(Modifier.fillMaxSize(), ready = hint == SharpnessGate.Hint.READY || taking)
+                val cardSeen = taking || hint == IdFrameGate.Hint.STEADYING || hint == IdFrameGate.Hint.READY
+                CardViewfinder(Modifier.fillMaxSize(), ready = cardSeen, progress = if (taking) 1f else if (cardSeen) steady else 0f)
             } else {
                 Column(
                     Modifier.align(Alignment.Center).padding(32.dp),
@@ -1526,19 +1589,24 @@ private fun IdCamera(title: String, onBack: () -> Unit, onShot: (ByteArray) -> U
             verticalArrangement = Arrangement.spacedBy(12.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
+            // Day 4: the big line says what to do now; the small one what happens next.
+            val waitedLong = lookingSince > 0L && now - lookingSince > ID_TIP_AFTER_MS && !taking
             T(
-                when {
-                    !cameraOn -> ""
-                    taking -> "Hold still…"
-                    hint == SharpnessGate.Hint.DARK -> "More light needed"
-                    hint == SharpnessGate.Hint.HOLD_STILL -> "Hold still"
-                    hint == SharpnessGate.Hint.BLURRY -> "Move until the text is sharp"
-                    // Night 3: the instruction first, then the two facts (what is kept; no button needed), each short.
-                    else -> "Fit the whole card inside the frame. Only what's inside is kept, and the photo takes itself when it's sharp."
-                },
+                if (cameraOn) idCameraPrompt(hint, taking) else "",
                 Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite },
-                size = 14.sp, color = HeyColors.OnDarkMuted, align = TextAlign.Center,
+                size = 17.sp, weight = FontWeight.SemiBold, color = HeyColors.White, align = TextAlign.Center,
             )
+            if (cameraOn) {
+                T(
+                    when {
+                        taking -> "Only what's inside the frame is kept."
+                        waitedLong && hint != IdFrameGate.Hint.STEADYING -> "Not working? A plain, darker surface behind the card helps, or tap Take photo."
+                        else -> "Only what's inside the frame is kept. The photo takes itself when your ID is in place."
+                    },
+                    Modifier.fillMaxWidth(),
+                    size = 14.sp, color = HeyColors.OnDarkMuted, align = TextAlign.Center,
+                )
+            }
             when {
                 cameraOn -> HeyButton(
                     if (taking) "Taking…" else "Take photo",
@@ -1614,9 +1682,37 @@ private fun IdReview(photo: ByteArray?, onBack: () -> Unit, onRetake: () -> Unit
     }
 }
 
-/** A card-shaped (ID-1, 1.586:1) window: dimmed surroundings and four corner brackets (green when [ready]). */
+/**
+ * Day 4: the line under an ID answer. No portrait found on the card (server PORTRAIT_REASON, a retry that costs no
+ * attempt) gets its own words; everything else as net/Verify.kt idHint says.
+ */
+internal fun idResultHint(actions: List<IdAction>, reason: String?): String {
+    val r = reason.orEmpty().lowercase()
+    return if ("photo on your id" in r || "portrait" in r) "Make sure the photo on your ID is visible" else idHint(actions, reason)
+}
+
+/** Day 4: what the ID camera tells the person, from the analyser's hint. No em dash anywhere. */
+internal fun idCameraPrompt(hint: IdFrameGate.Hint, taking: Boolean): String = when {
+    taking || hint == IdFrameGate.Hint.READY -> "Taking the photo…"
+    hint == IdFrameGate.Hint.MOVE_CLOSER -> "Move closer"
+    hint == IdFrameGate.Hint.TOO_CLOSE -> "Move the phone back a little"
+    hint == IdFrameGate.Hint.DARK -> "More light needed"
+    hint == IdFrameGate.Hint.NO_TEXT -> "Make sure the writing on your ID is clear, with no glare"
+    hint == IdFrameGate.Hint.BLURRY -> "Hold still so the text is sharp"
+    hint == IdFrameGate.Hint.HOLD_STILL -> "Hold still"
+    hint == IdFrameGate.Hint.STEADYING -> "Hold still…"
+    else -> "Hold your ID inside the frame"
+}
+
+/** After this long with no photo, the ID camera suggests a darker surface or the shutter button. */
+private const val ID_TIP_AFTER_MS = 12_000L
+
+/**
+ * A card-shaped (ID-1, 1.586:1) window: dimmed surroundings and four corner brackets (green when [ready], i.e. a card
+ * is seen). [progress] 0..1 fills a line under the window while the card is held still.
+ */
 @Composable
-private fun CardViewfinder(modifier: Modifier = Modifier, ready: Boolean = false) {
+private fun CardViewfinder(modifier: Modifier = Modifier, ready: Boolean = false, progress: Float = 0f) {
     val bracketColor = if (ready) HeyColors.Ok else Color.White
     Canvas(modifier) {
         // One definition of the window for drawing, sharpness and cropping.
@@ -1652,6 +1748,13 @@ private fun CardViewfinder(modifier: Modifier = Modifier, ready: Boolean = false
                 lineTo(x + dx * len, y)
             }
             drawPath(bracket, bracketColor, style = line)
+        }
+        if (progress > 0f) {
+            val y = bottom + 14.dp.toPx()
+            val inset = radius
+            val full = (right - left) - 2 * inset
+            drawLine(Color.White.copy(alpha = 0.3f), Offset(left + inset, y), Offset(right - inset, y), strokeWidth = 4.dp.toPx(), cap = StrokeCap.Round)
+            drawLine(HeyColors.Ok, Offset(left + inset, y), Offset(left + inset + full * progress.coerceIn(0f, 1f), y), strokeWidth = 4.dp.toPx(), cap = StrokeCap.Round)
         }
     }
 }

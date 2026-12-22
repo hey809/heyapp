@@ -84,7 +84,7 @@ fun TermsConsent(vm: HeyViewModel, modifier: Modifier = Modifier, onDark: Boolea
 
     fun open(url: String?, what: String) {
         if (url == null) {
-            vm.showToast("Enter the server address first — the $what page lives on your Hey server.")
+            vm.showToast("Enter the server address first. The $what page lives on your Hey server.")
             return
         }
         if (runCatching { uri.openUri(url) }.isFailure) vm.showToast("No app on this phone can open $url")

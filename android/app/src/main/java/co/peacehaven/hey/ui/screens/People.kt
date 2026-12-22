@@ -16,6 +16,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Block
 import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.Contacts
 import androidx.compose.material.icons.outlined.GroupAdd
 import androidx.compose.material.icons.outlined.PersonAdd
 import androidx.compose.material.icons.outlined.PersonSearch
@@ -109,6 +110,8 @@ fun PeopleScreen(vm: HeyViewModel) {
 
     Column(Modifier.fillMaxSize().background(HeyColors.Surface)) {
         TabTopBar("People") {
+            // Day 4 (D3): My connections (the contacts list) from the header, as WhatsApp keeps contacts one tap away.
+            IconBtn(Icons.Outlined.Contacts, "My connections", { vm.open(Screen.Connections) }, tint = HeyColors.Surface)
             IconBtn(Icons.Outlined.QrCodeScanner, "Scan a QR code", { vm.open(Screen.Scan("alias")) }, tint = HeyColors.Surface)
             MainMenuButton(vm)
         }
@@ -122,6 +125,18 @@ fun PeopleScreen(vm: HeyViewModel) {
         )
 
         LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = ListBottomPadding) {
+            // Day 4 (D3): the way into My connections, first in the list, with how many there are. Hidden while
+            // searching, like the other rows that aren't results.
+            if (!searching) {
+                item(key = "my-connections") {
+                    val n = vm.myConnections.size
+                    SettingsRow(
+                        Icons.Outlined.Contacts, "My connections",
+                        onClick = { vm.open(Screen.Connections) },
+                        subtitle = if (n == 0) "Everyone you connect with, A to Z" else "${ConnectionIndex.countText(n)} · A to Z",
+                    )
+                }
+            }
             if (!searching && incoming.isNotEmpty()) {
                 item(key = "h-requests") { SectionHeader("Requests · ${incoming.size}") }
                 items(incoming, key = { "in-" + it.id }) { r -> IncomingRow(vm, r) }
@@ -270,7 +285,7 @@ private fun IncomingRow(vm: HeyViewModel, r: ConnRequest) {
     ListRow(
         title = { RowTitle(p.name, p.verified) },
         onClick = { vm.open(Screen.Profile(p.id)) },
-        leading = { AvatarImage(p.id, p.name, p.hasAvatar, { vm.avatar(it) }, HeySpace.ListAvatar) },
+        leading = { AvatarImage(p.id, p.name, p.hasAvatar, { vm.avatar(it) }, HeySpace.ListAvatar, version = vm.avatarVersion) },
         // Night 2: Decline and Accept go under the name, as on iPhone (PeopleTab.swift incomingRow). Side by side at
         // the end of the row they took ~164 dp, which on a 320 dp phone left the name ~46 dp — "As…" — so you could
         // not see whom you were accepting.
@@ -297,7 +312,7 @@ private fun PersonRow(
     ListRow(
         title = { RowTitle(p.name, p.verified) },
         onClick = { vm.open(Screen.Profile(p.id)) },
-        leading = { AvatarImage(p.id, p.name, p.hasAvatar, { vm.avatar(it) }, HeySpace.ListAvatar, online = online) },
+        leading = { AvatarImage(p.id, p.name, p.hasAvatar, { vm.avatar(it) }, HeySpace.ListAvatar, online = online, version = vm.avatarVersion) },
         subtitle = {
             RowSubtitle(subtitle)
             RelationLine(state)

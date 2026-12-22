@@ -2,6 +2,7 @@ package co.peacehaven.hey
 
 import android.app.PictureInPictureParams
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.graphics.Color
 import android.os.Build
@@ -10,6 +11,17 @@ import android.util.Rational
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -17,6 +29,7 @@ import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.ViewModelProvider
 import co.peacehaven.hey.notify.Tap
 import co.peacehaven.hey.ui.HeyApp
+import co.peacehaven.hey.ui.theme.HeyColors
 import co.peacehaven.hey.ui.theme.HeyTheme
 
 // FragmentActivity (not plain ComponentActivity) because the fingerprint / face prompt needs one.
@@ -36,7 +49,16 @@ class MainActivity : FragmentActivity() {
         vm = ViewModelProvider(this)[HeyViewModel::class.java]
         applyRecentsPrivacy()
         setContent {
-            HeyTheme { HeyApp(vm) }
+            HeyTheme {
+                // Day 4: Hey follows the phone's auto-rotate (manifest: fullUser), except while a camera or a call
+                // is on screen (or a screen asks for portrait with KeepPortraitWhileShown).
+                val camera = cameraOnScreen() || portraitHolds > 0
+                LaunchedEffect(camera) { applyOrientation(camera) }
+                Box(Modifier.fillMaxSize()) {
+                    HeyApp(vm)
+                    if (vm.hideCover) HideCover { vm.clearHideCover() }
+                }
+            }
         }
         // Night 2: only a tap that just happened (Tap.isFresh). A restored activity — process death, or a theme /
         // font-size / language change — gets the ORIGINAL intent back with its extras, and acting on it again pushed
@@ -96,6 +118,9 @@ class MainActivity : FragmentActivity() {
         co.peacehaven.hey.net.Clock24.enabled = android.text.format.DateFormat.is24HourFormat(this)
         vm.onResumed()
         uncoverAfterRecents()
+        // Day 4: back from a flip / hide. With a PIN the lock screen is already under the cover; without one, the
+        // screen the person left. Either way the cover has done its job (it hid the moment before the decoy opened).
+        if (vm.hideCover) vm.clearHideCover()
     }
 
     override fun onPause() {
@@ -112,7 +137,8 @@ class MainActivity : FragmentActivity() {
      */
     private fun applyRecentsPrivacy() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            runCatching { setRecentsScreenshotEnabled(!vm.blockScreenshots) }
+            // Day 4: right after a flip / hide the thumbnail is never taken, whatever "Block screenshots" says.
+            runCatching { setRecentsScreenshotEnabled(!(vm.blockScreenshots || vm.hideCover)) }
         }
     }
 
@@ -125,7 +151,7 @@ class MainActivity : FragmentActivity() {
     private var secureForRecents = false
 
     private fun coverForRecents() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU || !vm.blockScreenshots) return
+        if (!vm.hideCover && (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU || !vm.blockScreenshots)) return
         val secure = android.view.WindowManager.LayoutParams.FLAG_SECURE
         if ((window.attributes.flags and secure) == 0) {
             window.addFlags(secure)
@@ -140,6 +166,35 @@ class MainActivity : FragmentActivity() {
         val top = vm.top
         val wanted = vm.locked || top is Screen.ViewOnce || ((top is Screen.Chat || top is Screen.GroupChat) && vm.blockScreenshots)
         if (!wanted) window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+    }
+
+    // ---- Rotation (day 4) ----
+
+    /**
+     * True while Hey must stay portrait: a call is on screen, or a screen with a live camera is showing (the face and
+     * ID checks in sign-up and Settings, the face gate, the view-once viewer's face check and the QR scanner). CameraPreview (ui/Camera.kt) builds its use cases once, for
+     * the rotation the screen had then, and the activity is not recreated on rotation (configChanges), so a turn
+     * mid-capture would hand the face / ID analysers sideways frames. Those screens stay portrait while they are open.
+     */
+    private fun cameraOnScreen(): Boolean {
+        // A call covers everything (ui/HeyApp.kt) and its screen is laid out for portrait only: in landscape the
+        // controls row and End call can fall below the bottom edge. Portrait while it shows.
+        if (vm.activeCall != null && !vm.locked && !vm.needsPinSetup) return true
+        val stage = vm.stage
+        if (stage == Stage.FACE || stage == Stage.ID) return true
+        if (stage != Stage.APP) return false
+        val top = vm.top
+        return top is Screen.VerifyFace || top is Screen.VerifyId || top is Screen.FaceGate ||
+            top is Screen.ViewOnce || top is Screen.Scan
+    }
+
+    /** How many [KeepPortraitWhileShown] are on screen now (camera dialogs the screen stack can't see). */
+    internal var portraitHolds by mutableIntStateOf(0)
+
+    private fun applyOrientation(cameraOpen: Boolean) {
+        // FULL_USER = the manifest value: rotates with the sensor only when the phone's auto-rotate is on.
+        val wanted = if (cameraOpen) ActivityInfo.SCREEN_ORIENTATION_PORTRAIT else ActivityInfo.SCREEN_ORIENTATION_FULL_USER
+        if (requestedOrientation != wanted) runCatching { requestedOrientation = wanted }
     }
 
     // ---- Picture-in-Picture for video calls ----
@@ -167,5 +222,37 @@ class MainActivity : FragmentActivity() {
     override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
         isInPipMode = isInPictureInPictureMode
+    }
+}
+
+/**
+ * Day 4: drawn over everything from the moment Hey hides (flip to hide or /hide) until it is opened again, so the
+ * chat is not on screen in the moment before the decoy app comes up. A tap takes it away, in case the decoy could not
+ * be opened at all (then, with a PIN, the lock screen is under it).
+ */
+@androidx.compose.runtime.Composable
+private fun HideCover(onTap: () -> Unit) {
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(HeyColors.Ink)
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onTap),
+    )
+}
+
+/**
+ * Day 4: holds Hey in portrait while this is in the composition, for a camera that opens somewhere the activity
+ * cannot see from the screen stack (a dialog, a sheet). Call it at the top of the composable that shows the camera:
+ * `KeepPortraitWhileShown()`. Screens in the stack (face / ID checks, face gate, view once, QR scan) and calls are
+ * already held by MainActivity.cameraOnScreen.
+ */
+@androidx.compose.runtime.Composable
+fun KeepPortraitWhileShown() {
+    var c = LocalContext.current
+    while (c !is MainActivity && c is android.content.ContextWrapper) c = c.baseContext
+    val activity = c as? MainActivity ?: return
+    DisposableEffect(activity) {
+        activity.portraitHolds++
+        onDispose { activity.portraitHolds-- }
     }
 }

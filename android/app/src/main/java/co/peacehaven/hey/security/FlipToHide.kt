@@ -15,56 +15,53 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.core.graphics.drawable.toBitmap
 
 /**
- * Flip to hide (FEATURES-5.1 §6): the phone lying face down — accelerometer z below −8.5 m/s² for 400 ms — while Hey is
- * on screen. [onFlip] runs once per flip (the phone has to be turned face up again before it can fire again).
+ * Flip to hide (FEATURES-5.1 §6): the phone turned face down while Hey is on screen (any screen: HeyViewModel arms it
+ * on every resume while the setting is on, and disarms it on pause). [onFlip] runs once per flip; the phone has to be
+ * turned back up before it can fire again. The maths is in [FaceDownTracker] (FaceDown.kt, unit-tested).
+ *
+ * Day 4: the fused gravity sensor is used when the phone has one (it has the hand's movement taken out already); the
+ * raw accelerometer, smoothed, is the fallback. Samples come at SENSOR_DELAY_UI (about 15 a second), with no batching
+ * delay, on the main thread.
  */
 class FlipDetector(context: Context, private val onFlip: () -> Unit) : SensorEventListener {
     private val sensors = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
-    private var downSince = 0L
-    private var fired = false
+    private var tracker = FaceDownTracker()
     private var listening = false
 
-    /** True if this phone has an accelerometer. */
-    val available: Boolean get() = sensors?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER) != null
+    private fun sensor(): Pair<Sensor, Boolean>? {
+        val sm = sensors ?: return null
+        sm.getDefaultSensor(Sensor.TYPE_GRAVITY)?.let { return it to false }
+        sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)?.let { return it to true }
+        return null
+    }
+
+    /** True if this phone has a gravity sensor or an accelerometer. */
+    val available: Boolean get() = sensor() != null
+
+    /** True while the sensor is registered (Hey on screen and the setting on). */
+    val isListening: Boolean get() = listening
 
     fun start() {
         if (listening) return
         val sm = sensors ?: return
-        val acc = sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER) ?: return
-        downSince = 0L
-        fired = false
-        listening = sm.registerListener(this, acc, SensorManager.SENSOR_DELAY_UI)
+        val (s, raw) = sensor() ?: return
+        tracker = FaceDownTracker(smooth = raw)
+        listening = runCatching { sm.registerListener(this, s, SensorManager.SENSOR_DELAY_UI) }.getOrDefault(false)
     }
 
     fun stop() {
         if (!listening) return
-        sensors?.unregisterListener(this)
+        runCatching { sensors?.unregisterListener(this) }
         listening = false
     }
 
     override fun onSensorChanged(event: SensorEvent) {
-        if (event.values.size < 3) return
-        val z = event.values[2]
-        val now = SystemClock.elapsedRealtime()
-        when {
-            z < FACE_DOWN_Z -> {
-                if (downSince == 0L) downSince = now
-                if (!fired && now - downSince >= HOLD_MS) {
-                    fired = true
-                    onFlip()
-                }
-            }
-            z > 0f -> { downSince = 0L; fired = false }
-            else -> downSince = 0L
-        }
+        if (!listening || event.values.size < 3) return
+        val t = if (event.timestamp > 0L) event.timestamp else SystemClock.elapsedRealtimeNanos()
+        if (tracker.feed(event.values[0], event.values[1], event.values[2], t)) onFlip()
     }
 
     override fun onAccuracyChanged(sensor: Sensor, accuracy: Int) = Unit
-
-    companion object {
-        const val FACE_DOWN_Z = -8.5f
-        const val HOLD_MS = 400L
-    }
 }
 
 /** An app the person can pick as the decoy (anything with a launcher icon). */
@@ -95,12 +92,13 @@ object Decoy {
             .sortedBy { it.label.lowercase() }
     }
 
-    /** Opens [packageName] (or the home screen when it's null or gone). Returns false if nothing could be opened. */
+    /** Opens [packageName] (or the home screen when it's null, gone or won't start). Returns false if nothing could be opened. */
     fun launch(context: Context, packageName: String?): Boolean {
         val pm = context.packageManager
         val app = packageName?.let { runCatching { pm.getLaunchIntentForPackage(it) }.getOrNull() }
-        val intent = (app ?: Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME))
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        return runCatching { context.startActivity(intent) }.isSuccess
+        if (app != null && runCatching { context.startActivity(app.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }.isSuccess) return true
+        // Day 4: the decoy app could not be started (uninstalled, disabled): the home screen, rather than staying on Hey.
+        val home = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        return runCatching { context.startActivity(home) }.isSuccess
     }
 }

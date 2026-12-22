@@ -556,7 +556,7 @@ fun CreateGroupScreen(vm: HeyViewModel, parentId: String?, community: Boolean) {
                                     verticalArrangement = Arrangement.spacedBy(4.dp),
                                 ) {
                                     Box(Modifier.size(48.dp)) {
-                                        AvatarImage(p.id, p.name, p.hasAvatar, { vm.avatar(it) }, 48.dp)
+                                        AvatarImage(p.id, p.name, p.hasAvatar, { vm.avatar(it) }, 48.dp, version = vm.avatarVersion)
                                         Box(
                                             Modifier
                                                 .align(Alignment.BottomEnd)
@@ -585,7 +585,7 @@ fun CreateGroupScreen(vm: HeyViewModel, parentId: String?, community: Boolean) {
                     ListRow(
                         title = { RowTitle(p.name, verified = p.verified) },
                         subtitle = if (p.detail.isNotBlank()) ({ RowSubtitle(p.detail) }) else null,
-                        leading = { AvatarImage(p.id, p.name, p.hasAvatar, { vm.avatar(it) }, HeySpace.ListAvatar) },
+                        leading = { AvatarImage(p.id, p.name, p.hasAvatar, { vm.avatar(it) }, HeySpace.ListAvatar, version = vm.avatarVersion) },
                         trailing = { SelectCheck(on) },
                         onClick = { if (on) chosen.remove(p.id) else chosen.add(p.id) },
                     )
@@ -828,7 +828,8 @@ fun GroupInfoScreen(vm: HeyViewModel, groupId: String) {
                         ListRow(
                             title = { RowTitle(if (isMe) "You" else m.name, verified = m.verified) },
                             subtitle = if (memberLine.isNotEmpty()) ({ RowSubtitle(memberLine) }) else null,
-                            leading = { AvatarImage(m.id, m.name, m.hasAvatar, { vm.avatar(it) }, HeySpace.ListAvatar, online = memberOnline) },
+                            // Day 4 (D3): your own row follows your profile at once (the member list is cached); every photo refreshes on a change.
+                            leading = { AvatarImage(m.id, m.name, if (isMe) vm.me?.hasAvatar ?: m.hasAvatar else m.hasAvatar, { vm.avatar(it) }, HeySpace.ListAvatar, online = memberOnline, version = vm.avatarVersion) },
                             trailing = if (m.role == "admin") ({ Chip("Admin", HeyColors.CobaltSoft, HeyColors.CobaltDeep) }) else null,
                             onClick = if (isMe) null else ({ memberSheet = m }),
                         )
@@ -874,7 +875,7 @@ fun GroupInfoScreen(vm: HeyViewModel, groupId: String) {
                                     ListRow(
                                         title = { RowTitle(c.name, verified = c.verified) },
                                         subtitle = if (c.headline.isNotBlank()) ({ RowSubtitle(c.headline) }) else null,
-                                        leading = { AvatarImage(c.id, c.name, c.hasAvatar, { vm.avatar(it) }, HeySpace.ListAvatar) },
+                                        leading = { AvatarImage(c.id, c.name, c.hasAvatar, { vm.avatar(it) }, HeySpace.ListAvatar, version = vm.avatarVersion) },
                                         trailing = { SelectCheck(on) },
                                         onClick = { if (on) toAdd.remove(c.id) else toAdd.add(c.id) },
                                     )
@@ -893,7 +894,7 @@ fun GroupInfoScreen(vm: HeyViewModel, groupId: String) {
                 val ms = memberSheet
                 if (ms != null) {
                     HeySheet(onDismiss = { memberSheet = null }) {
-                        SheetTitle(ms.name) { AvatarImage(ms.id, ms.name, ms.hasAvatar, { vm.avatar(it) }, 40.dp) }
+                        SheetTitle(ms.name) { AvatarImage(ms.id, ms.name, ms.hasAvatar, { vm.avatar(it) }, 40.dp, version = vm.avatarVersion) }
                         // Night 3: a one-to-one message straight from the member list, when you're connected — before,
                         // it was View profile ▸ Message (two screens) to reply to someone privately.
                         if (vm.isConnected(ms.id) && !vm.isSelf(ms.id)) {
@@ -1706,7 +1707,7 @@ private fun GroupMessageRow(
         if (!mine) {
             Box(Modifier.width(28.dp)) {
                 val sid = m.senderId
-                if (lastOfRun && sid != null) AvatarImage(sid, m.senderName, senderHasPhoto, { vm.avatar(it) }, 28.dp)
+                if (lastOfRun && sid != null) AvatarImage(sid, m.senderName, senderHasPhoto, { vm.avatar(it) }, 28.dp, version = vm.avatarVersion)
             }
             Spacer(Modifier.width(6.dp))
         } else {

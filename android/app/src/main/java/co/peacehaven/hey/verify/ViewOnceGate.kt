@@ -51,10 +51,10 @@ enum class ViewOnceFail(val message: String, val flagReason: String?) {
  */
 enum class ViewOnceFlag(val wire: String, val senderRow: String, val chatPreview: String) {
     /** A phone or camera was pointed at the screen (the room check). */
-    CAMERA("camera", "Camera detected — your photo was closed", "Camera detected on view-once photo"),
+    CAMERA("camera", "Camera detected, your photo was closed", "Camera detected on view-once photo"),
 
     /** The viewer took a screenshot. */
-    SCREENSHOT("screenshot", "Screenshot taken — your photo was closed", "Screenshot taken on view-once photo"),
+    SCREENSHOT("screenshot", "Screenshot taken, your photo was closed", "Screenshot taken on view-once photo"),
     ;
 
     companion object {
@@ -95,7 +95,7 @@ enum class ViewOnceBlock(val title: String, val message: String) {
     NO_PERMISSION(
         "Camera needed",
         "The sender chose view once. Hey has to see, on this phone, that it is you looking and that no other " +
-            "camera is pointed at the screen — so the photo opens only with the camera on.",
+            "camera is pointed at the screen, so the photo opens only with the camera on.",
     ),
     NO_CAMERA(
         "Camera unavailable",
@@ -105,7 +105,7 @@ enum class ViewOnceBlock(val title: String, val message: String) {
     NO_MODEL(
         "Can't check on this phone",
         "The on-device check couldn't start on this phone, so the photo can't be opened here. It stays unopened " +
-            "and the sender has not been told anything — open it on another phone.",
+            "and the sender has not been told anything. Open it on another phone.",
     ),
     ;
 
@@ -151,7 +151,7 @@ object ViewOnceChecks {
     const val LUMA_SCRATCH = 640 * 480
 
     /** 7.3 §B: the red row the SENDER sees in the chat, word for word ([ViewOnceFlag.CAMERA]). */
-    const val SENDER_ROW = "Camera detected — your photo was closed"
+    const val SENDER_ROW = "Camera detected, your photo was closed"
 
     /** Float slack, in box pixels: a limit hit exactly must not fall foul of rounding. */
     private const val SLACK = 0.01f

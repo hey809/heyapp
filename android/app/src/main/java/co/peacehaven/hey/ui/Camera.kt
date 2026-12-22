@@ -22,9 +22,11 @@ import androidx.camera.view.PreviewView
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.viewinterop.AndroidView
@@ -71,11 +73,31 @@ fun CameraPreview(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val frameHandler = rememberUpdatedState(onFrame)
+    // Day 4 (the app may rotate now): every camera screen stays portrait while the camera is open. The use cases'
+    // rotation, the card window's mapping and the crop of the ID photo are worked out for an upright phone, and the
+    // activity handles orientation changes itself, so a turn mid-check would skew all of them.
+    LockPortrait()
     val previewView = remember {
         PreviewView(context).apply {
             // TextureView mode so the preview can be clipped to a circle.
             implementationMode = PreviewView.ImplementationMode.COMPATIBLE
             scaleType = PreviewView.ScaleType.FILL_CENTER
+        }
+    }
+
+    // The bound use cases, so their rotation can follow the screen if it turns while they are open (the portrait
+    // lock above is asked for when this appears; the turn can land after the camera is already bound).
+    val bound = remember { ArrayList<androidx.camera.core.UseCase>() }
+    // Read so this recomposes (and the SideEffect below runs) when the screen turns.
+    @Suppress("UNUSED_VARIABLE") val orientation = LocalConfiguration.current.orientation
+    SideEffect {
+        val rotation = previewView.display?.rotation ?: return@SideEffect
+        bound.forEach { u ->
+            when (u) {
+                is Preview -> u.targetRotation = rotation
+                is ImageAnalysis -> u.targetRotation = rotation
+                is ImageCapture -> u.targetRotation = rotation
+            }
         }
     }
 
@@ -129,7 +151,18 @@ fun CameraPreview(
                     captureRef(capture)
                 }
                 p.unbindAll()
+                previewView.display?.rotation?.let { r ->
+                    uses.forEach { u ->
+                        when (u) {
+                            is Preview -> u.targetRotation = r
+                            is ImageAnalysis -> u.targetRotation = r
+                            is ImageCapture -> u.targetRotation = r
+                        }
+                    }
+                }
                 p.bindToLifecycle(lifecycleOwner, selector, *uses.toTypedArray())
+                bound.clear()
+                bound.addAll(uses)
                 onReady()
             } catch (e: Exception) {
                 onError()
@@ -137,12 +170,23 @@ fun CameraPreview(
         }, ContextCompat.getMainExecutor(context))
         onDispose {
             disposed = true
+            bound.clear()
             provider?.unbindAll()
             executor.shutdown()
         }
     }
 
     AndroidView(factory = { previewView }, modifier = modifier)
+}
+
+/**
+ * Holds the activity in portrait while this is in the composition. Day 4: delegates to MainActivity's single
+ * portrait hold ([co.peacehaven.hey.KeepPortraitWhileShown]) so there is one owner of requestedOrientation; two
+ * writers saving and restoring each other's value could leave Hey stuck in portrait after a camera closed.
+ */
+@Composable
+fun LockPortrait(enabled: Boolean = true) {
+    if (enabled) co.peacehaven.hey.KeepPortraitWhileShown()
 }
 
 /** Kept for the older screens: front camera, preview only. */

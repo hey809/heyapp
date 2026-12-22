@@ -132,7 +132,7 @@ fun LineScreen(vm: HeyViewModel, userId: String) {
                             Modifier.padding(top = 4.dp).fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(HeyColors.DangerBg).padding(14.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            T("Key changed — on hold", Modifier.semantics { heading() }, size = HeyType.Body, weight = FontWeight.SemiBold, color = HeyColors.Danger)
+                            T("Key changed, on hold", Modifier.semantics { heading() }, size = HeyType.Body, weight = FontWeight.SemiBold, color = HeyColors.Danger)
                             T(
                                 "$first's key changed after you verified it. Hey sends $first nothing until you compare codes again, " +
                                     "or accept the new key without comparing.",
@@ -148,7 +148,7 @@ fun LineScreen(vm: HeyViewModel, userId: String) {
                         }
                     } else if (reissued) {
                         T(
-                            "⟳ $first's line was re-issued — verify again",
+                            "⟳ $first's line was re-issued. Verify again.",
                             Modifier.clip(RoundedCornerShape(12.dp)).background(HeyColors.DangerBg).padding(horizontal = 12.dp, vertical = 6.dp),
                             size = HeyType.Caption, weight = FontWeight.Medium, color = HeyColors.Danger, align = TextAlign.Center,
                         )
@@ -156,8 +156,8 @@ fun LineScreen(vm: HeyViewModel, userId: String) {
                     // Night 3: the one sentence on why any of this matters — the page showed a code and a QR but never
                     // said what comparing them is for (docs/trust/VERIFY-IT-YOURSELF.md).
                     T(
-                        if (sealed) "You compared codes in person, so nobody — not even the server — is in the middle of your chat with $first."
-                        else "If this code matches the one on $first's phone, nobody — not even the server — is in the middle of your chat.",
+                        if (sealed) "You compared codes in person, so nobody (not even the server) is in the middle of your chat with $first."
+                        else "If this code matches the one on $first's phone, nobody (not even the server) is in the middle of your chat.",
                         Modifier.padding(top = 4.dp),
                         size = HeyType.Secondary, color = HeyColors.Ink, align = TextAlign.Center, lineHeight = 20.sp,
                     )
@@ -218,8 +218,8 @@ fun LineScreen(vm: HeyViewModel, userId: String) {
     if (confirmAccept) {
         ConfirmDialog(
             title = "Accept $first's new key?",
-            body = "Messages will go to the new key, but the line won't be sealed. If the key isn't really $first's — if the server " +
-                "or someone else swapped it — they could read what you send. Comparing codes in person is the safe way.",
+            body = "Messages will go to the new key, but the line won't be sealed. If the key isn't really $first's (if the server " +
+                "or someone else swapped it), they could read what you send. Comparing codes in person is the safe way.",
             confirmLabel = "Accept new key",
             onConfirm = { vm.acceptNewKey(userId) },
             onDismiss = { confirmAccept = false },

@@ -291,7 +291,7 @@ fun LockScreen(vm: HeyViewModel) {
             title = { Text("Forgot your PIN?", fontFamily = Body, fontWeight = FontWeight.SemiBold, fontSize = 18.sp, color = HeyColors.Ink) },
             text = {
                 Text(
-                    "Hey keeps only a scrambled form of your PIN, on this phone, so it can't be shown or sent to you — not by Hey, not by your server.\n\n" +
+                    "Hey keeps only a scrambled form of your PIN, on this phone, so it can't be shown or sent to you, not by Hey and not by your server.\n\n" +
                         "The way back is to delete Hey, install it again and sign in with your phone number. Your account, your profile and your connections come back. " +
                         "Your older messages don't: they were sealed to the keys on this phone, and a new install has new keys.",
                     fontFamily = Body, fontSize = 15.sp, color = HeyColors.Slate, lineHeight = 21.sp,
@@ -648,7 +648,7 @@ fun LockSettingsScreen(vm: HeyViewModel) {
                 SwitchRow(
                     icon = Icons.Outlined.Fingerprint,
                     title = "Fingerprint / face unlock",
-                    subtitle = if (canBio) null else "Not set up on this phone — add a fingerprint or face in the Settings app",
+                    subtitle = if (canBio) null else "Not set up on this phone. Add a fingerprint or face in the Settings app.",
                     checked = bio && canBio,
                     enabled = canBio,
                 ) { on ->

@@ -25,19 +25,19 @@ class Bugs80Test {
 
     @Test
     fun theSendersRedRowMatchesTheContract() {
-        assertEquals("Camera detected — your photo was closed", ViewOnceFlag.CAMERA.senderRow)
-        assertEquals("Screenshot taken — your photo was closed", ViewOnceFlag.SCREENSHOT.senderRow)
+        assertEquals("Camera detected, your photo was closed", ViewOnceFlag.CAMERA.senderRow)
+        assertEquals("Screenshot taken, your photo was closed", ViewOnceFlag.SCREENSHOT.senderRow)
         // the 7.3 constant stays, as the camera row
         assertEquals(ViewOnceFlag.CAMERA.senderRow, ViewOnceChecks.SENDER_ROW)
     }
 
     @Test
     fun anUnknownReasonIsNotCalledACamera() {
-        assertEquals("Camera detected — your photo was closed", ViewOnceFlag.senderRow("camera"))
-        assertEquals("Screenshot taken — your photo was closed", ViewOnceFlag.senderRow("screenshot"))
+        assertEquals("Camera detected, your photo was closed", ViewOnceFlag.senderRow("camera"))
+        assertEquals("Screenshot taken, your photo was closed", ViewOnceFlag.senderRow("screenshot"))
         // no reason at all = a camera: the only thing older servers ever flagged
-        assertEquals("Camera detected — your photo was closed", ViewOnceFlag.senderRow(null))
-        assertEquals("Camera detected — your photo was closed", ViewOnceFlag.senderRow(""))
+        assertEquals("Camera detected, your photo was closed", ViewOnceFlag.senderRow(null))
+        assertEquals("Camera detected, your photo was closed", ViewOnceFlag.senderRow(""))
         // a reason this version doesn't know still says the photo closed — it does NOT invent a camera
         assertEquals("Your view-once photo was closed", ViewOnceFlag.senderRow("unchecked"))
     }

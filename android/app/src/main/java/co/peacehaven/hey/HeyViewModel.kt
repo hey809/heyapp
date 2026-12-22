@@ -32,6 +32,7 @@ import co.peacehaven.hey.crypto.GroupNewcomers
 import co.peacehaven.hey.crypto.KeyHold
 import co.peacehaven.hey.crypto.LinkRules
 import co.peacehaven.hey.media.UriGuard
+import co.peacehaven.hey.net.AvatarEvent
 import co.peacehaven.hey.net.SessionStore
 import co.peacehaven.hey.net.Reconnect
 import co.peacehaven.hey.security.BiometricKey
@@ -177,6 +178,8 @@ sealed interface Screen {
     data object VerifyFace : Screen
     /** The ID check, opened from Settings → Verification. */
     data object VerifyId : Screen
+    /** Day 4 (D3): My connections, everyone you are connected with, A to Z (ui/screens/MyConnections.kt). */
+    data object Connections : Screen
 }
 
 /** One conversation: a one-to-one chat ([userId]) or a group ([groupId]). [key] names it in local stores ("u:…" / "g:…"). */
@@ -247,12 +250,12 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
             if (result.getOrDefault(false)) return@launch
             android.util.Log.e(
                 "HeyCrypto",
-                "STARTUP CRYPTO CHECK FAILED — this build cannot seal and open its own messages. " +
+                "STARTUP CRYPTO CHECK FAILED: this build cannot seal and open its own messages. " +
                     "libsodium.so is not working (check the lazysodium-android / JNA versions, and run " +
                     "HeyProtocolAndroidTest). Nothing sent by this build will be readable.",
                 result.exceptionOrNull(),
             )
-            withContext(Dispatchers.Main) { showToast("Encryption check failed on this phone — see the log. Debug build only.") }
+            withContext(Dispatchers.Main) { showToast("Encryption check failed on this phone. See the log. Debug build only.") }
         }
     }
 
@@ -1117,6 +1120,14 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
         conversations.firstOrNull { it.contact.id == userId }?.contact ?: known[userId] ?: if (isSelf(userId)) selfContact() else null
     fun isConnected(userId: String): Boolean = isSelf(userId) || conversations.any { it.contact.id == userId }
 
+    /**
+     * Day 4 (D3): the people you are connected with, for My connections. Every connection has a conversation (the
+     * server lists one per contact), so this is that list without yourself, and without a chat locked to a place
+     * the phone isn't in (it stays hidden here too, as in Chats).
+     */
+    val myConnections: List<Contact>
+        get() = conversations.map { it.contact }.filter { !isSelf(it.id) && !lockedOut("u:${it.id}") }
+
     /** "Message yourself" (like WhatsApp): a chat with your own account for notes, links and files. */
     fun isSelf(userId: String): Boolean = me?.id == userId
 
@@ -1300,6 +1311,27 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
         saveMe(api.removeAvatar())
         avatars.remove(me?.id ?: "")
         avatarVersion++
+    }
+
+    /**
+     * Day 4 (D3): a profile photo taken with Hey's own camera (Profile.kt, AvatarCamera). [jpeg] was made on this
+     * phone from a CameraX frame (ui/Camera.kt takePhoto), so no other app hands Hey a URI to read. Centre-cropped to
+     * a square, like a picked photo.
+     */
+    fun setAvatarPhoto(jpeg: ByteArray) = launchSafe {
+        val bytes = withContext(Dispatchers.Default) { squareJpeg(jpeg, 512, 85) } ?: throw ApiError("Couldn't use that photo.")
+        saveMe(api.setAvatar(bytes))
+        avatars.remove(me?.id ?: "")
+        avatarVersion++
+        showToast("Profile photo updated")
+    }
+
+    private fun squareJpeg(jpeg: ByteArray, max: Int, quality: Int): ByteArray? {
+        val bmp = runCatching { BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size) }.getOrNull() ?: return null
+        val side = minOf(bmp.width, bmp.height)
+        if (side <= 0) return null
+        val square = Bitmap.createBitmap(bmp, (bmp.width - side) / 2, (bmp.height - side) / 2, side, side)
+        return jpegOf(square, max, 0f, quality)
     }
 
     suspend fun checkUsername(u: String): Pair<Boolean, String?> = try {
@@ -2152,7 +2184,7 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
     private fun lineSeen(userId: String, seen: KeyStore.Seen) {
         refreshLine(userId)
         if (seen == KeyStore.Seen.CHANGED) {
-            showToast("⟳ ${contact(userId)?.first ?: "Someone"}'s line was re-issued — verify it again")
+            showToast("⟳ ${contact(userId)?.first ?: "Someone"}'s line was re-issued. Verify it again.")
         }
     }
 
@@ -3041,6 +3073,20 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
                 online[user] = e["online"]?.jsonPrimitive?.booleanOrNull ?: false
                 if (online[user] == false) typing[user] = false
             }
+            // Day 4 (D3): someone changed or removed their photo (net/AvatarEvent.kt). Connections also get
+            // "contacts_changed" (which clears every photo); a group co-member gets only this. Drop that one photo,
+            // update the cached flags, and bump avatarVersion so every version-keyed AvatarImage fetches it again.
+            "avatar_changed" -> {
+                val c = AvatarEvent.parse(e) ?: return
+                avatars.remove(c.userId)
+                c.hasAvatar?.let { has -> profiles[c.userId]?.let { pr -> if (pr.hasAvatar != has) profiles[c.userId] = pr.copy(hasAvatar = has) } }
+                groupMembers.keys.toList().forEach { gid ->
+                    val list = groupMembers[gid] ?: return@forEach
+                    val next = AvatarEvent.applyToMembers(list, c)
+                    if (next !== list) groupMembers[gid] = next
+                }
+                avatarVersion++
+            }
             "contacts_changed" -> {
                 e2ee.bundles.invalidate()
                 // Clear avatar cache so updated profile photos are re-fetched
@@ -3496,7 +3542,27 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
     var decoyLabel by mutableStateOf(prefs.getString(DECOY_LABEL, null))
         private set
     private var resumed = false
-    private val flip: FlipDetector by lazy { FlipDetector(getApplication()) { hideNow() } }
+    private val flip: FlipDetector by lazy { FlipDetector(getApplication()) { onFlipDown() } }
+
+    /**
+     * Day 4: true from the moment Hey hides (flip or /hide) until it is opened again. MainActivity draws a plain cover
+     * over everything while it is set and keeps Hey out of the Recents thumbnail, so nothing of the chat shows in the
+     * moment before the decoy opens or in the app switcher. Cleared by MainActivity on the next resume (or a tap).
+     */
+    var hideCover by mutableStateOf(false)
+        private set
+
+    fun clearHideCover() { hideCover = false }
+
+    /**
+     * Day 4: the phone was turned face down. Not during a call: laying the phone face down on a table is how people
+     * take a call on speaker, and hiding then would lock the screen over the call controls.
+     */
+    private fun onFlipDown() {
+        if (!flipEnabled || !resumed) return
+        if (activeCall != null) return
+        hideNow()
+    }
 
     val flipAvailable: Boolean get() = flip.available
 
@@ -3526,6 +3592,7 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
     /** /hide and flip to hide: lock Hey (the PIN is needed to come back) and open the decoy app, or the home screen. */
     fun hideNow() {
         if (lock.hasPin) locked = true
+        hideCover = true
         Decoy.launch(getApplication(), decoyPackage)
     }
 
@@ -3754,7 +3821,7 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
         is java.net.SocketTimeoutException -> "The server took too long to answer. Try again."
         is javax.net.ssl.SSLException -> "Hey couldn't make a secure connection to that address."
         is java.io.IOException -> "Can't reach the server. Check your internet."
-        is kotlinx.serialization.SerializationException -> "That server answered with something Hey couldn't read — it may be running a different version."
+        is kotlinx.serialization.SerializationException -> "That server answered with something Hey couldn't read. It may be running a different version."
         else -> "Something went wrong. Try again."
     }
 

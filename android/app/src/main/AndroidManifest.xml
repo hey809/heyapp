@@ -70,22 +70,20 @@
         <activity
             android:name=".MainActivity"
             android:exported="true"
-            android:screenOrientation="portrait"
+            android:screenOrientation="fullUser"
             android:windowSoftInputMode="adjustResize"
             android:supportsPictureInPicture="true"
-            android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation"
+            android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation|keyboardHidden|keyboard|navigation"
             android:theme="@style/Theme.Hey">
             <!--
-              Android 16 (API 36) ignores screenOrientation, resizeableActivity and the aspect-ratio attributes on
-              displays of sw600dp and up — a tablet or an unfolded foldable would put Hey in landscape, which no
-              screen here has ever been laid out or tested for. This property keeps the portrait lock while that
-              testing is done. It is TEMPORARY: Google says it stops working once the app targets API 37, so
-              before the next target bump either make the screens work in landscape or stop listing for large
-              screens. See PLAYSTORE.md, "Android 16 audit".
+              Day 4: Hey turns with the phone. "fullUser" follows the phone's own auto-rotate setting: with auto-rotate
+              on it turns to any side the phone allows, with it off it stays the way the person put it. Rotation does
+              not restart the activity (configChanges above): Compose lays the same screen out again, so nothing
+              typed, scrolled or half-sent is lost, and the live connection and lock timer are not touched.
+              MainActivity holds portrait only while a camera is open (face / ID checks, face gate, QR scan).
+              The Android 16 large-screen opt-out (PROPERTY_COMPAT_ALLOW_RESTRICTED_RESIZABILITY) that used to sit
+              here kept the old portrait lock on tablets; with no lock left it is not needed.
             -->
-            <property
-                android:name="android.window.PROPERTY_COMPAT_ALLOW_RESTRICTED_RESIZABILITY"
-                android:value="true" />
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />

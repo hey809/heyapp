@@ -83,7 +83,7 @@ stuck, **Sign out** in Settings, or uninstall and install again (old chats can't
 - **Settings → Private account**: hidden from People search; people can still reach you by invite code / QR.
 - **Linked devices**: the web app shows a QR → ⋮ → Linked devices → Link a device → scan. Remove a device to sign it out. (API notes for the web team: `hey-server/WEB-API.md`.)
 - **Groups tab**: groups with your connections; communities that hold several groups (announcement chat for admins, members can join the groups inside). Text, photos, files, voice notes, videos, delete for everyone, admins, add/remove/leave.
-- **View-once + camera**: when the model sees a phone pointed at the screen, the photo is destroyed immediately (server file deleted), the viewer leaves the screen at once, and the sender gets a red **Camera detected — your photo was closed** row in the chat.
+- **View-once + camera**: when the model sees a phone pointed at the screen, the photo is destroyed immediately (server file deleted), the viewer leaves the screen at once, and the sender gets a red **Camera detected, your photo was closed** row in the chat.
 
 ## Code map
 | File | What |
@@ -178,7 +178,7 @@ unit-tested. On each analysis frame, stopping at the first failure:
 
 ### B. The sender is told in red
 `POST /api/messages/{id}/flag` now carries `reason` (`"camera"` | `"screenshot"`). When the event comes back the
-sender's chat gets a red system row — **"Camera detected — your photo was closed"** — in Hey's danger red, which
+sender's chat gets a red system row — **"Camera detected, your photo was closed"** — in Hey's danger red, which
 stays in the chat to be read, not only a toast that can be missed. The message itself still turns into the red
 *Camera detected* card.
 

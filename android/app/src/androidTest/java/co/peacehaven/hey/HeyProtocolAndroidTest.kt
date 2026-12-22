@@ -52,7 +52,7 @@ class HeyProtocolAndroidTest {
             }
             error(
                 "${ProtocolVectors.FILE} was not packaged with the test APK. It should come from " +
-                    "app/src/sharedTest/resources — check the sourceSets block in app/build.gradle.kts.",
+                    "app/src/sharedTest/resources. Check the sourceSets block in app/build.gradle.kts.",
             )
         }
     }

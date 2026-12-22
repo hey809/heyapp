@@ -1128,7 +1128,7 @@ fun UsernameScreen(vm: HeyViewModel) {
                 // The ID check compares this with the name printed on the ID, so say that here rather than let the
                 // check fail later for a reason the person cannot see.
                 // Night 3: the iPhone's words — and that the ID check is optional, so this isn't read as a demand.
-                supportingText = { T("As it's written on your ID — the optional ID check compares them", size = HeyType.Caption, color = HeyColors.Slate) },
+                supportingText = { T("As it's written on your ID. The optional ID check compares them.", size = HeyType.Caption, color = HeyColors.Slate) },
                 shape = RoundedCornerShape(14.dp),
                 colors = heyFieldColors(),
                 keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words, imeAction = ImeAction.Next),

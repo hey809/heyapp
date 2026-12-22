@@ -225,7 +225,7 @@ fun idHint(actions: List<IdAction>, reason: String? = null): String {
     return when {
         // 7.3 §C: an ID type Hey doesn't take — say so, don't blame the photo.
         IdAction.DIFFERENT_ID in actions && ("isn't accepted" in r || "is not accepted" in r) ->
-            "Hey takes an Aadhaar, a passport, a national ID card or a driving licence — an ID that carries your date of birth."
+            "Hey takes an Aadhaar, a passport, a national ID card or a driving licence: an ID that carries your date of birth."
         IdAction.DIFFERENT_ID in actions -> "An ID can verify one Hey account only. Use a different ID of your own."
         IdAction.EDIT_DOB in actions -> "Change your date of birth to the one on your ID, or retake the photo if it was read wrongly."
         IdAction.EDIT_NAME in actions -> "Change your profile name to the name on your ID, or retake the photo if it was read wrongly."

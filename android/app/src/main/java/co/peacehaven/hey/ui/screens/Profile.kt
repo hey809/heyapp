@@ -4,6 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -15,6 +16,7 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -37,9 +39,12 @@ import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Badge
 import androidx.compose.material.icons.outlined.Block
 import androidx.compose.material.icons.outlined.Call
+import androidx.compose.material.icons.outlined.Cameraswitch
 import androidx.compose.material.icons.outlined.CenterFocusStrong
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Computer
+import androidx.compose.material.icons.outlined.Contacts
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.DeleteForever
 import androidx.compose.material.icons.outlined.Devices
@@ -71,6 +76,7 @@ import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material.icons.outlined.Videocam
+import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material.icons.outlined.Work
 import androidx.compose.material3.DropdownMenu
@@ -95,6 +101,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalUriHandler
@@ -110,6 +121,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import co.peacehaven.hey.BuildConfig
+import co.peacehaven.hey.KeepPortraitWhileShown
 import co.peacehaven.hey.HeyViewModel
 import co.peacehaven.hey.Screen
 import co.peacehaven.hey.net.Device
@@ -121,6 +133,7 @@ import co.peacehaven.hey.net.lastSeenText
 import co.peacehaven.hey.net.longDate
 import co.peacehaven.hey.net.shortTime
 import co.peacehaven.hey.ui.AvatarImage
+import co.peacehaven.hey.ui.CameraPreview
 import co.peacehaven.hey.ui.CipherField
 import co.peacehaven.hey.ui.CipherPreset
 import co.peacehaven.hey.ui.ConfirmDialog
@@ -148,6 +161,8 @@ import co.peacehaven.hey.ui.StatusBarIcons
 import co.peacehaven.hey.ui.SwitchRow
 import co.peacehaven.hey.ui.T
 import co.peacehaven.hey.ui.displayPhone
+import co.peacehaven.hey.ui.hasCameraPermission
+import co.peacehaven.hey.ui.takePhoto
 import co.peacehaven.hey.ui.Toast
 import co.peacehaven.hey.ui.Variant
 import co.peacehaven.hey.ui.theme.Display
@@ -182,6 +197,8 @@ private fun ProfileLayout(
     online: Boolean = false,
     avatarVersion: Int = 0,
     onAvatarClick: (() -> Unit)? = null,
+    /** Day 4 (D3): a tap on the photo opens it full screen (someone else's profile, when they have one). */
+    onAvatarView: (() -> Unit)? = null,
     /** One sentence above the actions saying where you stand ("Request sent…"); null for none. */
     status: ProfileStatus? = null,
     content: @Composable ColumnScope.() -> Unit,
@@ -224,6 +241,7 @@ private fun ProfileLayout(
                                 // Named: avatar initials are hidden from TalkBack (they repeat the name), so without
                                 // a description this was an unlabelled button on My profile when there is no photo.
                                 if (onAvatarClick != null) Modifier.clickable(onClickLabel = "Change profile photo", role = Role.Button, onClick = onAvatarClick).semantics { contentDescription = "Profile photo" }
+                                else if (onAvatarView != null) Modifier.clickable(onClickLabel = "View profile photo", role = Role.Button, onClick = onAvatarView)
                                 else Modifier
                             ),
                         contentAlignment = Alignment.Center,
@@ -421,6 +439,7 @@ fun ProfileScreen(vm: HeyViewModel, userId: String) {
     val contact = vm.contact(userId)
     var confirm by remember { mutableStateOf<String?>(null) } // "block" | "disconnect" | "withdraw"
     var reportOpen by remember { mutableStateOf(false) } // Night 2: Report (Play UGC policy)
+    var viewPhoto by remember { mutableStateOf(false) } // Day 4 (D3): their photo, full screen
 
     if (p == null && contact == null) {
         ProfileLoading(vm)
@@ -468,6 +487,9 @@ fun ProfileScreen(vm: HeyViewModel, userId: String) {
         memberSince = p?.memberSince,
         online = online,
         status = status,
+        // Day 4 (D3): a new photo of theirs shows at once ("contacts_changed" bumps the version), and it opens big.
+        avatarVersion = vm.avatarVersion,
+        onAvatarView = if (p?.hasAvatar ?: contact?.hasAvatar ?: false) ({ viewPhoto = true }) else null,
         menu = { close ->
             if (connected) {
                 DropdownMenuItem(text = { T("Permissions", size = 15.sp, color = HeyColors.Ink) }, onClick = { close(); vm.open(Screen.Permissions(userId)) })
@@ -560,6 +582,7 @@ fun ProfileScreen(vm: HeyViewModel, userId: String) {
 
     // From a profile the report carries their last messages in the 1:1 chat, if there is one (as on iPhone).
     if (reportOpen) ReportSheet(vm, ReportTarget(userId, name), onDismiss = { reportOpen = false })
+    if (viewPhoto) PhotoViewer(vm, userId, name, onDismiss = { viewPhoto = false })
     when (confirm) {
         "block" -> ConfirmDialog(
             title = "Block $first?",
@@ -616,7 +639,7 @@ private fun LineCard(first: String, alias: String?, sealed: Boolean, reissued: B
         }
         T(
             when {
-                held -> "Key changed — on hold. Hey sends $first nothing until you compare codes again or accept the new key."
+                held -> "Key changed: on hold. Hey sends $first nothing until you compare codes again or accept the new key."
                 reissued -> "$first's line was re-issued. Compare codes again before you trust it."
                 sealed -> "Sealed on this phone: you compared codes in person."
                 else -> "Not verified yet. Compare codes in person to be sure nobody, not even the server, is in the middle."
@@ -643,12 +666,21 @@ private fun LineCard(first: String, alias: String?, sealed: Boolean, reissued: B
  */
 private class AvatarEditor(val open: () -> Unit, val uploading: Boolean)
 
+/**
+ * Day 4 (D3): the photo sheet is WhatsApp's: Take a photo (Hey's own camera, below), Choose a photo, View photo and
+ * Remove photo. It always opens now, also with no photo yet, because there are two ways to add one.
+ */
 @Composable
 private fun rememberAvatarEditor(vm: HeyViewModel, hasAvatar: Boolean): AvatarEditor {
+    val context = LocalContext.current
     var uploading by remember { mutableStateOf(false) }
     fun upload(uri: android.net.Uri) {
         uploading = true
         vm.setAvatar(uri).invokeOnCompletion { uploading = false }
+    }
+    fun uploadPhoto(jpeg: ByteArray) {
+        uploading = true
+        vm.setAvatarPhoto(jpeg).invokeOnCompletion { uploading = false }
     }
     // Night 3 (SEC3): no "com.android.camera.action.CROP" any more. It was an implicit intent: any installed app could
     // claim it and hand back a URI of its choosing — a file private to Hey or to another app — which Hey then uploaded
@@ -658,7 +690,18 @@ private fun rememberAvatarEditor(vm: HeyViewModel, hasAvatar: Boolean): AvatarEd
     }
     var photoSheet by remember { mutableStateOf(false) }
     var confirmRemove by remember { mutableStateOf(false) }
+    var camera by remember { mutableStateOf(false) }
+    var viewing by remember { mutableStateOf(false) }
     fun pickPhoto() = picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+    // Day 4 (D3): Hey's own camera (CameraX, as the face check), not the phone's camera app: no other app is handed a
+    // place to write to, and nothing is saved to the gallery.
+    val cameraPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) camera = true
+        else vm.showToast("To take a photo, allow the camera for Hey in your phone's settings")
+    }
+    fun openCamera() {
+        if (context.hasCameraPermission()) camera = true else cameraPermission.launch(android.Manifest.permission.CAMERA)
+    }
 
     if (photoSheet) {
         HeySheet(onDismiss = { photoSheet = false }) {
@@ -666,10 +709,20 @@ private fun rememberAvatarEditor(vm: HeyViewModel, hasAvatar: Boolean): AvatarEd
                 "Profile photo", Modifier.padding(horizontal = HeySpace.Gutter, vertical = 8.dp).semantics { heading() },
                 size = HeyType.Headline, weight = FontWeight.SemiBold, color = HeyColors.Ink,
             )
-            SettingsRow(Icons.Outlined.Image, "Choose a new photo", onClick = { photoSheet = false; pickPhoto() })
-            SettingsRow(Icons.Outlined.Delete, "Remove photo", onClick = { photoSheet = false; confirmRemove = true }, danger = true)
+            SettingsRow(Icons.Outlined.PhotoCamera, "Take a photo", onClick = { photoSheet = false; openCamera() })
+            SettingsRow(Icons.Outlined.Image, if (hasAvatar) "Choose a new photo" else "Choose a photo", onClick = { photoSheet = false; pickPhoto() })
+            if (hasAvatar) {
+                SettingsRow(Icons.Outlined.Visibility, "View photo", onClick = { photoSheet = false; viewing = true })
+                SettingsRow(Icons.Outlined.Delete, "Remove photo", onClick = { photoSheet = false; confirmRemove = true }, danger = true)
+            }
+            Spacer(Modifier.navigationBarsPadding().height(8.dp))
         }
     }
+    if (camera) {
+        AvatarCamera(onDismiss = { camera = false }, onPhoto = { jpeg -> camera = false; uploadPhoto(jpeg) })
+    }
+    val me = vm.me
+    if (viewing && me != null) PhotoViewer(vm, me.id, me.name.ifBlank { "You" }, onDismiss = { viewing = false })
     if (confirmRemove) {
         ConfirmDialog(
             title = "Remove photo?",
@@ -682,7 +735,148 @@ private fun rememberAvatarEditor(vm: HeyViewModel, hasAvatar: Boolean): AvatarEd
             onDismiss = { confirmRemove = false },
         )
     }
-    return AvatarEditor(open = { if (hasAvatar) photoSheet = true else pickPhoto() }, uploading = uploading)
+    return AvatarEditor(open = { photoSheet = true }, uploading = uploading)
+}
+
+/**
+ * Day 4 (D3): take a profile photo with Hey's own camera. Live preview (front camera first, switchable), a shutter,
+ * then the photo as it will be kept (the centre square, in a circle) with Retake and Use photo. Nothing is written
+ * to the phone: the JPEG stays in memory until it is uploaded.
+ */
+@Composable
+private fun AvatarCamera(onDismiss: () -> Unit, onPhoto: (ByteArray) -> Unit) {
+    val context = LocalContext.current
+    var front by remember { mutableStateOf(true) }
+    var capture by remember { mutableStateOf<androidx.camera.core.ImageCapture?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    var failed by remember { mutableStateOf(false) }
+    var shot by remember { mutableStateOf<ByteArray?>(null) }
+    val taken: ImageBitmap? = remember(shot) {
+        shot?.let { b -> runCatching { android.graphics.BitmapFactory.decodeByteArray(b, 0, b.size)?.asImageBitmap() }.getOrNull() }
+    }
+
+    // Day 4 (D1's rule): the app rotates now, but a camera in a dialog keeps the phone in portrait while it is open
+    // (MainActivity.kt). Called here, in the screen's own composition, where LocalContext is the activity.
+    KeepPortraitWhileShown()
+    // The kept photo's circle: at most 360 dp, and never so tall that Retake / Use photo fall off a short screen
+    // (top row ~56 dp + buttons ~96 dp + margins).
+    val circle = minOf(360, LocalConfiguration.current.screenWidthDp * 4 / 5, LocalConfiguration.current.screenHeightDp - 200).coerceAtLeast(160).dp
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Box(Modifier.fillMaxSize().background(Color.Black)) {
+            if (taken == null) {
+                CameraPreview(
+                    Modifier.fillMaxSize(),
+                    front = front,
+                    onReady = { failed = false },
+                    onError = { failed = true },
+                    captureRef = { capture = it },
+                )
+            } else {
+                Box(
+                    Modifier.align(Alignment.Center).size(circle)
+                        .clip(CircleShape).border(2.dp, Color.White, CircleShape),
+                ) {
+                    androidx.compose.foundation.Image(
+                        taken, contentDescription = "Your new profile photo",
+                        contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize(),
+                    )
+                }
+            }
+
+            Column(Modifier.fillMaxSize().systemBarsPadding()) {
+                Row(Modifier.fillMaxWidth().padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    IconBtn(Icons.Outlined.Close, "Close", onDismiss, tint = Color.White)
+                    T(
+                        if (taken == null) "Take a photo" else "Use this photo?",
+                        Modifier.weight(1f).semantics { heading() },
+                        size = HeyType.Headline, weight = FontWeight.SemiBold, color = Color.White, maxLines = 1,
+                    )
+                }
+                if (failed && taken == null) {
+                    T(
+                        "The camera couldn't start. Close this and choose a photo instead, or try again.",
+                        Modifier.fillMaxWidth().padding(horizontal = HeySpace.Gutter, vertical = 8.dp).semantics { liveRegion = LiveRegionMode.Polite },
+                        size = HeyType.Secondary, color = Color.White, align = TextAlign.Center,
+                    )
+                }
+                Spacer(Modifier.weight(1f))
+                if (taken == null) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = HeySpace.Gutter, vertical = 24.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Spacer(Modifier.size(48.dp))
+                        Box(
+                            Modifier
+                                .size(76.dp)
+                                .clip(CircleShape)
+                                .border(4.dp, Color.White, CircleShape)
+                                .padding(8.dp)
+                                .clip(CircleShape)
+                                .background(if (capture != null && !busy) Color.White else Color.White.copy(alpha = 0.4f))
+                                .clickable(enabled = capture != null && !busy, onClickLabel = "Take photo", role = Role.Button) {
+                                    val cap = capture ?: return@clickable
+                                    busy = true
+                                    takePhoto(context, cap, 1024) { bytes ->
+                                        busy = false
+                                        if (bytes != null) shot = bytes else failed = true
+                                    }
+                                }
+                                .semantics { contentDescription = "Take photo" },
+                        )
+                        IconBtn(Icons.Outlined.Cameraswitch, "Switch camera", { capture = null; front = !front }, tint = Color.White)
+                    }
+                } else {
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = HeySpace.Gutter, vertical = 24.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        HeyButton("Retake", onClick = { shot = null }, variant = Variant.GHOST_LIGHT, modifier = Modifier.weight(1f))
+                        HeyButton("Use photo", onClick = { shot?.let(onPhoto) }, variant = Variant.WHITE, modifier = Modifier.weight(1f))
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Day 4 (D3): a profile photo full screen, as WhatsApp opens one: tap the photo on a profile (or View photo on your
+ * own). Shows the same copy the lists use; nothing is saved.
+ */
+@Composable
+private fun PhotoViewer(vm: HeyViewModel, userId: String, name: String, onDismiss: () -> Unit) {
+    var bitmap by remember(userId) { mutableStateOf<ImageBitmap?>(null) }
+    var loaded by remember(userId) { mutableStateOf(false) }
+    LaunchedEffect(userId, vm.avatarVersion) {
+        bitmap = vm.avatar(userId)
+        loaded = true
+    }
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Box(Modifier.fillMaxSize().background(Color.Black)) {
+            val b = bitmap
+            if (b != null) {
+                androidx.compose.foundation.Image(
+                    b, contentDescription = "$name's profile photo",
+                    contentScale = ContentScale.Fit,
+                    // fillMaxSize + Fit: the whole square photo in portrait AND landscape (a width-based square was
+                    // taller than a landscape screen and cut off top and bottom).
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else {
+                T(
+                    if (loaded) "This photo can't be shown right now." else "Loading photo…",
+                    Modifier.align(Alignment.Center).padding(HeySpace.Gutter).semantics { liveRegion = LiveRegionMode.Polite },
+                    size = HeyType.Secondary, color = Color.White, align = TextAlign.Center,
+                )
+            }
+            Row(Modifier.fillMaxWidth().systemBarsPadding().padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                IconBtn(Icons.Outlined.Close, "Close", onDismiss, tint = Color.White)
+                T(name, Modifier.weight(1f).semantics { heading() }, size = HeyType.Headline, weight = FontWeight.SemiBold, color = Color.White, maxLines = 1)
+            }
+        }
+    }
 }
 
 @Composable
@@ -721,6 +915,7 @@ fun MeScreen(vm: HeyViewModel) {
             DropdownMenuItem(text = { T("Edit profile", size = 15.sp, color = HeyColors.Ink) }, onClick = { close(); edit() })
             DropdownMenuItem(text = { T("Change photo", size = 15.sp, color = HeyColors.Ink) }, onClick = { close(); avatar.open() })
             DropdownMenuItem(text = { T("Invite code & QR", size = 15.sp, color = HeyColors.Ink) }, onClick = { close(); openCode() })
+            DropdownMenuItem(text = { T("My connections", size = 15.sp, color = HeyColors.Ink) }, onClick = { close(); vm.open(Screen.Connections) })
             DropdownMenuItem(text = { T("Settings", size = 15.sp, color = HeyColors.Ink) }, onClick = { close(); vm.open(Screen.Settings) })
         },
         actions = {
@@ -752,6 +947,15 @@ fun MeScreen(vm: HeyViewModel) {
             else SettingsRow(Icons.Outlined.Add, "Add a short bio", onClick = edit)
         }
         if (me.title.isNotBlank() || me.company.isNotBlank()) ProfileSection("Experience") { ExperienceRow(me.title, me.company) }
+        // Day 4 (D3): the people you're connected with, as on a LinkedIn profile, one tap into the A to Z list.
+        ProfileSection("Connections") {
+            val n = vm.myConnections.size
+            SettingsRow(
+                Icons.Outlined.Contacts, "My connections",
+                onClick = { vm.open(Screen.Connections) },
+                subtitle = if (n == 0) "Nobody yet. Share your invite code to connect" else "${ConnectionIndex.countText(n)} · A to Z",
+            )
+        }
         ProfileSection("Contact info") {
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = HeySpace.Gutter, vertical = 10.dp),
@@ -957,7 +1161,7 @@ fun SettingsScreen(vm: HeyViewModel) {
                 Icons.Outlined.CenterFocusStrong, "Room check for view-once",
                 onClick = null,
                 subtitle = "Always on. A view-once photo opens only in a lit room, with your face in the frame " +
-                    "and no camera pointed at the screen — and the same applies to anyone you send one to.",
+                    "and no camera pointed at the screen, and the same applies to anyone you send one to.",
             )
         },
     )
@@ -1626,7 +1830,7 @@ fun BlockedScreen(vm: HeyViewModel) {
                     ListRow(
                         title = { RowTitle(p.name, verified = p.verified) },
                         onClick = null,
-                        leading = { AvatarImage(p.id, p.name, p.hasAvatar, { vm.avatar(it) }, HeySpace.ListAvatar) },
+                        leading = { AvatarImage(p.id, p.name, p.hasAvatar, { vm.avatar(it) }, HeySpace.ListAvatar, version = vm.avatarVersion) },
                         subtitle = if (!handle.isNullOrBlank()) ({ RowSubtitle("@$handle") }) else null,
                         trailing = {
                             HeyButton("Unblock", onClick = { vm.unblock(p.id, p.name) }, variant = Variant.OUTLINE, small = true)

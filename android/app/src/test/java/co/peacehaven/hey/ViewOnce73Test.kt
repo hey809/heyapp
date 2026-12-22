@@ -206,7 +206,7 @@ class ViewOnce73Test {
 
     @Test
     fun theSenderIsToldInRed() {
-        assertEquals("Camera detected — your photo was closed", ViewOnceChecks.SENDER_ROW)
+        assertEquals("Camera detected, your photo was closed", ViewOnceChecks.SENDER_ROW)
         assertEquals("""{"reason":"camera"}""", json.encodeToString(FlagIn()))
         assertEquals("""{"reason":"screenshot"}""", json.encodeToString(FlagIn("screenshot")))
     }

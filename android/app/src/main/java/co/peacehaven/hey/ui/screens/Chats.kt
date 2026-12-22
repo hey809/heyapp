@@ -246,7 +246,7 @@ private fun ChatAvatar(vm: HeyViewModel, c: Contact, size: Dp, showOnline: Boole
         { vm.avatar(it) },
         size,
         online = showOnline && !self && vm.isOnline(c),
-        version = if (self) vm.avatarVersion else 0,
+        version = vm.avatarVersion, // Day 4 (D3): a contact's changed photo shows at once, not only yours
     )
 }
 
@@ -480,7 +480,7 @@ private fun NewChatSheet(vm: HeyViewModel, onDismiss: () -> Unit) {
                     ListRow(
                         title = { RowTitle(c.name, verified = c.verified) },
                         onClick = { onDismiss(); vm.open(Screen.Chat(c.id)) },
-                        leading = { AvatarImage(c.id, c.name, c.hasAvatar, { vm.avatar(it) }, 50.dp, online = vm.isOnline(c)) },
+                        leading = { AvatarImage(c.id, c.name, c.hasAvatar, { vm.avatar(it) }, 50.dp, online = vm.isOnline(c), version = vm.avatarVersion) },
                         subtitle = if (c.roleLine.isNotBlank()) ({ RowSubtitle(c.roleLine) }) else null,
                         modifier = Modifier.animateItem(),
                         divider = true,

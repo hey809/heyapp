@@ -32,6 +32,7 @@ import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.outlined.AccountCircle
 import androidx.compose.material.icons.outlined.Call
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
+import androidx.compose.material.icons.outlined.Contacts
 import androidx.compose.material.icons.outlined.Devices
 import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.MoreVert
@@ -88,6 +89,7 @@ import co.peacehaven.hey.ui.screens.LockScreen
 import co.peacehaven.hey.ui.screens.LockSettingsScreen
 import co.peacehaven.hey.ui.screens.MeScreen
 import co.peacehaven.hey.ui.screens.MyCodeScreen
+import co.peacehaven.hey.ui.screens.MyConnectionsScreen
 import co.peacehaven.hey.ui.screens.PeopleScreen
 import co.peacehaven.hey.ui.screens.PermissionsScreen
 import co.peacehaven.hey.ui.screens.PhoneScreen
@@ -247,7 +249,7 @@ fun HeyApp(vm: HeyViewModel) {
                 // (notify/HeyNotifications.kt), and the title is the sender's name only when the notification
                 // setting allows it, otherwise just "Hey" (HeyViewModel.notifyIncoming). Hence "at most who".
                 body = "Hey will show a notification when a message or a call comes in. It never shows what was " +
-                    "said — at most who it is from.\n\n" +
+                    "said, at most who it is from.\n\n" +
                     "If you say no, everything still works: messages arrive as usual and you'll see them when you open " +
                     "Hey. You can turn notifications on later in the phone's Settings → Apps → Hey → Notifications.",
                 confirmLabel = "Allow",
@@ -334,6 +336,7 @@ private fun AppContent(vm: HeyViewModel) {
             Screen.Sos -> SosScreen(vm)
             Screen.FlipHide -> FlipHideScreen(vm)
             Screen.Scheduled -> ScheduledScreen(vm)
+            Screen.Connections -> MyConnectionsScreen(vm) // Day 4 (D3)
             Screen.Verification -> VerificationScreen(vm)
             Screen.VerifyFace -> FaceVerifyFlow(
                 vm,
@@ -486,6 +489,8 @@ fun MainMenuButton(vm: HeyViewModel) {
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             // Night 3: each item has its icon (the same ones Settings uses), so the menu is scanned, not read.
             MainMenuItem("My profile", Icons.Outlined.AccountCircle) { open = false; vm.open(Screen.Me) }
+            // Day 4 (D3): the contacts list, one tap from every tab (as WhatsApp's). CI label: "My connections".
+            MainMenuItem("My connections", Icons.Outlined.Contacts) { open = false; vm.open(Screen.Connections) }
             MainMenuItem("Invite code & QR", Icons.Outlined.QrCode2) { open = false; vm.refreshAlias(); vm.open(Screen.MyCode) }
             MainMenuItem("Linked devices", Icons.Outlined.Devices) { open = false; vm.refreshDevices(); vm.open(Screen.LinkedDevices) }
             MainMenuItem("Settings", Icons.Outlined.Settings) { open = false; vm.open(Screen.Settings) }

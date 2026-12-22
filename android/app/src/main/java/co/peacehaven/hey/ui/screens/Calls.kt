@@ -214,7 +214,7 @@ private fun CallRow(vm: HeyViewModel, c: Call, onLongPress: () -> Unit, modifier
         // As on iPhone: a tap opens the chat with them (where calls live), or their profile if you aren't connected.
         onClick = { if (callable) vm.open(Screen.Chat(otherId)) else vm.open(Screen.Profile(otherId)) },
         onLongClick = onLongPress,
-        leading = { AvatarImage(otherId, name, p?.hasAvatar == true, { vm.avatar(it) }, HeySpace.ListAvatar) },
+        leading = { AvatarImage(otherId, name, p?.hasAvatar == true, { vm.avatar(it) }, HeySpace.ListAvatar, version = vm.avatarVersion) },
         subtitle = {
             Row(Modifier.clearAndSetSemantics { contentDescription = spoken }, verticalAlignment = Alignment.CenterVertically) {
                 Icon(icon, contentDescription = null, tint = if (missed) HeyColors.Danger else HeyColors.Slate, modifier = Modifier.size(16.dp))
@@ -247,7 +247,7 @@ private fun PersonSheetTitle(vm: HeyViewModel, id: String, name: String, hasAvat
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        AvatarImage(id, name, hasAvatar, { vm.avatar(it) }, 40.dp)
+        AvatarImage(id, name, hasAvatar, { vm.avatar(it) }, 40.dp, version = vm.avatarVersion)
         T(name, Modifier.weight(1f).semantics { heading() }, size = HeyType.Headline, weight = FontWeight.SemiBold, color = HeyColors.Ink, maxLines = 1)
     }
 }
@@ -296,7 +296,7 @@ private fun NewCallSheet(vm: HeyViewModel, onDismiss: () -> Unit) {
                     ListRow(
                         title = { RowTitle(p.name, verified = p.verified) },
                         subtitle = if (!uname.isNullOrBlank()) ({ RowSubtitle("@$uname") }) else null,
-                        leading = { AvatarImage(p.id, p.name, p.hasAvatar, { vm.avatar(it) }, HeySpace.ListAvatar) },
+                        leading = { AvatarImage(p.id, p.name, p.hasAvatar, { vm.avatar(it) }, HeySpace.ListAvatar, version = vm.avatarVersion) },
                         trailing = {
                             Row {
                                 IconBtn(Icons.Outlined.Call, "Voice call ${p.name}", { onDismiss(); vm.startCall(p.id, false) }, tint = HeyColors.Cobalt)
@@ -402,7 +402,7 @@ fun CallScreen(vm: HeyViewModel, call: Call) {
         style == VoiceStyle.OFF -> if (call.isVideo) "Voice mask: Off" else null
         !calls.maskSupported -> "Voice mask applies to voice notes on this phone"
         maskWorking -> "Voice mask: ${style.label}"
-        connected && maskChecked -> "Voice mask isn't running — they hear your real voice"
+        connected && maskChecked -> "Voice mask isn't running, so they hear your real voice"
         else -> "Voice mask: ${style.label}"
     }
 
@@ -478,7 +478,7 @@ fun CallScreen(vm: HeyViewModel, call: Call) {
             }
             Spacer(Modifier.height(if (remote != null) 0.dp else 16.dp))
             if (remote == null) {
-                AvatarImage(otherId, name, person?.hasAvatar == true, { vm.avatar(it) }, 112.dp, ring = HeyColors.Navy950)
+                AvatarImage(otherId, name, person?.hasAvatar == true, { vm.avatar(it) }, 112.dp, ring = HeyColors.Navy950, version = vm.avatarVersion)
                 Spacer(Modifier.height(20.dp))
             }
             Row(verticalAlignment = Alignment.CenterVertically) {

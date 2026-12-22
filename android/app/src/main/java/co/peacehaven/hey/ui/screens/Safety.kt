@@ -150,7 +150,7 @@ fun SosScreen(vm: HeyViewModel) {
                         T(
                             if (on) "If you don't send a message for ${periodLabel(sos.afterSeconds)}, Hey deletes your chats everywhere and signs out every device. " +
                                 (sos.wipeAt?.let { "Next wipe: ${longDate(it)}, ${untilText(it)}." } ?: "")
-                            else "Pick a period to delete your chats everywhere if you stop using Hey — for example if your phone is taken.",
+                            else "Pick a period to delete your chats everywhere if you stop using Hey, for example if your phone is taken.",
                             size = HeyType.Secondary, color = HeyColors.Slate, lineHeight = 20.sp,
                         )
                     }
@@ -180,7 +180,7 @@ fun SosScreen(vm: HeyViewModel) {
                     SectionHeader("What a wipe deletes")
                     T(
                         "Every one-to-one message you sent or received, every group message you sent, all photos, files and voice notes in them, " +
-                            "your scheduled messages and pins — on the server, on this phone and in your linked browsers. " +
+                            "your scheduled messages and pins: on the server, on this phone and in your linked browsers. " +
                             "Your account, profile and connections stay. It can't be undone.",
                         Modifier.padding(horizontal = HeySpace.Gutter), size = HeyType.Secondary, color = HeyColors.Ink, lineHeight = 21.sp,
                     )
@@ -203,8 +203,8 @@ fun SosScreen(vm: HeyViewModel) {
     if (secs != null) {
         ConfirmDialog(
             title = "Turn on emergency wipe?",
-            body = "If you don't send a message for ${periodLabel(secs)}, Hey deletes your chats everywhere — on the server, on this phone " +
-                "and in your linked browsers — and signs you out. It can't be undone. You'll get a warning a day before.",
+            body = "If you don't send a message for ${periodLabel(secs)}, Hey deletes your chats everywhere (on the server, on this phone " +
+                "and in your linked browsers) and signs you out. It can't be undone. You'll get a warning a day before.",
             confirmLabel = "Turn on",
             onConfirm = { vm.setSosPeriod(secs) },
             onDismiss = { confirmOn = null },
@@ -344,13 +344,41 @@ fun FlipHideScreen(vm: HeyViewModel) {
                 item(key = "switch") {
                     SwitchRow(
                         Icons.Outlined.ScreenRotation, "Flip to hide", // the same icon as its row in Settings
-                        if (available) "Turn the phone face down to lock Hey and open another app" else "This phone has no motion sensor",
+                        if (!available) "This phone has no motion sensor"
+                        else if (vm.flipEnabled) "On. Turn the phone face down to hide Hey."
+                        else "Off. Turn it on, then turn the phone face down to hide Hey.",
                         checked = vm.flipEnabled && available, enabled = available,
-                    ) { vm.setFlipHide(it) }
-                    T(
-                        "Coming back to Hey needs your PIN. /hide in any chat does the same.",
-                        Modifier.padding(horizontal = HeySpace.Gutter, vertical = 4.dp), size = HeyType.Secondary, color = HeyColors.Slate,
-                    )
+                    ) {
+                        vm.setFlipHide(it)
+                        // Day 4: the same words as iOS, so the person knows to try it straight away.
+                        if (it) vm.showToast("Flip to hide is on. Put the phone face down to try it.")
+                    }
+                }
+                // Day 4: the owner could not tell how it works or when it is armed. Every rule, in order.
+                if (available) {
+                    item(key = "how") { SectionHeader("How it works") }
+                    item(key = "steps") {
+                        val hasPin = vm.lock.hasPin
+                        Column(
+                            Modifier.fillMaxWidth().padding(horizontal = HeySpace.Gutter, vertical = 4.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            FlipStep("1", "With Hey open on the screen (any screen), turn the phone over so the screen faces the table, your lap or the floor.")
+                            FlipStep("2", "Keep it face down for about half a second. It doesn't have to be flat: a little crooked is fine.")
+                            FlipStep(
+                                "3",
+                                if (hasPin) "Hey locks at once and opens the decoy app you pick below (or the home screen). Nothing from your chats is left in the app switcher."
+                                else "Hey opens the decoy app you pick below (or the home screen). You have no PIN yet, so Hey won't lock: set one in Settings, then App lock.",
+                            )
+                            FlipStep("4", if (hasPin) "To come back, open Hey and enter your PIN." else "To come back, open Hey.")
+                            T(
+                                "It only listens while Hey is open on the screen, so it uses no battery when Hey is closed. " +
+                                    "It doesn't hide Hey during a call, so you can lay the phone down on speaker. " +
+                                    "Typing /hide in any chat does the same without turning the phone.",
+                                size = HeyType.Secondary, color = HeyColors.Slate,
+                            )
+                        }
+                    }
                 }
                 item(key = "header") { SectionHeader("Decoy app") }
                 item(key = "home") {
@@ -368,6 +396,16 @@ fun FlipHideScreen(vm: HeyViewModel) {
             }
         }
         Toast(vm.toast, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 24.dp))
+    }
+}
+
+@Composable
+private fun FlipStep(number: String, text: String) {
+    Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.Top) {
+        Box(Modifier.size(24.dp).clip(CircleShape).background(HeyColors.CobaltSoft), contentAlignment = Alignment.Center) {
+            T(number, size = HeyType.Secondary, color = HeyColors.Cobalt, weight = FontWeight.SemiBold)
+        }
+        T(text, Modifier.weight(1f), size = HeyType.Body, color = HeyColors.Ink)
     }
 }
 
