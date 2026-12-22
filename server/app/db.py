@@ -283,6 +283,15 @@ async def add_missing_columns(conn) -> None:
         ))).scalar_one_or_none()
         if already is not None and already.lower() != "text":
             await conn.execute(text("ALTER TABLE devices ALTER COLUMN push_token TYPE TEXT"))
+        # Day 4: the ID reasons now say what to do ("Date of birth doesn't match your profile. The date on your ID
+        # must be the one you entered.", ~105 characters). verify_state.id_reason was VARCHAR(80), so PostgreSQL
+        # raised 22001 and the user got an error instead of the reason. Widen it once; SQLite ignores the length.
+        width = (await conn.execute(text(
+            "SELECT character_maximum_length FROM information_schema.columns "
+            "WHERE table_name = 'verify_state' AND column_name = 'id_reason'"
+        ))).scalar_one_or_none()
+        if width is not None and width < 240:
+            await conn.execute(text("ALTER TABLE verify_state ALTER COLUMN id_reason TYPE VARCHAR(240)"))
 
 
 async def init_db() -> None:

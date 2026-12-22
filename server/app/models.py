@@ -418,7 +418,7 @@ class VerifyState(Base):
     # verification, written only once the check would otherwise have verified, and it becomes "verified" when they
     # confirm (POST /api/verify/recover) or "failed" when the 15-minute offer runs out (`review_until`).
     id_status: Mapped[str] = mapped_column(String(8), default="none")  # none | verified | review | failed | recover
-    id_reason: Mapped[str | None] = mapped_column(String(80), nullable=True)  # longest: 58 characters
+    id_reason: Mapped[str | None] = mapped_column(String(240), nullable=True)  # day 4: reasons up to ~105 characters (was 80)
     doc_type: Mapped[str | None] = mapped_column(String(20), nullable=True)
     country: Mapped[str | None] = mapped_column(String(3), nullable=True)
     name_on_id: Mapped[str | None] = mapped_column(String(120), nullable=True)
