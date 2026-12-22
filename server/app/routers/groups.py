@@ -18,7 +18,7 @@ from ..models import Attachment, Device, Envelope, Group, GroupMember, GroupMess
 from ..realtime import hub
 from ..schemas import INT32_MAX, BundleOut, clean_text, GroupIn, GroupMemberOut, GroupMessageIn, GroupMessageOut, GroupOut, GroupPatch, MembersIn, PinOut, WorldUserOut
 from ..security import current_device, current_user, sending_device
-from ..services import _visible as privacy_visible, contact_ids, envelope_out, envelopes_for_device, is_connected, touch_sent
+from ..services import _visible as privacy_visible, contact_ids, envelope_out, envelopes_for_device, group_summaries, is_connected, touch_sent
 from ..world import world
 from .attachments import ENCRYPTED, PHOTO_HEADERS, PHOTO_TYPES_TEXT, blob_path, delete_blob, photo_type, served_photo_type
 
@@ -227,9 +227,34 @@ async def my_groups(me: User = Depends(current_user), device: Device | None = De
     groups = list(rows.scalars())
     community_ids = {g.id for g in groups if g.kind == "community"}
     dev_id = device.id if device else None
-    out = [await _group_out(session, g, me, device_id=dev_id) for g in groups if not (g.parent_id and g.parent_id in community_ids)]
+    top = [g for g in groups if not (g.parent_id and g.parent_id in community_ids)]
+    out = await _groups_out(session, top, me, dev_id)
     out.sort(key=lambda x: (x.last_message.id if x.last_message else 0), reverse=True)
     return out
+
+
+async def _groups_out(session: AsyncSession, groups: list[Group], me: User, device_id: str | None) -> list[GroupOut]:
+    """night 3 (DO1): the same GroupOut list as `[await _group_out(g) for g in groups]`, in a fixed number of queries
+    (app/services.py group_summaries) instead of 4 + 3 per group and per community child."""
+    cids = [g.id for g in groups if g.kind == "community"]
+    children: dict[str, list[Group]] = {}
+    if cids:
+        for c in (await session.execute(select(Group).where(Group.parent_id.in_(cids)).order_by(Group.created_at))).scalars():
+            children.setdefault(c.parent_id, []).append(c)
+    every = groups + [c for kids in children.values() for c in kids]
+    summary = await group_summaries(session, me.id, [g.id for g in every])
+    last_out = {m.id: m for m in await _msgs_out(session, [s.last for s in summary.values() if s.last], device_id)}
+
+    def one(g: Group, kids: list[Group]) -> GroupOut:
+        s = summary[g.id]
+        return GroupOut(
+            id=g.id, name=g.name, description=g.description or "", kind=g.kind, parent_id=g.parent_id, has_avatar=bool(g.avatar_id),
+            created_by=g.created_by, created_at=as_utc(g.created_at), member_count=s.member_count, my_role=s.member.role if s.member else None,
+            unread=s.unread, last_message=last_out.get(s.last.id) if s.last else None, groups=[one(c, []) for c in kids],
+            disappearing_seconds=g.disappearing_seconds or 0, pinned_message_id=g.pinned_message_id if s.member else None,
+        )
+
+    return [one(g, children.get(g.id, []) if g.kind == "community" else []) for g in groups]
 
 
 @router.post("", response_model=GroupOut, status_code=201)

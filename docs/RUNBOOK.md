@@ -272,12 +272,20 @@ One server process handles a launch comfortably; the face/ID checks are the heav
    The server image includes the Redis client when `server/requirements-scale.txt` exists. Caddy spreads requests
    over every replica (least connections) and skips one that is starting or stopping. `upgrade.sh` refuses
    `HEY_REPLICAS > 1` without `REDIS_URL`.
-3. **PostgreSQL connections**: each replica opens up to 15. Keep `PG_MAX_CONNECTIONS` above
-   `15 × HEY_REPLICAS + 10` (`docker compose up -d db` restarts PostgreSQL: do it in a quiet minute), or put
-   PgBouncer in front: add `pgbouncer` to `COMPOSE_PROFILES`, `DB_HOST=pgbouncer` and `DB_PORT=6432` in `.env`,
-   `docker compose up -d`. PgBouncer runs in transaction mode with `max_prepared_statements` for asyncpg; try it on
-   a staging copy first (it was validated only as configuration here).
+3. **PostgreSQL connections**: each replica opens up to `DB_POOL_SIZE + DB_MAX_OVERFLOW` (30 + 10 by default — DO5
+   measured +23% throughput and a 4× lower median latency than 5 + 10 under load). `PG_MAX_CONNECTIONS` must be at
+   least `2 × HEY_REPLICAS × 40 + 10` (old and new replicas overlap during a rolling upgrade): 100 for one replica,
+   170 for two, 250 for three; `upgrade.sh` warns when it is too low. Changing it restarts PostgreSQL
+   (`docker compose up -d db`: do it in a quiet minute). Beyond ~3 replicas put PgBouncer in front instead: add
+   `pgbouncer` to `COMPOSE_PROFILES`, `DB_HOST=pgbouncer` and `DB_PORT=6432` in `.env`, `docker compose up -d`; the
+   replicas' pools then count against PgBouncer, which holds `PGBOUNCER_POOL_SIZE` (20) real connections, so
+   `PG_MAX_CONNECTIONS` can stay 100. PgBouncer runs in transaction mode with `max_prepared_statements` for asyncpg;
+   try it on a staging copy first (it was validated only as configuration here).
 4. **Limits** per container are in `.env`: `HEY_MEM_LIMIT` (1500m), `HEY_CPUS` (0 = none), `DB_MEM_LIMIT` (1g).
+   Memory per replica ≈ 1.2 GB + 60 KB per phone online (DO5; WebSocket compression is off in the image, which
+   saves ~180 KB per phone). 1500m ≈ 4 000 phones online per replica, 2g ≈ 12 000. Watch "Open sockets" and
+   "Memory per replica" in Grafana; the HeyMemoryHigh alert fires at 1.3 GB. A rolling upgrade needs room for
+   2 × `HEY_MEM_LIMIT` for about a minute.
 
 ## What /metrics may contain
 

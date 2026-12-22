@@ -122,3 +122,31 @@ def test_the_pending_socket_cap_counts_every_worker(client, worker_b):
             ws.receive_json()
         assert e.value.code == 4401  # got in, then refused for its token: the cap no longer stops it
     assert broker.slots.get("wsp:testclient") in (None, {}), "the shared slot was released"
+
+
+def test_a_socket_that_goes_away_while_coming_online_is_still_cleaned_up(client, monkeypatch):
+    """Root cause of a flaky run (night 3): the "came online" presence work after hub.add ran OUTSIDE the try whose
+    finally removes the socket. A client that left (or a task cancelled) during it left its socket in the hub for
+    ever: shown online for good, its events still "delivered". Made deterministic: the presence query waits until
+    the client has gone."""
+    import asyncio
+    import threading
+
+    frank = sign_in(client, "+919400000006", "Scale Frank", "scale_frank_n3")
+    frank_id = _me_id(client, frank)
+    entered, gone = threading.Event(), threading.Event()
+    real = ws_mod.contact_ids
+
+    async def slow_contacts(session, uid):
+        if uid == frank_id and not entered.is_set():  # only the "came online" query; the cleanup's own runs freely
+            entered.set()
+            while not gone.is_set():
+                await asyncio.sleep(0.01)
+        return await real(session, uid)
+
+    monkeypatch.setattr(ws_mod, "contact_ids", slow_contacts)
+    with client.websocket_connect(f"/api/ws?token={token_of(frank)}"):
+        assert entered.wait(10), "the handler never reached the presence query"
+    gone.set()  # the client has left (and the handler's task may have been cancelled) mid-query
+    wait(lambda: not hub.sockets.get(frank_id), lambda: f"the hub still holds {dict(hub.sockets.get(frank_id, {}))}")
+    assert not hub.is_online(frank_id)

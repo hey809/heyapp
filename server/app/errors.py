@@ -38,6 +38,26 @@ NUL_CHAR = "Something you sent contains a character that isn't allowed (U+0000).
 _SOURCES = {"body", "query", "path", "header", "cookie"}
 
 
+def _where(conn) -> tuple[str, str]:
+    """(method, path) for a log line. Night 3 (DO5 F4): exception handlers also run for WebSocket connections, which
+    have no `.method`; reading it raised AttributeError inside the handler, so a database outage during a socket
+    handshake became a 500 with a traceback for every connection attempt — more load on an overloaded server."""
+    return getattr(conn, "method", None) or "WebSocket", conn.url.path
+
+
+def _is_socket(conn) -> bool:
+    return conn.scope.get("type") == "websocket"
+
+
+async def _close_socket(conn, code: int) -> None:
+    """Refuse / end a WebSocket cleanly instead of answering it with an HTTP body it cannot take. Before accept()
+    a close refuses the handshake; after it, the client gets `code` (1013 "try again later", 1011 "server error")."""
+    try:
+        await conn.close(code=code)
+    except Exception:  # noqa: BLE001  (already closed, or the client is gone: nothing more to say)
+        pass
+
+
 def _label(loc) -> str | None:
     names = [p for p in (loc or ()) if isinstance(p, str) and p not in _SOURCES]
     return names[-1].replace("_", " ") if names else None
@@ -71,15 +91,19 @@ async def _validation(_request: Request, exc: RequestValidationError) -> JSONRes
     return JSONResponse({"detail": validation_sentence(errors), "errors": jsonable_encoder(errors)}, status_code=422)
 
 
-async def _integrity(_request: Request, _exc: IntegrityError) -> JSONResponse:
+async def _integrity(_request: Request, _exc: IntegrityError) -> JSONResponse | None:
     # Almost always two requests racing for the same unique row; the second one simply needs to try again.
-    log.warning("integrity error on %s %s", _request.method, _request.url.path)
+    log.warning("integrity error on %s %s", *_where(_request))
+    if _is_socket(_request):
+        return await _close_socket(_request, 1013)
     return JSONResponse({"detail": CONFLICT}, status_code=409)
 
 
-async def _data(_request: Request, _exc: DataError) -> JSONResponse:
+async def _data(_request: Request, _exc: DataError) -> JSONResponse | None:
     # e.g. a value longer than its column — the class of the 8.0 push_token bug.
-    log.warning("data error on %s %s: %s", _request.method, _request.url.path, _exc.__class__.__name__)
+    log.warning("data error on %s %s: %s", *_where(_request), _exc.__class__.__name__)
+    if _is_socket(_request):
+        return await _close_socket(_request, 1011)
     return JSONResponse({"detail": BAD_DATA}, status_code=400)
 
 
@@ -88,7 +112,9 @@ async def _dbapi(request: Request, exc: DBAPIError) -> JSONResponse:
     DBAPIError; those of SQLSTATE class 22 (data exception: a character PostgreSQL can't store, a number out of
     range, a malformed value) are about what the client sent."""
     if str(getattr(exc.orig, "sqlstate", "") or "").startswith("22"):
-        log.warning("data exception on %s %s: %s", request.method, request.url.path, getattr(exc.orig, "sqlstate", ""))
+        log.warning("data exception on %s %s: %s", *_where(request), getattr(exc.orig, "sqlstate", ""))
+        if _is_socket(request):
+            return await _close_socket(request, 1011)
         return JSONResponse({"detail": BAD_DATA}, status_code=400)
     return await _unexpected(request, exc)
 
@@ -107,14 +133,18 @@ class RejectNul:
         await self.app(scope, receive, send)
 
 
-async def _db_down(_request: Request, exc: Exception) -> JSONResponse:
-    log.error("database unavailable on %s %s: %s", _request.method, _request.url.path, exc.__class__.__name__)
+async def _db_down(_request: Request, exc: Exception) -> JSONResponse | None:
+    log.error("database unavailable on %s %s: %s", *_where(_request), exc.__class__.__name__)
+    if _is_socket(_request):
+        return await _close_socket(_request, 1013)  # "try again later": both apps reconnect with back-off
     return JSONResponse({"detail": DB_DOWN}, status_code=503, headers={"Retry-After": "30"})
 
 
-async def _unexpected(request: Request, exc: Exception) -> JSONResponse:
+async def _unexpected(request: Request, exc: Exception) -> JSONResponse | None:
     rid = uuid.uuid4().hex[:12]
-    log.error("unexpected error %s on %s %s", rid, request.method, request.url.path, exc_info=exc)
+    log.error("unexpected error %s on %s %s", rid, *_where(request), exc_info=exc)
+    if _is_socket(request):
+        return await _close_socket(request, 1011)
     return JSONResponse({"detail": UNEXPECTED, "request_id": rid}, status_code=500, headers={"X-Request-ID": rid})
 
 

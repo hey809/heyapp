@@ -219,15 +219,18 @@ async def websocket(ws: WebSocket, token: str = ""):
         await ws.send_json({"type": "auth_ok"})
     else:
         await ws.accept(subprotocol=subprotocol)
-    if await hub.add(user_id, ws, device_id, phone_version=phone_ver):
-        async with SessionLocal() as session:
-            u = await session.get(User, user_id)
-            vis = u.last_seen_visibility if u else "everyone"
-            if vis != "nobody":
-                await hub.send_many(await contact_ids(session, user_id), {"type": "presence", "user": user_id, "online": True})
-
     typing_budget, world_budget = _Budget(TYPING_BUDGET), _Budget(WORLD_BUDGET)
+    # Night 3: from hub.add on, everything is inside the try, so its finally removes the socket whatever happens.
+    # The "came online" presence work used to run before it: a client that left (or a task cancelled) during
+    # that query left its socket in the hub for good, the user shown online for ever.
     try:
+        if await hub.add(user_id, ws, device_id, phone_version=phone_ver):
+            async with SessionLocal() as session:
+                u = await session.get(User, user_id)
+                vis = u.last_seen_visibility if u else "everyone"
+                if vis != "nobody":
+                    await hub.send_many(await contact_ids(session, user_id), {"type": "presence", "user": user_id, "online": True})
+
         while True:
             try:
                 event = await asyncio.wait_for(ws.receive_json(), timeout=60)

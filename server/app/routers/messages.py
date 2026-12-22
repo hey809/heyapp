@@ -1,7 +1,7 @@
 from datetime import timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, status
-from sqlalchemy import and_, case, delete, func, or_, select, update
+from sqlalchemy import delete, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -30,15 +30,17 @@ from ..security import current_device, current_user, sending_device
 from ..services import (
     KIND_PERMISSION,
     active_connections,
-    between,
     blocked_ids,
     contacts_for,
     end_connection,
     envelope_out,
     envelopes_for_device,
     get_connection,
+    has_self_chat,
+    latest_direct_messages,
     message_out,
     messages_out,
+    page_between,
     pair_row,
     policy_for,
     policy_out,
@@ -49,7 +51,7 @@ from ..services import (
     set_row_disappearing,
     set_row_pin,
     touch_sent,
-    visible_to,
+    unread_direct_counts,
 )
 from .attachments import delete_blob
 
@@ -118,39 +120,18 @@ async def conversations(me: User = Depends(current_user), device: Device | None 
     active = await active_connections(session, me.id)
     contacts = await contacts_for(session, me, active)
     # "Message yourself" shows up once you've sent yourself something.
-    if (await session.execute(select(Message.id).where(Message.sender_id == me.id, Message.recipient_id == me.id).limit(1))).first():
+    if await has_self_chat(session, me.id):
         contacts = [self_contact(me)] + contacts
     if not contacts:
         return []
     ids = [c.id for c in contacts]
     others = {u.id: u for u in (await session.execute(select(User).where(User.id.in_(ids)))).scalars()}
     conns = {(c.user_high if c.user_low == me.id else c.user_low): c for c in active}
-    unread = dict(
-        (
-            await session.execute(
-                select(Message.sender_id, func.count())
-                .where(
-                    Message.recipient_id == me.id, Message.sender_id != me.id, Message.read_at.is_(None), Message.deleted_at.is_(None),
-                    Message.deliver_at.is_(None),  # v5.1: scheduled messages don't exist for the recipient yet
-                )
-                .group_by(Message.sender_id)
-            )
-        ).all()
-    )
-    # The newest visible message of every chat at once: the highest id per conversation partner. ("Message
-    # yourself" is sender = recipient = me, which the first branch covers with partner = me.)
-    partner = case((Message.sender_id == me.id, Message.recipient_id), else_=Message.sender_id)
-    newest = (
-        select(func.max(Message.id))
-        .where(
-            or_(and_(Message.sender_id == me.id, Message.recipient_id.in_(ids)),
-                and_(Message.recipient_id == me.id, Message.sender_id.in_(ids))),
-            visible_to(me.id),
-        )
-        .group_by(partner)
-    )
-    lasts = list((await session.execute(select(Message).where(Message.id.in_(newest)))).scalars())
-    last_by = {(m.recipient_id if m.sender_id == me.id else m.sender_id): m for m in lasts}
+    # night 3 (DO1): unread counts from the partial index; the newest message per chat by two index probes per chat
+    # (app/services.py) instead of grouping every message the person ever sent or received.
+    unread = await unread_direct_counts(session, me.id)
+    last_by = await latest_direct_messages(session, me.id, ids)
+    lasts = list(last_by.values())
     att_ids = [m.attachment_id for m in lasts if m.attachment_id]
     atts = {a.id: a for a in (await session.execute(select(Attachment).where(Attachment.id.in_(att_ids)))).scalars()} if att_ids else {}
     envs = await envelopes_for_device(session, [m.id for m in lasts], device.id if device else None)
@@ -218,11 +199,7 @@ async def list_messages(
     other = await session.get(User, user_id)
     if not other or (user_id != me.id and (not await get_connection(session, me.id, user_id) or user_id in await blocked_ids(session, me.id))):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Conversation not found.")
-    q = select(Message).where(between(me.id, user_id), visible_to(me.id))
-    if before:
-        q = q.where(Message.id < before)
-    rows = list((await session.execute(q.order_by(Message.id.desc()).limit(limit))).scalars())
-    rows.reverse()
+    rows = await page_between(session, me.id, user_id, before, limit)  # night 3 (DO1): two bounded index walks
     return await messages_out(session, rows, me.id, other.read_receipts, device.id if device else None)
 
 

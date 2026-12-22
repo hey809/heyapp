@@ -164,7 +164,7 @@ Check **services.msc** → *Cloudflared* is **Running** and *Startup type* is **
 ```bat
 @echo off
 cd /d "%~dp0"
-".venv\Scripts\python.exe" -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --log-level warning --ws-max-size 1048576
+".venv\Scripts\python.exe" -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --log-level warning --ws-max-size 1048576 --ws-per-message-deflate false
 ```
 `127.0.0.1` means only the tunnel on this PC can reach the server: the only way in is HTTPS through Cloudflare.
 (cloudflared connects from this PC, so uvicorn trusts its `X-Forwarded-For` header and the sign-in rate limit still sees
@@ -205,7 +205,7 @@ After=network.target postgresql.service
 [Service]
 User=hey
 WorkingDirectory=/opt/hey/server
-ExecStart=/opt/hey/server/.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000 --log-level warning --ws-max-size 1048576
+ExecStart=/opt/hey/server/.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000 --log-level warning --ws-max-size 1048576 --ws-per-message-deflate false
 Restart=always
 
 [Install]

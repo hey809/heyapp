@@ -34,6 +34,17 @@ if [ "$replicas" -gt 1 ] && [ -z "$(env_get REDIS_URL)" ]; then
   exit 2
 fi
 
+# Night 3 (DO5): PostgreSQL must take every replica's pool twice over (old + new overlap while rolling) plus a few.
+pool="$(env_get DB_POOL_SIZE)"; overflow="$(env_get DB_MAX_OVERFLOW)"; maxconn="$(env_get PG_MAX_CONNECTIONS)"
+pool="${pool:-30}"; overflow="${overflow:-10}"; maxconn="${maxconn:-100}"
+case "$pool$overflow$maxconn" in *[!0-9]*) ;; *)
+  need=$(( 2 * replicas * (pool + overflow) + 10 ))
+  if [ "$need" -gt "$maxconn" ]; then
+    echo "Warning: PG_MAX_CONNECTIONS=$maxconn is below $need (2 x $replicas replica(s) x ($pool + $overflow) + 10)." >&2
+    echo "Under load, requests may wait for a connection. Raise PG_MAX_CONNECTIONS in .env (docs/RUNBOOK.md, Scaling)." >&2
+  fi ;;
+esac
+
 # Night 3: the published network gained IPv6 (docker-compose.yml, N3-I4). Docker cannot change that on a live
 # network, and `compose up` would refuse half way; say what to do before anything is touched.
 v6="$(docker network inspect hey_frontend --format '{{ .EnableIPv6 }}' 2>/dev/null || echo absent)"

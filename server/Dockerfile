@@ -84,4 +84,6 @@ HEALTHCHECK --interval=30s --timeout=6s --start-period=60s --retries=3 \
 # --timeout-graceful-shutdown 20: on SIGTERM, finish what is in flight for up to 20 s (compose gives it 30 s).
 # --timeout-keep-alive 75: longer than Caddy's 60 s upstream keep-alive (deploy/Caddyfile), so the server never closes
 #   an idle connection that Caddy is about to reuse; uvicorn's default of 5 s made that race possible.
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers", "--log-level", "warning", "--ws-max-size", "1048576", "--timeout-graceful-shutdown", "20", "--timeout-keep-alive", "75"]
+# --ws-per-message-deflate false: compression keeps ~180 KB of zlib state per open socket (DO5: 240 KB vs 60 KB per
+#   phone) and saves nothing — every event carries end-to-end encrypted, incompressible ciphertext.
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers", "--log-level", "warning", "--ws-max-size", "1048576", "--timeout-graceful-shutdown", "20", "--timeout-keep-alive", "75", "--ws-per-message-deflate", "false"]

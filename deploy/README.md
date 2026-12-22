@@ -4,7 +4,9 @@ PostgreSQL 16 + the Hey server + Caddy (automatic Let's Encrypt HTTPS), in Docke
 waiting for downloads. Every command is copy-paste; replace `hey.example.com` and `you@example.com` with yours.
 
 **You need:** a VPS with Ubuntu 24.04, **2 vCPU / 4 GB RAM / 40 GB disk** recommended (2 GB works with the swap
-file in step 4; the face models take ~1 GB when a check runs); a domain; the Twilio Verify keys; your company name,
+file in step 4; the face models take ~1 GB when a check runs). The server needs ~1.2 GB plus ~60 KB per phone online,
+so its default `HEY_MEM_LIMIT=1500m` holds ~4 000 phones online at once; `.env.example` "Memory" has the sizing, and
+an upgrade briefly runs two copies side by side; a domain; the Twilio Verify keys; your company name,
 address, contact email and jurisdiction for the legal pages.
 
 ---

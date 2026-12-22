@@ -16,6 +16,21 @@ from app.main import app
 
 CHUNK = 64 * 1024
 guarded = BodyGuard(app)
+_portal = None
+
+
+@pytest.fixture(autouse=True)
+def _on_the_apps_loop(client):
+    """Drive the guard on the TestClient's own event loop. asyncio.run() made a second loop, and on PostgreSQL a
+    connection pooled on it later crashed the run (the lead saw a segfault); one loop for everything avoids it."""
+    global _portal
+    _portal = client.portal
+    yield
+    _portal = None
+
+
+def _run(coro_fn, *args):
+    return _portal.call(coro_fn, *args) if _portal is not None else asyncio.run(coro_fn(*args))
 def _signed(**claims) -> str:
     import datetime as dt
 
@@ -53,7 +68,7 @@ def _drive(path, body: bytes, *, method="POST", content_type="application/json",
     scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": method, "scheme": "https",
              "path": path, "raw_path": path.encode(), "query_string": b"", "root_path": "", "headers": headers,
              "client": ("203.0.113.9", 40000), "server": ("hey.example.com", 443)}
-    asyncio.run(guarded(scope, receive, send))
+    _run(guarded, scope, receive, send)
     raw = b"".join(chunks)
     try:
         detail = json.loads(raw).get("detail")
@@ -140,7 +155,7 @@ def test_a_lying_content_length_does_not_help():
              "path": "/api/auth/verify", "raw_path": b"/api/auth/verify", "query_string": b"", "root_path": "",
              "headers": [(b"host", b"x"), (b"content-type", b"application/json"), (b"content-length", b"100")],
              "client": ("203.0.113.9", 1), "server": ("x", 443)}
-    asyncio.run(guarded(scope, receive, send))
+    _run(guarded, scope, receive, send)
     assert status in (400, 413) and sent <= PUBLIC_CEILING + CHUNK
 
 
@@ -150,8 +165,7 @@ def test_small_public_requests_pass_through_untouched():
 
 
 def test_reads_and_the_web_app_are_not_affected():
-    """A GET without a token goes straight through to the app. (Only routes that never touch the database are driven
-    from this file: asyncio.run() is a loop of its own, and a PostgreSQL connection pooled on it breaks the next test.)"""
+    """A GET without a token goes straight through to the app — a route without the database, to be doubly safe."""
     status, _, _ = _drive("/api/legal/version", b"", method="GET")
     assert status == 200
 

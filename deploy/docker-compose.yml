@@ -43,8 +43,9 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in deploy/.env (python3 make_env.py does)}
       # md5 is gone from new installs; make sure the password is stored as SCRAM.
       POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256"
-    # max_connections covers HEY_REPLICAS x (pool 5 + overflow 10) with room for backups and psql; raise it together
-    # with HEY_REPLICAS (RUNBOOK "Scaling"), or put PgBouncer in front.
+    # max_connections must cover 2 x HEY_REPLICAS x (DB_POOL_SIZE + DB_MAX_OVERFLOW) + 10: during a rolling upgrade the
+    # old and the new replicas are both connected, and backups/psql need a few. Default: 1 replica x (30 + 10) x 2 + 10
+    # = 90 -> 100. Raise it together with HEY_REPLICAS (RUNBOOK "Scaling"), or put PgBouncer in front.
     command: ["postgres", "-c", "max_connections=${PG_MAX_CONNECTIONS:-100}"]
     volumes:
       - pg-data:/var/lib/postgresql/data
@@ -77,6 +78,10 @@ services:
     environment:
       # DB_HOST=pgbouncer (and DB_PORT=6432) sends the server through PgBouncer (--profile pgbouncer).
       DATABASE_URL: postgresql+asyncpg://hey:${POSTGRES_PASSWORD}@${DB_HOST:-db}:${DB_PORT:-5432}/hey
+      # Per replica. DO5 (night 3): 5 + 10 stalled one process at about half its CPU under load; 30 + 10 gave +23%
+      # throughput and a 4x lower median latency. Keep PG_MAX_CONNECTIONS in step (see db above).
+      DB_POOL_SIZE: ${DB_POOL_SIZE:-30}
+      DB_MAX_OVERFLOW: ${DB_MAX_OVERFLOW:-10}
       DATA_DIR: /data
       MODELS_DIR: /app/models
       PUBLIC_URL: https://${HEY_DOMAIN:?Set HEY_DOMAIN in deploy/.env}
@@ -96,7 +101,8 @@ services:
     # sweeper's lease are shared through Redis; docs/SCALING.md); upgrade.sh checks.
     deploy:
       replicas: ${HEY_REPLICAS:-1}
-    # The face models want about 1 GB the first time a check runs (server/README.md).
+    # Per replica: ~1.2 GB (Python + the face models, loaded at the first check) + ~60 KB per open socket (DO5,
+    # compression off). 1500m = headroom for ~4 000 phones online at once on this replica. .env.example: sizing.
     mem_limit: ${HEY_MEM_LIMIT:-1500m}
     cpus: ${HEY_CPUS:-0}       # 0 = no limit
     pids_limit: 512

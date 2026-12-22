@@ -14,7 +14,7 @@ if not exe.exists():
     sys.exit(1)
 
 proc = subprocess.Popen(
-    [str(exe), "tunnel", "--no-autoupdate", "--url", "http://localhost:8000"],
+    [str(exe), "tunnel", "--no-autoupdate", "--url", "http://127.0.0.1:8000"],
     stdout=subprocess.PIPE,
     stderr=subprocess.STDOUT,
     text=True,

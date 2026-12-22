@@ -352,3 +352,36 @@ def test_the_hash_lock_matches_the_requirements_it_was_made_from():
             assert m, f"{req_file}: {line} is not pinned exactly"
             name = m.group(1).lower().replace("_", "-")
             assert m.group(3) in locked.get(name, set()), f"{req_file} pins {name}=={m.group(3)}; the lock has {locked.get(name)}: regenerate it"
+
+
+def test_websocket_compression_is_off_everywhere_the_server_is_started():
+    """DO5: per-message-deflate keeps ~180 KB of zlib state per open socket and compresses nothing (ciphertext)."""
+    cmd = re.search(r'^CMD\s+(\[.*\])\s*$', (REPO / "server" / "Dockerfile").read_text(encoding="utf-8"), re.M).group(1)
+    assert '"--ws-per-message-deflate", "false"' in cmd
+    bat = (REPO / "server" / "START-SERVER.bat").read_text(encoding="utf-8")
+    assert "--ws-per-message-deflate false" in bat and "--host 127.0.0.1" in bat
+    for line in (REPO / "docs" / "DEPLOY.md").read_text(encoding="utf-8").splitlines():
+        if re.search(r"uvicorn app\.main:app .*--port", line):
+            assert "--ws-per-message-deflate false" in line, line
+
+
+def test_postgres_takes_every_pool_twice_over_by_default():
+    """DB_POOL_SIZE + DB_MAX_OVERFLOW per replica, doubled for the rolling-upgrade overlap, plus room for psql/backups."""
+    c = _compose()["services"]
+    env = c["hey"]["environment"]
+
+    def default(v):
+        return int(re.fullmatch(r"\$\{\w+:-(\d+)\}", str(v)).group(1))
+
+    pool, overflow = default(env["DB_POOL_SIZE"]), default(env["DB_MAX_OVERFLOW"])
+    assert (pool, overflow) == (30, 10)
+    maxconn = int(re.search(r"max_connections=\$\{PG_MAX_CONNECTIONS:-(\d+)\}", " ".join(c["db"]["command"])).group(1))
+    assert maxconn >= 2 * 1 * (pool + overflow) + 10
+
+
+@posix_only
+def test_upgrade_warns_when_postgres_has_too_few_connections(kit):
+    env_file = kit.dir / ".env"
+    env_file.write_text(env_file.read_text() + "PG_MAX_CONNECTIONS=50\n")
+    p, _, _ = kit("--skip-backup")
+    assert p.returncode == 0 and "PG_MAX_CONNECTIONS=50 is below 90" in p.stderr
