@@ -173,7 +173,14 @@ jobs:
         if: success()
         working-directory: server
         run: |
-          pip install -q -r requirements.txt
+          # onnxruntime 1.32 has no Intel-Mac wheel (macos-15-intel fallback). The walk skips the optional face/ID
+          # checks and the server imports onnxruntime/rapidocr lazily, so on Intel the walk's server runs without them.
+          if [ "$(uname -m)" = "x86_64" ]; then
+            grep -vE '^(onnxruntime|rapidocr-onnxruntime)==' requirements.txt > /tmp/req-walk.txt
+            pip install -q -r /tmp/req-walk.txt
+          else
+            pip install -q -r requirements.txt
+          fi
           mkdir -p /tmp/heyci
           DATABASE_URL=sqlite+aiosqlite:////tmp/heyci/ci.db DATA_DIR=/tmp/heyci/data \
             SECRET_KEY=ci-only-throwaway-key-0123456789abcdef0123 DEMO_OTP=true HEY_ENV=development \
