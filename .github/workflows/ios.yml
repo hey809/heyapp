@@ -247,15 +247,43 @@ jobs:
             done
           ) &
           WATCHER=$!
-          xcodebuild \
-            -project Hey.xcodeproj -scheme HeyUIWalk -configuration Debug \
-            -sdk iphonesimulator \
-            -destination "platform=iOS Simulator,name=${{ steps.sim.outputs.name }}" \
-            -clonedSourcePackagesDirPath "$SPM_DIR" \
-            -resultBundlePath walk.xcresult \
-            CODE_SIGNING_ALLOWED=NO \
-            test 2>&1 | tee walk.log | grep -E "error:|XCTAssert|failed|WALK (MISSING|SUMMARY|NOTE|STALLED)|Test Case .* (passed|failed)|TEST (SUCCEEDED|FAILED)" || true
+          SIM_NAME="${{ steps.sim.outputs.name }}"
+          run_walk() {
+            rm -rf walk.xcresult
+            xcodebuild \
+              -project Hey.xcodeproj -scheme HeyUIWalk -configuration Debug \
+              -sdk iphonesimulator \
+              -destination "platform=iOS Simulator,name=$SIM_NAME" \
+              -clonedSourcePackagesDirPath "$SPM_DIR" \
+              -resultBundlePath walk.xcresult \
+              CODE_SIGNING_ALLOWED=NO \
+              test 2>&1 | tee walk.log | grep -E "error:|XCTAssert|failed|WALK (MISSING|SUMMARY|NOTE|STALLED)|Test Case .* (passed|failed)|TEST (SUCCEEDED|FAILED)" || true
+          }
+          run_walk
+          # Intel runner, 2 of 5 runs: "The test runner failed to initialize for UI testing (Timed out while loading
+          # Accessibility…)" — the simulator's accessibility never came up, no test ran, and continue-on-error showed green.
+          # Only for THAT failure (and no test started): erase and reboot the simulator once, then run the walk again.
+          # The app never launched, so no account was made and the peers are still waiting for the same user.
+          if ! grep -q "Test Case '-\[HeyUITests" walk.log \
+             && grep -qE "failed to initialize for UI testing|waiting for AX loaded notification|Timed out while loading Accessibility" walk.log; then
+            echo "::warning::UI test runner did not initialize (simulator accessibility timeout); erasing the simulator and running the walk once more"
+            cp walk.log walk-attempt1.log
+            UDID=$(xcrun simctl list devices available -j | jq -r --arg n "$SIM_NAME" 'first(.devices[][] | select(.name == $n) | .udid) // empty')
+            if [ -n "$UDID" ]; then
+              xcrun simctl shutdown "$UDID" 2>/dev/null || true
+              xcrun simctl erase "$UDID" || true
+              xcrun simctl boot "$UDID" || true
+              xcrun simctl bootstatus "$UDID" -b > /dev/null 2>&1 || true
+            fi
+            run_walk
+          fi
           kill "$WATCHER" 2>/dev/null || true
+          # A walk that never started must not pass as a quiet green (the step is continue-on-error).
+          if ! grep -q "Test Case '-\[HeyUITests" walk.log; then
+            echo "::warning::walk did not run: no HeyUITests test case started (see the end of walk.log above)"
+            tail -40 walk.log || true
+            { echo "### iOS walk did not run"; echo "No HeyUITests test case started; the screenshots below this run are not from this commit."; } >> "$GITHUB_STEP_SUMMARY"
+          fi
           mkdir -p walkshots/raw
           xcrun xcresulttool export attachments --path walk.xcresult --output-path walkshots/raw || echo "attachment export failed"
           python3 - <<'PY'
