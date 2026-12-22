@@ -63,7 +63,9 @@ jobs:
   compile-and-test:
     name: Compile + tests
     runs-on: ${{ inputs.runner || 'macos-15' }}
-    timeout-minutes: 60
+    # 100, not 60: on the macos-15-intel fallback a compile plus both walks (and a simulator retry) can pass an hour, and
+    # a job killed by its timeout keeps no log at all. The walk step has its own cap below so the log steps still run.
+    timeout-minutes: 100
 
     defaults:
       run:
@@ -201,6 +203,7 @@ jobs:
         # Two test methods (night 3): testSignUpAndMessageYourself (the full walk, now with more screens for the UI team)
         # and then testSignUpLargestText (a second account at Accessibility XXXL; screenshots walk-1NN-…-xxxl).
         if: success()
+        timeout-minutes: 55
         continue-on-error: true
         run: |
           set -o pipefail
