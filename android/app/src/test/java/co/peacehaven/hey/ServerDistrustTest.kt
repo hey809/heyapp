@@ -9,6 +9,7 @@ import co.peacehaven.hey.crypto.Padding
 import co.peacehaven.hey.crypto.PrekeyRollback
 import co.peacehaven.hey.crypto.PreviousKeys
 import co.peacehaven.hey.crypto.RevokedDevices
+import co.peacehaven.hey.net.Reconnect
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
@@ -182,5 +183,40 @@ class ServerDistrustTest {
         assertTrue(PrekeyRollback.accepts(highestSeen = 4, offered = 5))
         assertFalse("the server serving a stolen old prekey", PrekeyRollback.accepts(highestSeen = 4, offered = 3))
         assertTrue(PrekeyRollback.key("u_bob", "KEY1") != PrekeyRollback.key("u_bob", "KEY2"))
+    }
+
+    // ---- Reconnect (DO5 load test: 600 phones in lock-step) -------------------------------------------------------
+
+    @Test
+    fun `the reconnect wait is full jitter within the old back-off, capped at 15 s`() {
+        assertEquals(listOf(1_000L, 2_000L, 4_000L, 8_000L, 15_000L, 15_000L), (0..5).map { Reconnect.backoffMs(it) })
+        assertEquals(1_000L, Reconnect.backoffMs(-3))
+        for (n in 0..8) {
+            assertEquals(0L, Reconnect.delayMs(n) { 0L })
+            assertEquals(Reconnect.backoffMs(n), Reconnect.delayMs(n) { it })
+            assertEquals("clamped", Reconnect.backoffMs(n), Reconnect.delayMs(n) { it * 10 })
+            assertEquals("clamped", 0L, Reconnect.delayMs(n) { -5 })
+        }
+    }
+
+    @Test
+    fun `600 phones dropped together spread over the window instead of one instant`() {
+        // Repro of DO5: the old wait was exactly backoff(n) for everyone — 600 identical values.
+        val rnd = kotlin.random.Random(42)
+        val waits = (1..600).map { Reconnect.delayMs(3) { b -> rnd.nextLong(b + 1) } }
+        assertTrue(waits.all { it in 0L..8_000L })
+        assertTrue("spread out", waits.toSet().size > 500)
+        val perSecond = waits.groupingBy { it / 1_000 }.eachCount()
+        assertTrue("no second gets more than a quarter of them: ${perSecond}", perSecond.values.max() < 150)
+    }
+
+    @Test
+    fun `a catch-up after a reconnect is skipped only if a refresh reached the server since the drop`() {
+        assertTrue(Reconnect.catchUpNeeded(lastRefreshStartedAt = 1_000, droppedAt = 5_000))
+        assertFalse(Reconnect.catchUpNeeded(lastRefreshStartedAt = 6_000, droppedAt = 5_000))
+        assertFalse(Reconnect.catchUpNeeded(lastRefreshStartedAt = 5_000, droppedAt = 5_000))
+        assertTrue("never dropped (first open with attempts > 0)", Reconnect.catchUpNeeded(lastRefreshStartedAt = 9_000, droppedAt = 0))
+        val rnd = kotlin.random.Random(7)
+        repeat(100) { assertTrue(Reconnect.catchUpDelayMs { b -> rnd.nextLong(b + 1) } in 0L..Reconnect.CATCH_UP_SPREAD_MS) }
     }
 }

@@ -33,6 +33,7 @@ import co.peacehaven.hey.crypto.KeyHold
 import co.peacehaven.hey.crypto.LinkRules
 import co.peacehaven.hey.media.UriGuard
 import co.peacehaven.hey.net.SessionStore
+import co.peacehaven.hey.net.Reconnect
 import co.peacehaven.hey.security.BiometricKey
 import co.peacehaven.hey.security.BiometricRule
 import co.peacehaven.hey.security.LockTimer
@@ -294,6 +295,17 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
      * phone, until Hey's PIN is entered once. The lock screen can use it to skip the prompt (request to the UI owner).
      */
     val biometricUsable: Boolean get() = lock.biometrics && BiometricRule.allow(bioKey.state())
+
+    /**
+     * Night 3 (AU2's request): why fingerprint / face unlock is off right now, BEFORE any attempt — null when it works
+     * or the person turned it off. For the lock screen to say instead of offering a prompt that would be refused.
+     */
+    val biometricNotice: String?
+        get() {
+            if (!lock.biometrics) return null
+            val state = bioKey.state()
+            return if (BiometricRule.allow(state)) null else BiometricRule.refusedMessage(state)
+        }
 
     fun setPin(pin: String) {
         lock.setPin(pin)
@@ -1190,9 +1202,11 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
 
     fun refreshAll() {
         if (api.token == null) return
+        val startedAt = System.currentTimeMillis()
         // a message that didn't open because a lookup failed (offline) gets another try
         opened.keys.filter { opened[it] == Opened.Failed }.forEach { opened.remove(it) }
-        launchSafe { saveMe(api.me()) }
+        // Night 3 (DO5): it counts as covering a drop (net/Reconnect.kt) only once it actually reached the server.
+        launchSafe { saveMe(api.me()); lastRefreshStartedAt = maxOf(lastRefreshStartedAt, startedAt) }
         refreshConversations()
         refreshRequests()
         refreshCalls()
@@ -2830,6 +2844,10 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
     private var wantLive = false
     private var retryJob: Job? = null
     private var attempts = 0
+    /** Night 3 (DO5): when the live connection last dropped, and when the last full refresh started (net/Reconnect.kt). */
+    private var droppedAt = 0L
+    private var lastRefreshStartedAt = 0L
+    private var catchUpJob: Job? = null
 
     /** Called when the app comes to the foreground. */
     fun onForeground() {
@@ -2871,7 +2889,8 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
         if (!wantLive || stage != Stage.APP) return
         retryJob?.cancel()
         retryJob = viewModelScope.launch {
-            delay(minOf(15_000L, 1_000L * (1L shl minOf(attempts, 4))))
+            // Night 3 (DO5 load test): full jitter, so phones that dropped together don't come back together (net/Reconnect.kt).
+            delay(Reconnect.delayMs(attempts) { bound -> kotlin.random.Random.nextLong(bound + 1) })
             attempts++
             if (wantLive && socket == null) socket = api.openSocket(listener)?.also { ws -> api.lastSocketToken?.let { socketTokens[ws] = it } }
         }
@@ -2882,7 +2901,14 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
             viewModelScope.launch {
                 if (webSocket !== socket) return@launch
                 live = true
-                if (attempts > 0) refreshAll() // catch up on anything missed while offline
+                // catch up on anything missed while offline — Night 3 (DO5): only if no refresh started since the drop,
+                // after a random spread, and never more than one pending (net/Reconnect.kt)
+                if (attempts > 0 && Reconnect.catchUpNeeded(lastRefreshStartedAt, droppedAt) && catchUpJob?.isActive != true) {
+                    catchUpJob = viewModelScope.launch {
+                        delay(Reconnect.catchUpDelayMs { bound -> kotlin.random.Random.nextLong(bound + 1) })
+                        if (Reconnect.catchUpNeeded(lastRefreshStartedAt, droppedAt)) refreshAll()
+                    }
+                }
                 attempts = 0
             }
         }
@@ -2910,6 +2936,7 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
                 if (webSocket !== socket) return@launch
                 socket = null
                 live = false
+                droppedAt = System.currentTimeMillis()
                 if (!rejected) { retryLater(); return@launch }
                 // Refused a token this phone has since replaced (keys registered: ensureDevice reopened the socket with
                 // the new one): not a sign-out — the same rule as SessionGate.replacedTokenRefused for requests.
