@@ -432,6 +432,10 @@ struct ChatView: View {
                 topOfList(list)
                 ForEach(rows) { row in
                     rowView(row).id(row.id)
+                        // Night 3: which messages are on screen, as plain bookkeeping (no re-render): "the user was
+                        // within about a bubble of the bottom" = the previous last message was still visible.
+                        .onAppear { if case .message(let m, _, _, _) = row { keeper.visible.insert(m.id) } }
+                        .onDisappear { if case .message(let m, _, _, _) = row { keeper.visible.remove(m.id) } }
                 }
                 ForEach(Array(waiting.enumerated()), id: \.element.id) { i, o in
                     outgoingRow(o, last: i == waiting.count - 1,
@@ -452,6 +456,7 @@ struct ChatView: View {
         .overlay(alignment: .bottomTrailing) {
             if !atBottom && didInitialScroll {
                 Button {
+                    keeper.sticky = true
                     withAnimation(HeyMotion.medium) { proxy.scrollTo("bottom", anchor: .bottom) }
                 } label: {
                     Image(systemName: "chevron.down")
@@ -474,7 +479,16 @@ struct ChatView: View {
         }
         .onAppear {
             keeper.lastId = list.last?.id
+            keeper.follow = { followBottom(proxy) }
             if threadLoaded { initialScroll(proxy) }
+        }
+        // Night 3 (CI shots-ios4 walk-36/41): the keyboard shrinks the list from the bottom, which hid the newest
+        // message. If the list was following the bottom when the keyboard started to rise, it follows it up.
+        .onKeyboardChange { showing in
+            keeper.changed(for: 0.6)
+            if showing && (keeper.sticky || keeper.bottomVisible) {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { followBottom(proxy) }
+            }
         }
         .onChange(of: list.last?.id) { newId in
             // Night 3: a text whose server copy has now arrived leaves the "on its way" list (it is drawn as a row).
@@ -485,10 +499,16 @@ struct ChatView: View {
             // Only a NEWER last message moves the list (not a deletion, an older page or a re-sort).
             let previous = keeper.lastId
             keeper.lastId = newId
+            keeper.changed()
             if !didInitialScroll {
                 initialScroll(proxy)
             } else if let newId, previous.map({ newId > $0 }) ?? true,
-                      atBottom || keeper.bottomVisible || list.last.map({ isMine($0) }) == true {
+                      // Night 3: also when the list is "stuck" to the bottom (the user hasn't scrolled up since it was
+                      // last there) or the previous newest message is still on screen (within about a bubble of the
+                      // bottom) — as on Android, WhatsApp and Signal. A burst of 15 used to leave the list behind.
+                      atBottom || keeper.bottomVisible || keeper.sticky
+                        || previous.map({ keeper.visible.contains($0) }) == true
+                        || list.last.map({ isMine($0) }) == true {
                 followBottom(proxy)
             }
         }
@@ -500,12 +520,15 @@ struct ChatView: View {
             loadingOlder = false
         }
         .onChange(of: typing) { on in
-            if on && atBottom { followBottom(proxy) }
+            keeper.changed()
+            if on && (atBottom || keeper.sticky) { followBottom(proxy) }
         }
         .onChange(of: outgoing.count) { count in
             // Night 3: my own new text always brings the list to the bottom (as before, when the server copy came).
             let grew = count > keeper.outgoingCount
             keeper.outgoingCount = count
+            keeper.changed()
+            if grew { keeper.sticky = true } // my own message: back to following the bottom
             if grew { followBottom(proxy) }
         }
     }
@@ -599,12 +622,29 @@ struct ChatView: View {
         keeper.bottomVisible = visible
         keeper.generation &+= 1
         let gen = keeper.generation
+        if visible {
+            keeper.sticky = true
+        } else if keeper.sticky {
+            // Night 3: the bottom went out of view. Right after new content, the keyboard, the composer growing or one
+            // of our own scrolls, that is layout, not the user: follow it again (a few times a second at most, and
+            // never from inside this layout callback). Otherwise the user scrolled up: stop following.
+            if keeper.recentlyChanged {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                    guard keeper.sticky, !keeper.bottomVisible, keeper.mayRefollow() else { return }
+                    keeper.follow?()
+                }
+            } else {
+                keeper.sticky = false
+            }
+        }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { settleAtBottom(gen) }
     }
 
     /// Copies the marker's visibility into `atBottom` once it has held still (and no scroll is running).
     private func settleAtBottom(_ gen: Int) {
         guard gen == keeper.generation, !keeper.scrolling else { return }
+        // Night 3: while the list is following the bottom back into view, the jump button doesn't flash up.
+        if !keeper.bottomVisible && keeper.sticky && keeper.recentlyChanged { return }
         if keeper.bottomVisible { keeper.seenId = keeper.lastId }
         if atBottom != keeper.bottomVisible { atBottom = keeper.bottomVisible }
     }
@@ -618,11 +658,14 @@ struct ChatView: View {
         keeper.scrolling = true
         withAnimation(HeyMotion.medium) { proxy.scrollTo("bottom", anchor: .bottom) }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
-            if keeper.pending {
+            if keeper.pending || (keeper.sticky && !keeper.bottomVisible) {
+                // A request made during the scroll, or a LazyVStack whose row heights were only estimated when the
+                // scroll started (long messages) and so stopped short: one quiet, unanimated scroll finishes it.
                 keeper.pending = false
                 proxy.scrollTo("bottom", anchor: .bottom)
             }
             keeper.scrolling = false
+            keeper.changed(for: 0.3) // the last row settling; short, so a user's own scroll-up right after counts
             settleAtBottom(keeper.generation)
         }
     }
@@ -630,6 +673,7 @@ struct ChatView: View {
     private func initialScroll(_ proxy: ScrollViewProxy) {
         guard !didInitialScroll, threadLoaded else { return }
         let target = (initialUnread ?? 0) > 0 && unreadStartId(items) != nil ? "unread" : "bottom"
+        keeper.sticky = target == "bottom" // opened at the unread divider: not following until the bottom is seen
         DispatchQueue.main.async {
             proxy.scrollTo(target, anchor: target == "bottom" ? .bottom : .top)
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { didInitialScroll = true }
@@ -911,20 +955,24 @@ struct ChatView: View {
                     VoiceRecorderBar(chat: ref) { recording = false }
                 } else {
                     field
+                    // Night 3: the mic turns into Send (and back) with a quick cross-fade. Only the button animates:
+                    // with the whole row animated, the field's "Message" prompt failed to come back after a send
+                    // (CI walk shots-ios4 36/41/47: an empty composer with no prompt).
                     sendOrMic
+                        .heyAnimation(HeyMotion.small, value: text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 8)
-            // Night 3: the mic turns into Send (and back) with a quick cross-fade instead of a jump.
-            .heyAnimation(HeyMotion.small, value: text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
         .background(HeyColors.surface.ignoresSafeArea(edges: .bottom))
         .onChange(of: composerFocused) { focused in
-            if focused && atBottom {
+            if focused && (atBottom || keeper.sticky) {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { followBottom(proxy) }
             }
         }
+        // Night 3: a growing composer (a second line) also pushes the bottom out of view — not the user scrolling.
+        .onChange(of: text) { _ in keeper.changed() }
     }
 
     private var field: some View {
@@ -1218,4 +1266,31 @@ private final class ScrollKeeper {
     var seenId: Int?
     /// Night 3: how many outgoing texts there were last time (only a new one scrolls).
     var outgoingCount = 0
+    /// Night 3: the list follows the bottom — true from when the bottom was last on screen (or I sent something, or
+    /// tapped the jump button) until the USER scrolls it out of view.
+    var sticky = true
+    /// Night 3: message ids whose rows are on screen (LazyVStack onAppear / onDisappear).
+    var visible = Set<Int>()
+    /// Night 3: until when a bottom marker leaving the screen counts as layout (content, keyboard, our scroll).
+    var layoutUntil = Date.distantPast
+    /// Night 3: scrolls to the bottom started by `follow` lately (at most a few a second).
+    var refollows: [Date] = []
+    /// Night 3: scrolls to the bottom (set in the list's onAppear; ChatView's `followBottom` with its proxy).
+    var follow: (() -> Void)?
+
+    /// Something that moves the list's bottom just happened (or will, for `seconds`).
+    func changed(for seconds: TimeInterval = 0.6) {
+        layoutUntil = max(layoutUntil, Date().addingTimeInterval(seconds))
+    }
+
+    var recentlyChanged: Bool { scrolling || Date() < layoutUntil }
+
+    /// True (and counted) if another follow-up scroll may start now: no more than 3 in 2 seconds.
+    func mayRefollow() -> Bool {
+        let now = Date()
+        refollows.removeAll { now.timeIntervalSince($0) > 2 }
+        guard refollows.count < 3 else { return false }
+        refollows.append(now)
+        return true
+    }
 }
