@@ -171,6 +171,7 @@ import co.peacehaven.hey.ui.SearchField
 import co.peacehaven.hey.ui.SectionHeader
 import co.peacehaven.hey.ui.SettingsRow
 import co.peacehaven.hey.ui.SheetAction
+import co.peacehaven.hey.ui.SkeletonList
 import co.peacehaven.hey.ui.StatusBarIcons
 import co.peacehaven.hey.ui.T
 import co.peacehaven.hey.ui.TabTopBar
@@ -375,7 +376,11 @@ private fun AddRow(label: String, icon: ImageVector, iconBox: Dp, startPadding: 
 
 @Composable
 fun GroupsScreen(vm: HeyViewModel) {
-    LaunchedEffect(Unit) { vm.refreshGroups() }
+    // Night 3 (IU4 parity): the VM has no "groups loaded" flag, so the tab waits on its own refresh — an empty list
+    // shows skeleton rows until the server has answered, instead of flashing "No groups yet" on every first open.
+    // The refresh never throws (launchSafe), so a failed load still ends in the empty state, not a stuck skeleton.
+    var loaded by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { vm.refreshGroups().join(); loaded = true }
     // location-locked groups (5.1 §8) are hidden on this phone away from their place
     val groups = vm.groups.filter { !vm.lockedOut("g:${it.id}") }.map { c -> c.copy(groups = c.groups.filter { !vm.lockedOut("g:${it.id}") }) }
     val myId = vm.me?.id
@@ -393,7 +398,9 @@ fun GroupsScreen(vm: HeyViewModel) {
     Box(Modifier.fillMaxSize().background(HeyColors.Surface)) {
         Column(Modifier.fillMaxSize()) {
             TabTopBar("Groups") { MainMenuButton(vm) }
-            if (groups.isEmpty()) {
+            if (groups.isEmpty() && !loaded) {
+                SkeletonList(count = 4, label = "Loading your groups…")
+            } else if (groups.isEmpty()) {
                 EmptyState(
                     Icons.Outlined.Groups, "No groups yet", "Start a group with your connections.",
                     actionLabel = "New group", onAction = { vm.open(Screen.CreateGroup(null, false)) },
@@ -762,20 +769,18 @@ fun GroupInfoScreen(vm: HeyViewModel, groupId: String) {
                                 modifier = Modifier.fillMaxWidth().padding(horizontal = HeySpace.Gutter, vertical = 8.dp),
                             )
                         } else {
-                            // Night 3: equal shares of the width instead of 3 × 96 dp + gaps = 304 dp, which is more
-                            // than the 288 dp a 320 dp phone has here — the third action (Mute) was squeezed.
+                            // Night 3: two actions, Message (Announcements) and Mute, as on iPhone. "Add members" was here
+                            // AND the first row of the member list below (walk 54: twice on one screen); it stays in the
+                            // list, next to the people it adds to. Two shares of the width also fit "Announcements",
+                            // which three 96 dp slots cut to "Announcem…" on a 320 dp phone.
                             Row(
                                 Modifier.fillMaxWidth().padding(horizontal = HeySpace.Gutter, vertical = 4.dp),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
                             ) {
-                                val share = Modifier.weight(1f).widthIn(max = 112.dp)
-                                // "Announcements" (13 sp ≈ 94 dp) was cut to "Announcem…" in a third of 272 dp (320 dp phone,
-                                // admin: 3 actions). It gets a larger share; "Add members" and "Mute" still fit theirs.
+                                val share = Modifier.weight(1f).widthIn(max = 128.dp)
                                 SheetAction(
-                                    Icons.Outlined.ChatBubbleOutline, if (g.isCommunity) "Announcements" else "Message", HeyColors.Cobalt, { openChat() },
-                                    if (g.isCommunity) Modifier.weight(1.3f).widthIn(max = 124.dp) else share,
+                                    Icons.Outlined.ChatBubbleOutline, if (g.isCommunity) "Announcements" else "Message", HeyColors.Cobalt, { openChat() }, share,
                                 )
-                                if (g.isAdmin) SheetAction(Icons.Outlined.PersonAdd, "Add members", HeyColors.Cobalt, { toAdd.clear(); addOpen = true }, share)
                                 SheetAction(
                                     if (isMuted) Icons.Outlined.Notifications else Icons.Outlined.NotificationsOff,
                                     if (isMuted) "Unmute" else "Mute",
@@ -1370,7 +1375,9 @@ fun GroupChatScreen(vm: HeyViewModel, groupId: String) {
                                 HoldButton(
                                     Icons.AutoMirrored.Outlined.Send, "Send", "Send later",
                                     onTap = { send() },
-                                    onHold = { sheet = ToolSheet.Schedule(if (text.trim().startsWith("/")) "" else text.trim()); text = "" },
+                                    // Night 3 (AU3): the words stay in the composer until the message is really scheduled (onScheduled below);
+                                    // cancelling the sheet used to lose them.
+                                    onHold = { sheet = ToolSheet.Schedule(if (text.trim().startsWith("/")) "" else text.trim()) },
                                 )
                             }
                         }
@@ -1382,7 +1389,10 @@ fun GroupChatScreen(vm: HeyViewModel, groupId: String) {
         Toast(vm.toast, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().imePadding().padding(bottom = 84.dp))
     }
 
-    ChatToolSheets(vm, host, sheet, show = { sheet = it }, close = { sheet = null })
+    ChatToolSheets(
+        vm, host, sheet, show = { sheet = it }, close = { sheet = null },
+        onScheduled = { if ((sheet as? ToolSheet.Schedule)?.text?.isNotEmpty() == true) text = "" },
+    )
     val cancelId = cancelScheduledId
     if (cancelId != null) ScheduledCancelDialog(vm, ref, cancelId, onDismiss = { cancelScheduledId = null })
 

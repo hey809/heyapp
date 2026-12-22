@@ -192,8 +192,11 @@ private fun buildField(preset: CipherPreset, densityFactor: Float, w: Int, h: In
     val rnd = Random(seed)
     val wDp = w / px
     val hDp = h / px
-    val vertical = h >= w * 0.9f || hDp > 170f
     val full = preset == CipherPreset.Full
+    // Night 3 (CI shots 26, 51, 69–74, 82–83): a Strip squeezed into the narrow gap between a long title and the bar's
+    // actions was taller than wide, so it turned vertical — a sliver of stacked digits beside the ⋮ that read as a
+    // rendering fault. A Strip runs left to right unless its surface is a genuinely tall band.
+    val vertical = if (full) h >= w * 0.9f || hDp > 170f else hDp > 170f
     val fontPx = (if (full) 13f else 12f) * px * fontScale
     val count = if (full) {
         (wDp * hDp / 45000f * densityFactor).roundToInt().coerceIn(6, 14)
@@ -236,7 +239,9 @@ private fun StreamField(modifier: Modifier, preset: CipherPreset, densityFactor:
     Box(modifier.clipToBounds().onSizeChanged { size = it }) {
         val w = size.width
         val h = size.height
-        if (w > 1 && h > 1) {
+        // Night 3: a Strip with less than 56 dp of room shows nothing rather than one or two lonely digits.
+        val tooNarrow = preset == CipherPreset.Strip && w < 56f * density.density
+        if (w > 1 && h > 1 && !tooNarrow) {
             val field = remember(preset, densityFactor, w, h, density.density, density.fontScale) {
                 buildField(preset, densityFactor, w, h, density.density, density.fontScale, seed)
             }

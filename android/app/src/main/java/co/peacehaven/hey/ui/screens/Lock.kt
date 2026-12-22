@@ -48,6 +48,8 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -212,6 +214,7 @@ fun LockScreen(vm: HeyViewModel) {
     // Night 3 (SEC3): the PIN's encrypted store can't be read any more, so no PIN can be checked. Every try would be
     // "Wrong PIN" and feed the wait; instead the keys rest and the screen points at "Forgot your PIN?".
     val pinLost = vm.lock.pinUnreadable
+    val bioNotice = remember { if (biometricsAvailable(context)) vm.biometricNotice else null }
     var bioShown by remember { mutableStateOf(false) }
     var forgotOpen by remember { mutableStateOf(false) }
     // Too many wrong tries: a pause between attempts. Night 2 (N2-L4): the pause is AppLock's, kept on disk with the
@@ -255,7 +258,9 @@ fun LockScreen(vm: HeyViewModel) {
         },
         // Night 3 (SEC3): why a fingerprint that was recognised still didn't open Hey (toasts aren't drawn over this
         // screen). A wrong PIN or a wait, said in the same line, comes first.
-        hint = vm.lockNotice,
+        // Before any attempt, vm.biometricNotice says why fingerprint / face is off right now (e.g. the phone's
+        // fingerprints changed), only when this phone can do biometrics at all.
+        hint = vm.lockNotice ?: bioNotice,
         errorSpoken = pinWaitSpoken(vm, misses, cooling, lastWasMiss),
         onDigit = {
             if (!cooling && pin.length < PIN_MAX) {
@@ -329,6 +334,15 @@ private fun PinShell(
     /** Night 3: the main button's haptic (Save PIN: Confirm). */
     primaryHaptic: HeyHaptic? = null,
 ) {
+    // Night 3 (SEC3 Low, tapjacking on Android 8–11): while a PIN pad is up, touches that come through another
+    // app's overlay are dropped, so a see-through window can't trick taps onto the keys or Unlock / Save PIN.
+    // Android 12+ blocks untrusted overlays itself. Restored when the pad goes away.
+    val window = LocalView.current
+    DisposableEffect(window) {
+        val before = window.filterTouchesWhenObscured
+        window.filterTouchesWhenObscured = true
+        onDispose { window.filterTouchesWhenObscured = before }
+    }
     Box(Modifier.fillMaxSize().background(HeyColors.Ink)) {
         // Quiet, sparse and touch-free so it never competes with the PIN pad.
         CipherField(Modifier.matchParentSize(), preset = CipherPreset.Full, density = 0.45f, interactive = false)
@@ -661,12 +675,11 @@ fun LockSettingsScreen(vm: HeyViewModel) {
     }
 
     if (changing) {
-        HeySheet(onDismiss = { closeSheet() }) {
+        HeySheet(onDismiss = { closeSheet() }, title = "Change PIN") {
             Column(
                 Modifier.fillMaxWidth().imePadding().padding(start = 24.dp, end = 24.dp, top = 4.dp, bottom = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                T("Change PIN", Modifier.semantics { heading() }, size = HeyType.Headline, weight = FontWeight.SemiBold, color = HeyColors.Ink)
                 PinField("Current PIN", current, ImeAction.Next) { current = it; sheetError = null }
                 PinField("New PIN", newPin, ImeAction.Next) { newPin = it; sheetError = null }
                 PinField("New PIN again", again, ImeAction.Done) { again = it; sheetError = null }

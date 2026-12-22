@@ -219,8 +219,8 @@ Not yet: FCM push notifications (messages and calls while the app is killed).
 - **Data collected → Personal info**: name, phone number, user ID, date of birth (7.1; required, never shown to other
   people; also the 13+ age check). **Photos**: profile photo; face photos and ID photos
   (sent for verification, not stored after the check). **Biometric data / face template**: collected, encrypted at rest.
-  **Government ID details**: name on ID, ID type, country, expiry (never the ID number; 7.1 keeps a one-way fingerprint
-  of it so one ID can't verify two accounts).
+  **Government ID details**: name on ID, ID type, country, expiry (never the full ID number; at most its last four characters, and 7.1 keeps a keyed
+  fingerprint of it so one ID can't verify two accounts).
 - **Purpose**: account management and fraud prevention / identity verification only. Not used for advertising, not
   shared with or sold to third parties; processed on Hey's own server.
 - **Optional**: yes. Verification can be skipped ("Verify later"); the app works without it, only the seal is missing.

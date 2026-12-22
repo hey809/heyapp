@@ -181,14 +181,17 @@ fun HeyApp(vm: HeyViewModel) {
     // photo of an identity document). With the switch off nothing here is blocked — the CI walk turns it off before its chat shots.
     // Locked and view-once stay blocked whatever the switch says.
     val inApp = vm.stage == Stage.APP
-    val chatSurface = inApp && (
+    val chatSurface = inApp && !vm.needsPinSetup && (
         top is Screen.Chat || top is Screen.GroupChat || top is Screen.GroupInfo ||
             (top == null && (vm.tab == Tab.CHATS || vm.tab == Tab.GROUPS))
         )
     val inCall = vm.activeCall != null
     // The face check streams the user's face the same way; it goes with the ID check.
     val idCheck = vm.stage == Stage.ID || vm.stage == Stage.FACE || (inApp && (top is Screen.VerifyId || top is Screen.VerifyFace))
-    SecureWindow(vm.locked || top is Screen.ViewOnce || (vm.blockScreenshots && (chatSurface || inCall || idCheck)))
+    // Choosing a PIN is as private as typing it on the lock screen (always blocked): it is always blocked too. It was
+    // caught by the "Chats tab" rule above only by accident — the stack is empty while it is drawn (walk shot 15).
+    val pinSetup = vm.needsPinSetup && inApp
+    SecureWindow(vm.locked || pinSetup || top is Screen.ViewOnce || (vm.blockScreenshots && (chatSurface || inCall || idCheck)))
 
     Box(Modifier.fillMaxSize().background(HeyColors.Surface)) {
         when {

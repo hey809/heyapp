@@ -29,6 +29,7 @@ import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.DeleteForever
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.ScreenRotation
 import androidx.compose.material.icons.outlined.TheaterComedy
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.AlertDialog
@@ -39,6 +40,7 @@ import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -48,6 +50,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -262,6 +265,14 @@ private fun WipeNowDialog(vm: HeyViewModel, onDismiss: () -> Unit) {
             }
         },
         confirmButton = {
+            // Night 3 (SEC3): tapjacking guard, as in ConfirmDialog(danger = true) — on Android 8–11 a see-through
+            // overlay from another app could steer a tap onto this button. Touches through another window are dropped.
+            val dialogView = LocalView.current
+            DisposableEffect(dialogView) {
+                val before = dialogView.filterTouchesWhenObscured
+                dialogView.filterTouchesWhenObscured = true
+                onDispose { dialogView.filterTouchesWhenObscured = before }
+            }
             TextButton(
                 onClick = {
                     if (vm.sosWipeNow(pin)) onDismiss() else {
@@ -332,7 +343,7 @@ fun FlipHideScreen(vm: HeyViewModel) {
             LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
                 item(key = "switch") {
                     SwitchRow(
-                        Icons.Outlined.VisibilityOff, "Flip to hide",
+                        Icons.Outlined.ScreenRotation, "Flip to hide", // the same icon as its row in Settings
                         if (available) "Turn the phone face down to lock Hey and open another app" else "This phone has no motion sensor",
                         checked = vm.flipEnabled && available, enabled = available,
                     ) { vm.setFlipHide(it) }

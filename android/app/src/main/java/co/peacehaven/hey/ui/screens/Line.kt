@@ -112,7 +112,7 @@ fun LineScreen(vm: HeyViewModel, userId: String) {
                             Modifier.weight(1f, fill = false),
                             size = 17.sp, family = Mono, weight = FontWeight.Medium,
                             color = if (alias != null) HeyColors.Ink else HeyColors.SlateLight,
-                            letterSpacing = 0.5.sp, maxLines = 1,
+                            letterSpacing = 0.5.sp, maxLines = 2, // never "…": wraps at the largest font
                         )
                         if (sealed) SealBadge(20.dp, Modifier.padding(start = 8.dp))
                     }

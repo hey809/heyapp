@@ -98,6 +98,7 @@ import co.peacehaven.hey.ui.SealBadge
 import co.peacehaven.hey.ui.SearchField
 import co.peacehaven.hey.ui.SectionHeader
 import co.peacehaven.hey.ui.SettingsRow
+import co.peacehaven.hey.ui.SkeletonList
 import co.peacehaven.hey.ui.StatusBarIcons
 import co.peacehaven.hey.ui.T
 import co.peacehaven.hey.ui.TabTopBar
@@ -120,7 +121,11 @@ import org.webrtc.VideoTrack
 
 @Composable
 fun CallsScreen(vm: HeyViewModel) {
-    LaunchedEffect(Unit) { vm.refreshCalls(); delay(400); vm.markCallsSeen() }
+    // Night 3 (IU4 parity): skeleton rows until this tab's own refresh has answered (the VM has no "calls loaded"
+    // flag), so "No calls yet" doesn't flash before the history arrives. launchSafe never throws: a failed load
+    // still ends in the empty state.
+    var loaded by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { vm.refreshCalls().join(); loaded = true; delay(400); vm.markCallsSeen() }
     val calls = vm.callHistory
     var actionsFor by remember { mutableStateOf<Call?>(null) }
     var picker by remember { mutableStateOf(false) }
@@ -130,7 +135,9 @@ fun CallsScreen(vm: HeyViewModel) {
         Column(Modifier.fillMaxSize()) {
             TabTopBar("Calls") { MainMenuButton(vm) }
 
-            if (calls.isEmpty()) {
+            if (calls.isEmpty() && !loaded) {
+                SkeletonList(count = 5, lines = 2, label = "Loading your calls…")
+            } else if (calls.isEmpty()) {
                 // Night 3: the empty tab was a dead end (it said "from any chat" and offered nothing). It now starts a
                 // call right here, like the New chat / New group buttons on the other tabs.
                 EmptyState(
@@ -150,7 +157,8 @@ fun CallsScreen(vm: HeyViewModel) {
             }
         }
         // One FAB per tab (Kit.kt): Chats, Groups and People had one; Calls had no way to place a call from here.
-        Fab(Icons.Outlined.AddIcCall, "New call", { picker = true }, Modifier.align(Alignment.BottomEnd), text = "New call", expanded = listState.firstVisibleItemIndex == 0)
+        // Not on the empty tab, whose "Start a call" button already says the same (walk 20: two buttons, one action).
+        if (calls.isNotEmpty()) Fab(Icons.Outlined.AddIcCall, "New call", { picker = true }, Modifier.align(Alignment.BottomEnd), text = "New call", expanded = listState.firstVisibleItemIndex == 0)
     }
 
     val act = actionsFor

@@ -27,7 +27,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.text.selection.TextSelectionColors
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
@@ -38,7 +37,6 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -81,6 +79,7 @@ import co.peacehaven.hey.net.Terms
 import co.peacehaven.hey.ui.CipherField
 import co.peacehaven.hey.ui.CipherPreset
 import co.peacehaven.hey.ui.HeyButton
+import co.peacehaven.hey.ui.HeyFieldDefaults
 import co.peacehaven.hey.ui.HeyHaptic
 import co.peacehaven.hey.ui.rememberHaptics
 import co.peacehaven.hey.ui.IconBtn
@@ -107,38 +106,15 @@ import kotlinx.coroutines.delay
 
 // ---- shared field styling (used by many screens) ---------------------------------------------
 
-/** Colours for every OutlinedTextField in the app: ink border when focused, quiet line otherwise, cobalt cursor. */
+/**
+ * Colours for every OutlinedTextField in the app. Night 3: one definition, AU1's [HeyFieldDefaults] (ui/Kit.kt) — this
+ * name stays because many screens call it.
+ */
 @Composable
-fun heyFieldColors() = OutlinedTextFieldDefaults.colors(
-    focusedTextColor = HeyColors.Ink,
-    unfocusedTextColor = HeyColors.Ink,
-    disabledTextColor = HeyColors.Slate,
-    focusedContainerColor = HeyColors.Surface,
-    unfocusedContainerColor = HeyColors.Surface,
-    disabledContainerColor = HeyColors.Ground,
-    cursorColor = HeyColors.Cobalt,
-    errorCursorColor = HeyColors.Danger,
-    selectionColors = TextSelectionColors(handleColor = HeyColors.Cobalt, backgroundColor = HeyColors.Cobalt.copy(alpha = 0.22f)),
-    focusedBorderColor = HeyColors.Ink,
-    // The outline is the only thing that shows where a field IS, so it needs 3:1 (WCAG 1.4.11). LineStrong was
-    // 1.52:1 — every field you were not typing in, i.e. most of the sign-up form at a glance, was close to
-    // invisible. Slate is 5.95:1, the same token the switches now use (ACCESSIBILITY.md A6b, A2).
-    // disabledBorderColor stays light: disabled controls are exempt, and looking faint is how they look disabled.
-    unfocusedBorderColor = HeyColors.Slate,
-    disabledBorderColor = HeyColors.Line,
-    errorBorderColor = HeyColors.Danger,
-    focusedLabelColor = HeyColors.Ink,
-    unfocusedLabelColor = HeyColors.Slate,
-    focusedPlaceholderColor = HeyColors.SlateLight,
-    unfocusedPlaceholderColor = HeyColors.SlateLight,
-    focusedSupportingTextColor = HeyColors.Slate,
-    unfocusedSupportingTextColor = HeyColors.Slate,
-    focusedPrefixColor = HeyColors.Slate,
-    unfocusedPrefixColor = HeyColors.Slate,
-)
+fun heyFieldColors() = HeyFieldDefaults.colors()
 
 /** Text style for fields: 16 sp Figtree, ink. */
-val fieldText = TextStyle(fontFamily = Body, fontSize = 16.sp, color = HeyColors.Ink)
+val fieldText: TextStyle get() = HeyFieldDefaults.textStyle
 
 // ---- where am I, and how much is left? -------------------------------------------------------
 
@@ -273,6 +249,9 @@ private fun StepBar(at: Int, of: Int, onDark: Boolean) {
     }
 }
 
+/** From this font scale on (Settings → Display → Font size, the CI walk's "-large" shots), the onboarding bands shrink. */
+private const val LARGE_TEXT = 1.15f
+
 // ---- small private building blocks ----------------------------------------------------------
 
 /** Onboarding headline: Display, Hero size. */
@@ -311,9 +290,9 @@ internal fun PrivacyNote(icon: androidx.compose.ui.graphics.vector.ImageVector, 
     Row(
         Modifier.fillMaxWidth().semantics(mergeDescendants = true) { },
         horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(14.dp))
+        // Level with the first line of the text, also when it wraps (CI shot 95-welcome-large).
+        Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.padding(top = 3.dp).size(14.dp))
         T(text, Modifier.weight(1f), size = HeyType.Secondary, color = tint, lineHeight = 19.sp)
     }
 }
@@ -381,8 +360,13 @@ fun WelcomeScreen(vm: HeyViewModel) {
         vm.chooseIntent(intent)
     }
 
+    // Night 3 (CI shot 95-welcome-large): at large text sizes the half-height sheet clipped its own content (the
+    // encryption note was cut in two). With large text the Ink band gives up room to the sheet.
+    val large = LocalDensity.current.fontScale >= LARGE_TEXT
+    val band = if (large) 0.36f else 0.5f
+    val sheetScroll = rememberScrollState()
     Column(Modifier.fillMaxSize().background(HeyColors.Surface).imePadding()) {
-        Box(Modifier.fillMaxWidth().weight(0.5f).background(HeyColors.Ink)) {
+        Box(Modifier.fillMaxWidth().weight(band).background(HeyColors.Ink)) {
             CipherField(Modifier.matchParentSize(), preset = CipherPreset.Full)
             // 8.1 (first emulator screenshots): the falling digits ran through the headline and subtitle. The lower
             // part of this panel, where the text sits, fades to solid Ink; the digits stay visible above it.
@@ -403,19 +387,21 @@ fun WelcomeScreen(vm: HeyViewModel) {
             }
         }
 
-        Box(Modifier.fillMaxWidth().weight(0.5f).background(HeyColors.Ink)) {
+        Box(Modifier.fillMaxWidth().weight(1f - band).background(HeyColors.Ink)) {
+            // Night 3 (AU1 review, 95-welcome-large): with large text the whole sheet scrolls as one column — the
+            // buttons are no longer pinned over the notes above them, so nothing is hidden behind "Log in".
             Column(
                 Modifier
                     .fillMaxSize()
                     .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
                     .background(HeyColors.Surface)
-                    .navigationBarsPadding(),
+                    .navigationBarsPadding()
+                    .then(if (large) Modifier.verticalScroll(sheetScroll) else Modifier),
             ) {
                 Column(
                     Modifier
-                        .weight(1f)
+                        .then(if (large) Modifier else Modifier.weight(1f).verticalScroll(sheetScroll))
                         .fillMaxWidth()
-                        .verticalScroll(rememberScrollState())
                         .padding(start = 24.dp, end = 24.dp, top = 24.dp, bottom = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
@@ -507,6 +493,11 @@ fun PhoneScreen(vm: HeyViewModel) {
     }
 
     val title = intent?.title ?: "Sign in"
+    // Night 3 (CI shot 96-log-in-large): at large text sizes the number field was cut off under the checkbox. With
+    // large text the Ink band is shorter (and drops its one-line subtitle), so the sheet has room for the form.
+    val large = LocalDensity.current.fontScale >= LARGE_TEXT
+    val band = if (large) 0.3f else 0.42f
+    val sheetScroll = rememberScrollState()
     Column(Modifier.fillMaxSize().background(HeyColors.Surface).imePadding()) {
         // Ink band with the step's name and the way back to Log in / Create account. Collapses while typing.
         if (imeVisible) {
@@ -518,7 +509,7 @@ fun PhoneScreen(vm: HeyViewModel) {
                 OnbHero(title, color = HeyColors.White)
             }
         } else {
-            Box(Modifier.fillMaxWidth().weight(0.42f).background(HeyColors.Ink)) {
+            Box(Modifier.fillMaxWidth().weight(band).background(HeyColors.Ink)) {
                 CipherField(Modifier.matchParentSize(), preset = CipherPreset.Full)
                 Box(  // 8.1: the same fade behind the title as on the welcome screen
                     Modifier.matchParentSize().background(
@@ -534,31 +525,35 @@ fun PhoneScreen(vm: HeyViewModel) {
                         StepLine(vm.stage, intent, onDark = true)
                         Spacer(Modifier.height(4.dp))
                         OnbHero(title, color = HeyColors.White)
-                        Spacer(Modifier.height(10.dp))
-                        T(
-                            if (intent == AuthIntent.SIGNUP) "A new Hey account on this number."
-                            else "Back into your Hey account.",
-                            size = 15.sp, color = HeyColors.OnDarkMuted, lineHeight = 21.sp,
-                        )
+                        if (!large) {
+                            Spacer(Modifier.height(10.dp))
+                            T(
+                                if (intent == AuthIntent.SIGNUP) "A new Hey account on this number."
+                                else "Back into your Hey account.",
+                                size = 15.sp, color = HeyColors.OnDarkMuted, lineHeight = 21.sp,
+                            )
+                        }
                     }
                 }
             }
         }
 
         // The sheet: ink behind it so its rounded corners sit on the welcome band.
-        Box(Modifier.fillMaxWidth().weight(if (imeVisible) 1f else 0.58f).background(HeyColors.Ink)) {
+        Box(Modifier.fillMaxWidth().weight(if (imeVisible) 1f else 1f - band).background(HeyColors.Ink)) {
+            // Night 3 (AU1 review, 96-log-in-large): with large text the whole sheet scrolls as one column, so the
+            // checkbox and Continue no longer sit pinned over the number field.
             Column(
                 Modifier
                     .fillMaxSize()
                     .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
                     .background(HeyColors.Surface)
-                    .navigationBarsPadding(),
+                    .navigationBarsPadding()
+                    .then(if (large) Modifier.verticalScroll(sheetScroll) else Modifier),
             ) {
                 Column(
                     Modifier
-                        .weight(1f)
+                        .then(if (large) Modifier else Modifier.weight(1f).verticalScroll(sheetScroll))
                         .fillMaxWidth()
-                        .verticalScroll(rememberScrollState())
                         .padding(start = 24.dp, end = 24.dp, top = if (imeVisible) 16.dp else 28.dp, bottom = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(16.dp),
                 ) {

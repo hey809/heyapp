@@ -85,6 +85,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.AlertDialog
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -97,6 +98,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -126,6 +128,7 @@ import co.peacehaven.hey.ui.Divider
 import co.peacehaven.hey.ui.EmptyState
 import co.peacehaven.hey.ui.HeyButton
 import co.peacehaven.hey.ui.HeySheet
+import co.peacehaven.hey.ui.HeyTextField
 import co.peacehaven.hey.ui.BannerKind
 import co.peacehaven.hey.ui.HeyHaptic
 import co.peacehaven.hey.ui.InlineBanner
@@ -607,7 +610,7 @@ private fun LineCard(first: String, alias: String?, sealed: Boolean, reissued: B
                 alias ?: "Getting $first's keys…",
                 Modifier.weight(1f, fill = false),
                 size = if (alias != null) 15.sp else HeyType.Secondary, family = if (alias != null) Mono else Body,
-                color = if (alias != null) HeyColors.Ink else HeyColors.Slate, letterSpacing = if (alias != null) 0.5.sp else 0.sp, maxLines = 1,
+                color = if (alias != null) HeyColors.Ink else HeyColors.Slate, letterSpacing = if (alias != null) 0.5.sp else 0.sp, maxLines = 2,
             )
             if (sealed) SealBadge(15.dp, Modifier.padding(start = 6.dp))
         }
@@ -884,7 +887,7 @@ fun SettingsScreen(vm: HeyViewModel) {
     val privacy = listOf(
         SettingEntry("block screenshots screen recording capture") {
             SwitchRow(
-                Icons.Outlined.Screenshot, "Block screenshots", "Chats come out blank in screenshots and recordings",
+                Icons.Outlined.Screenshot, "Block screenshots", "Chats, calls and your ID check come out blank in screenshots and recordings",
                 checked = vm.blockScreenshots,
             ) { vm.setBlockScreenshotsOn(it) }
         },
@@ -986,7 +989,7 @@ fun SettingsScreen(vm: HeyViewModel) {
             Row(
                 Modifier.fillMaxWidth().heightIn(min = 68.dp).padding(horizontal = HeySpace.Gutter, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(20.dp),
+                horizontalArrangement = Arrangement.spacedBy(16.dp), // as SettingsRow (AU1: 16 dp icon → text)
             ) {
                 Icon(Icons.Outlined.Dns, contentDescription = null, tint = HeyColors.Slate, modifier = Modifier.size(HeySpace.Icon))
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -1050,7 +1053,7 @@ fun SettingsScreen(vm: HeyViewModel) {
                         leading = { AvatarImage(me.id, me.name, me.hasAvatar, { vm.avatar(it) }, 56.dp, version = vm.avatarVersion) },
                         subtitle = {
                             if (sub.isNotBlank()) RowSubtitle(sub)
-                            RowSubtitle("View and edit your profile", color = HeyColors.Cobalt)
+                            RowSubtitle("View and edit", color = HeyColors.Cobalt) // short: "…your profile" was cut at the largest font (walk 84)
                         },
                         trailing = {
                             Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, contentDescription = null, tint = HeyColors.SlateLight, modifier = Modifier.size(HeySpace.Icon))
@@ -1161,6 +1164,14 @@ private fun DeleteAccountDialog(vm: HeyViewModel, onDismiss: () -> Unit) {
             }
         },
         confirmButton = {
+            // Night 3 (SEC3): tapjacking guard, as in ConfirmDialog(danger = true) — on Android 8–11 a see-through
+            // overlay from another app could steer a tap onto this button. Touches through another window are dropped.
+            val dialogView = LocalView.current
+            DisposableEffect(dialogView) {
+                val before = dialogView.filterTouchesWhenObscured
+                dialogView.filterTouchesWhenObscured = true
+                onDispose { dialogView.filterTouchesWhenObscured = before }
+            }
             TextButton(
                 onClick = {
                     if (needPin && !vm.lock.checkPin(pin)) {
@@ -1228,12 +1239,6 @@ fun LinkedDevicesScreen(vm: HeyViewModel) {
                         size = HeyType.Secondary, weight = FontWeight.Medium, color = HeyColors.Danger,
                     )
                 }
-                if (devices.none { it.kind != "phone" }) {
-                    T(
-                        "No other devices are signed in.", Modifier.padding(horizontal = HeySpace.Gutter, vertical = 8.dp),
-                        size = HeyType.Secondary, color = HeyColors.Slate,
-                    )
-                }
                 // This phone first, then the browsers. Each shows its key's fingerprint (compare it with the one the web shows).
                 devices.sortedBy { if (it.kind == "phone") 0 else 1 }.forEach { d ->
                     val isPhone = d.kind == "phone"
@@ -1268,6 +1273,13 @@ fun LinkedDevicesScreen(vm: HeyViewModel) {
                             }
                         },
                         trailing = if (needsConfirming) ({ HeyButton("Confirm", onClick = { confirmFor = d }, small = true) }) else null,
+                    )
+                }
+                // After "This phone", not above it (walk 67 read "No other devices are signed in." over the phone's row).
+                if (devices.none { it.kind != "phone" }) {
+                    T(
+                        "No browsers are linked. Use Link a device above to add one.", Modifier.padding(horizontal = HeySpace.Gutter, vertical = 8.dp),
+                        size = HeyType.Secondary, color = HeyColors.Slate,
                     )
                 }
                 Spacer(Modifier.navigationBarsPadding().height(24.dp))
@@ -1534,6 +1546,7 @@ fun EditProfileScreen(vm: HeyViewModel) {
     }
 }
 
+/** One profile field: AU1's HeyTextField (label, help or error underneath, error read out by TalkBack). */
 @Composable
 private fun EditField(
     label: String,
@@ -1547,23 +1560,14 @@ private fun EditField(
     /** A quiet line under the field when there is no error. */
     help: String? = null,
 ) {
-    OutlinedTextField(
+    HeyTextField(
         value = value,
         onValueChange = onChange,
-        label = { T(label, size = 14.sp) },
-        placeholder = if (placeholder != null) ({ T(placeholder, size = 16.sp, color = HeyColors.SlateLight) }) else null,
-        singleLine = true,
-        isError = error != null,
-        supportingText = when {
-            error != null -> ({ T(error, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, size = 12.sp, color = HeyColors.Danger) })
-            help != null -> ({ T(help, size = 12.sp, color = HeyColors.Slate) })
-            else -> null
-        },
-        textStyle = fieldText,
-        shape = RoundedCornerShape(14.dp),
-        colors = heyFieldColors(),
+        label = label,
+        placeholder = placeholder,
+        help = help,
+        error = error,
         keyboardOptions = KeyboardOptions(capitalization = cap, keyboardType = keyboard),
-        modifier = Modifier.fillMaxWidth(),
     )
 }
 

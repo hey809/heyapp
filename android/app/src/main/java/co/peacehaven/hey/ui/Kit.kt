@@ -629,8 +629,9 @@ fun EmptyState(
  */
 @Composable
 fun ErrorState(
-    title: String,
-    body: String,
+    // Night 3: the defaults agreed with iOS (IU1), word for word. Pass your own when you can say what failed.
+    title: String = "Couldn't load this",
+    body: String = "Check your connection and try again.",
     onRetry: (() -> Unit)?,
     modifier: Modifier = Modifier,
     retryLabel: String = "Try again",

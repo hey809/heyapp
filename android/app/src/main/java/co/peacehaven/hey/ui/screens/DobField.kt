@@ -136,12 +136,27 @@ internal fun DobField(
                 },
             ) { T("OK", size = 15.sp, weight = FontWeight.SemiBold, color = HeyColors.Cobalt) }
         }
+        // Night 3 (CI shot 07-dob-picker): Material's own words were "Select date", "Entered date" and "Date" — at the
+        // one moment we ask for something as personal as a birthday, say what it is and show what was picked.
+        val title: @Composable () -> Unit = {
+            T(
+                "Your date of birth", Modifier.padding(start = 24.dp, end = 12.dp, top = 16.dp),
+                size = HeyType.Secondary, weight = FontWeight.SemiBold, color = HeyColors.Slate,
+            )
+        }
+        val headline: @Composable () -> Unit = {
+            val picked = state.selectedDateMillis?.let { Dob.display(Dob.fromPickerMillis(it)) }
+            T(
+                picked ?: "Not chosen yet", Modifier.padding(start = 24.dp, end = 12.dp, bottom = 12.dp),
+                size = HeyType.Hero, weight = FontWeight.SemiBold, color = if (picked != null) HeyColors.Ink else HeyColors.Slate, maxLines = 1,
+            )
+        }
         val dismiss: @Composable () -> Unit = {
             TextButton(onClick = { open = false }) { T("Cancel", size = 15.sp, weight = FontWeight.SemiBold, color = HeyColors.Slate) }
         }
         if (!narrow) {
             DatePickerDialog(onDismissRequest = { open = false }, confirmButton = confirm, dismissButton = dismiss) {
-                DatePicker(state = state)
+                DatePicker(state = state, title = title, headline = headline)
             }
         } else {
             // DatePickerDialog's container is a REQUIRED 360 dp, whatever its properties say, so a window this narrow
@@ -153,7 +168,7 @@ internal fun DobField(
                     color = HeyColors.Surface,
                 ) {
                     Column(Modifier.verticalScroll(rememberScrollState())) {
-                        DatePicker(state = state, showModeToggle = true)
+                        DatePicker(state = state, showModeToggle = true, title = title, headline = headline)
                         Row(
                             Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 8.dp),
                             horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),

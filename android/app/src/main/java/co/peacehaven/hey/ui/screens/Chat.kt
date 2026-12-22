@@ -343,7 +343,9 @@ fun ChatScreen(vm: HeyViewModel, userId: String) {
         if (!didInitialScroll) {
             // First look: straight (no animated trip through the whole history) to the first unread message, under
             // its "N unread messages" line, with the message before it for context — or to the end.
-            val start = unreadStartOf(messages, userId, if (self) 0 else initialUnread)
+            // Night 3 (walk 36): when everything in the chat is new, "1 unread message" above the first message says
+            // nothing the chat doesn't — no divider then.
+            val start = unreadStartOf(messages, userId, if (self) 0 else initialUnread)?.takeIf { it != messages.firstOrNull()?.id }
             unreadStart = start
             unreadCount = if (start != null) initialUnread else 0
             val at = if (start != null) messages.indexOfFirst { it.id == start } else -1
@@ -469,7 +471,10 @@ fun ChatScreen(vm: HeyViewModel, userId: String) {
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         AvatarImage(
-                            userId, name, contact?.hasAvatar == true, { vm.avatar(it) }, HeySpace.BarAvatar,
+                            // Night 3 (walk 26 vs 35): "Message yourself" showed "Y" here but your own initials and
+                            // photo in the chat list. Same face in both places now.
+                            userId, if (self) vm.me?.name ?: name else name,
+                            if (self) vm.me?.hasAvatar == true else contact?.hasAvatar == true, { vm.avatar(it) }, HeySpace.BarAvatar,
                             online = online, ring = HeyColors.Ink, version = if (self) vm.avatarVersion else 0,
                         )
                         Column {
@@ -489,11 +494,8 @@ fun ChatScreen(vm: HeyViewModel, userId: String) {
                         IconBtn(Icons.Outlined.MoreVert, "More options", { menuOpen = true }, tint = HeyColors.Surface)
                         DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                             if (canVideoCall && narrow) {
-                                DropdownMenuItem(
-                                    text = { T("Video call") },
-                                    leadingIcon = { Icon(Icons.Outlined.Videocam, contentDescription = null, tint = HeyColors.Slate) },
-                                    onClick = { menuOpen = false; vm.startCall(userId, video = true) },
-                                )
+                                // text only, like every other item in this menu (AU1, walk 46)
+                                DropdownMenuItem(text = { T("Video call") }, onClick = { menuOpen = false; vm.startCall(userId, video = true) })
                             }
                             if (!self) {
                                 DropdownMenuItem(text = { T("View profile") }, onClick = { menuOpen = false; vm.open(Screen.Profile(userId)) })
@@ -608,6 +610,8 @@ fun ChatScreen(vm: HeyViewModel, userId: String) {
                         when {
                             thread == null -> T("Loading messages…", Modifier.padding(top = 24.dp), size = HeyType.Secondary, color = HeyColors.Slate)
                             messages.isEmpty() && !self -> T("Say hey to $first", Modifier.padding(top = 24.dp), size = HeyType.Secondary, color = HeyColors.Slate)
+                            // Night 3 (walk 26, as on iPhone): the empty "Message yourself" said nothing at all
+                            messages.isEmpty() && shownOut.isEmpty() -> T("Notes to yourself appear here", Modifier.padding(top = 24.dp), size = HeyType.Secondary, color = HeyColors.Slate)
                         }
                     }
                 }

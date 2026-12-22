@@ -220,7 +220,7 @@ private fun ConsentScreen(busy: Boolean, problem: String?, onBack: () -> Unit, o
             ConsentPoint(
                 Icons.Outlined.Badge,
                 "What else is kept",
-                "The name on your ID, the type of ID, its country and expiry, and the result. Never your ID number.",
+                "The name on your ID, the type of ID, its country and expiry, its last four characters, and the result. Never your full ID number.",
             )
             ConsentPoint(
                 Icons.Outlined.Check,
@@ -1719,9 +1719,13 @@ fun VerificationScreen(vm: HeyViewModel) {
 
                 SectionHeader("What Hey keeps")
                 T(
+                    // Night 3: "Never your ID number: only a one-way fingerprint" was not true — the server also keeps the
+                    // last four characters (docs/trust/CLAIMS-CHECK.md row 6, VerifyState.id_number_masked). Now the
+                    // same words as the ID page (IdPromise "Your full ID number is never kept").
                     "An encrypted face template (numbers that describe your face, not a photo), the name on your ID, the type of ID, " +
-                        "its country and expiry, and the result. Never your ID number: only a one-way fingerprint of it, so the " +
-                        "same ID can't verify a second account. Your date of birth is on your profile and only you see it.\n\n" +
+                        "its country and expiry, and the result. Your full ID number is never kept: only its last four characters, " +
+                        "and a keyed code that lets Hey spot the same ID on a second account. Your date of birth is on your profile " +
+                        "and only you see it.\n\n" +
                         "Your face photos and ID photos are deleted right after each check. If your ID is under review, its photos " +
                         "are kept encrypted for at most 7 days.",
                     Modifier.fillMaxWidth().padding(horizontal = HeySpace.Gutter, vertical = 8.dp),

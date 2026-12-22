@@ -186,7 +186,7 @@ fun MyCodeScreen(vm: HeyViewModel) {
                         color = if (active) HeyColors.Ink else HeyColors.SlateLight,
                         letterSpacing = 1.5.sp,
                         align = TextAlign.Center,
-                        maxLines = 1,
+                        maxLines = 2, // at the largest font one line cut the code to "HEY-MN8V-67U3-F…" (walk 83)
                     )
                     Spacer(Modifier.height(6.dp))
                     T("Scan with Hey to send me a request", size = 13.sp, color = HeyColors.Slate, align = TextAlign.Center)
