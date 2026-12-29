@@ -39,6 +39,7 @@ from .models import (
     LinkRequest,
     Message,
     OtpCode,
+    PrekeyMark,
     Report,
     User,
 )
@@ -155,6 +156,7 @@ async def delete_account(session: AsyncSession, user: User) -> dict:
     # ---- devices (and their push tokens), link requests, sign-in codes ----
     for part in _chunks(device_ids):
         await session.execute(delete(LinkRequest).where(LinkRequest.device_id.in_(part)))
+    await session.execute(delete(PrekeyMark).where(PrekeyMark.device_id == uid))  # night 5: a phone's id is its user's id
     await session.execute(delete(Device).where(Device.user_id == uid))
     await session.execute(delete(OtpCode).where(OtpCode.phone == user.phone))
 

@@ -22,6 +22,7 @@ from .fcm import fcm
 from .push import any_configured as push_configured, apns
 from .readiness import enforce_startup_safety, print_startup_banner
 from .verify import store as verify_store
+from .webheaders import WebHeaders
 from .routers import admin, attachments, auth, calls, devices, geo, groups, keys, legal, links, messages, notifications, people, reports, sos, verify, ws
 
 # Windows sometimes maps .js to text/plain in the registry, which stops browsers from running the web app.
@@ -84,6 +85,9 @@ app = FastAPI(title="Hey API", version="8.0.0", lifespan=lifespan)
 app.add_middleware(BodyGuard)
 app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origins, allow_credentials=False, allow_methods=["*"], allow_headers=["*"])
 errors.install(app)  # v8.0: every error a client can provoke answers with one sentence (app/errors.py)
+# Night 5 (N5-B8-1, app/webheaders.py): the browser security headers, from the server itself and not only from the
+# proxy. Added last, so it is outermost and also covers what the layers above answer on their own.
+app.add_middleware(WebHeaders)
 
 app.include_router(auth.router)
 app.include_router(geo.router)

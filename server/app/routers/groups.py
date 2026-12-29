@@ -6,7 +6,7 @@ from collections.abc import Callable
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, UploadFile, status
 from fastapi.responses import FileResponse
-from sqlalchemy import delete, func, or_, select, update
+from sqlalchemy import delete, func, insert, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -15,10 +15,11 @@ from ..db import as_utc, get_session, utcnow
 from ..e2ee import active_devices, bundles_for, check_envelopes
 from ..lifecycle import announce_pin, check_deliver_at, deliver_group, delete_blobs, expiry, hard_delete_group
 from ..models import Attachment, Device, Envelope, Group, GroupMember, GroupMessage, Meta, User
+from ..photos import clean_photo, guard_group_photo, photo_limit, replace_group_photo
 from ..realtime import hub
 from ..schemas import INT32_MAX, BundleOut, clean_text, GroupIn, GroupMemberOut, GroupMessageIn, GroupMessageOut, GroupOut, GroupPatch, MembersIn, PinOut, WorldUserOut
 from ..security import current_device, current_user, sending_device
-from ..services import _visible as privacy_visible, contact_ids, envelope_out, envelopes_for_device, group_summaries, is_connected, touch_sent
+from ..services import _visible as privacy_visible, blocked_ids, contact_ids, envelope_out, envelopes_for_device, group_summaries, is_connected, touch_sent
 from ..world import world
 from .attachments import ENCRYPTED, PHOTO_HEADERS, PHOTO_TYPES_TEXT, blob_path, delete_blob, photo_type, served_photo_type
 
@@ -106,6 +107,14 @@ def _visible(me_id: str):
     return or_(GroupMessage.deliver_at.is_(None), GroupMessage.sender_id == me_id)
 
 
+def _before_joining(created_at, deliver_at, m: GroupMember) -> bool:
+    """N5-B9-4: a member's view of a group starts when they joined it. Someone added today could list every message
+    the group ever had: nothing readable (no envelope is theirs), but who wrote, when, what kind and how big, and
+    fetch the sealed files. True for a delivered message from before `m` joined. A scheduled message is its sender's
+    own (`_visible`) and is never hidden from them. Checked on rows already loaded: no extra query, no wider scan."""
+    return deliver_at is None and as_utc(created_at) < as_utc(m.joined_at)
+
+
 async def _msgs_out(session: AsyncSession, rows: list[GroupMessage], device_id: str | None = None) -> list[GroupMessageOut]:
     uids = {m.sender_id for m in rows if m.sender_id}
     aids = [m.attachment_id for m in rows if m.attachment_id]
@@ -125,13 +134,13 @@ async def _group_out(session: AsyncSession, g: Group, me: User, with_children: b
     unread = 0
     if m:
         last_row = (await session.execute(select(GroupMessage).where(GroupMessage.group_id == g.id, _visible(me.id)).order_by(GroupMessage.id.desc()).limit(1))).scalar_one_or_none()
-        if last_row:
+        if last_row and not _before_joining(last_row.created_at, last_row.deliver_at, m):  # N5-B9-4
             last = (await _msgs_out(session, [last_row], device_id))[0]
         unread = (
             await session.execute(
                 select(func.count()).select_from(GroupMessage).where(
                     GroupMessage.group_id == g.id, GroupMessage.id > m.last_read_id, GroupMessage.sender_id != me.id, GroupMessage.deleted_at.is_(None),
-                    GroupMessage.deliver_at.is_(None),
+                    GroupMessage.deliver_at.is_(None), GroupMessage.created_at >= m.joined_at,  # N5-B9-4
                 )
             )
         ).scalar_one()
@@ -148,6 +157,7 @@ async def _group_out(session: AsyncSession, g: Group, me: User, with_children: b
 
 
 async def _system(session: AsyncSession, group_id: str, text: str) -> GroupMessage:
+    await session.flush()  # N5-B9-4: members added in this request get their joined_at before this line's time
     m = GroupMessage(group_id=group_id, sender_id=None, kind="system", text=text)
     session.add(m)
     await session.flush()
@@ -272,6 +282,9 @@ async def create_group(body: GroupIn, me: User = Depends(current_user), device: 
     allowed = set(await contact_ids(session, me.id))
     if parent:
         allowed |= set(await _member_ids(session, parent.id))
+        # N5-B9-1: a block covers being added to a group, in both directions. A block ends the connection, so only
+        # this community path (any member of the community, connection or not) could still reach the person.
+        allowed -= await blocked_ids(session, me.id)
     to_add = [uid for uid in dict.fromkeys(body.members) if uid != me.id and uid in allowed]
     if 1 + len(to_add) > GROUP_MAX_MEMBERS:  # v8.0: checked before anything is written — no half-made group
         raise _too_many(body.kind)
@@ -299,7 +312,9 @@ async def get_group(group_id: str, me: User = Depends(current_user), device: Dev
     m = await _member(session, group_id, me.id)
     if not m and not (g.parent_id and await _member(session, g.parent_id, me.id)):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Group not found.")
-    return await _group_out(session, g, me, device_id=device.id if device else None)
+    # Night 5 (C1): built like its row in GET /api/groups, in a fixed number of queries. A community used to build
+    # every one of its groups with six queries each: 131 statements for a community of 20.
+    return (await _groups_out(session, [g], me, device.id if device else None))[0]
 
 
 @router.patch("/{group_id}", response_model=GroupOut)
@@ -340,6 +355,8 @@ async def members(group_id: str, me: User = Depends(current_user), session: Asyn
     rows = await session.execute(
         select(GroupMember, User).join(User, User.id == GroupMember.user_id).where(GroupMember.group_id == group_id).order_by(GroupMember.role, User.name)
     )
+    # Night 5 (C1): asked once. It was one "are we connected?" query per member: 254 statements for a group of 250.
+    connected = set(await contact_ids(session, me.id))
     result = []
     for gm, u in rows.all():
         if u.id == me.id:
@@ -350,7 +367,7 @@ async def members(group_id: str, me: User = Depends(current_user), session: Asyn
                 online=hub.is_online(u.id), last_seen=as_utc(u.last_seen),
             ))
         else:
-            conn = await is_connected(session, me.id, u.id)
+            conn = u.id in connected
             show_photo = privacy_visible(u.profile_photo_visibility, conn)
             show_about = privacy_visible(u.about_visibility, conn)
             show_last_seen = privacy_visible(u.last_seen_visibility, conn)
@@ -371,24 +388,29 @@ async def add_members(group_id: str, body: MembersIn, me: User = Depends(current
     allowed = set(await contact_ids(session, me.id))
     if g.parent_id:
         allowed |= set(await _member_ids(session, g.parent_id))
+    hidden = await blocked_ids(session, me.id) if g.parent_id else set()  # N5-B9-1, as in create_group
     existing = set(await _member_ids(session, group_id))
-    new_users = []
+    wanted = []
     for uid in dict.fromkeys(body.members):
         if uid in existing or uid == me.id:
             continue
+        if uid in hidden:  # the same words whoever blocked whom, so the answer does not say which way it is
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, "You can't add this person.")
         if uid not in allowed:
             raise HTTPException(status.HTTP_400_BAD_REQUEST, "You can only add your own connections.")
-        u = await session.get(User, uid)
-        if u:
-            new_users.append(u)
+        wanted.append(uid)
+    # Night 5 (C1): the people, their removal notes and their rows in three statements. Each was done one person at
+    # a time: 92 statements to add 20 people.
+    found = {u.id: u for u in (await session.execute(select(User).where(User.id.in_(wanted)))).scalars()} if wanted else {}
+    new_users = [found[uid] for uid in wanted if uid in found]  # in the order asked
     # v8.0: all or nothing. Filling the group to the brim and silently dropping the rest would leave the admin
     # guessing who made it in.
     await _room_for(session, g, len(new_users))
-    names = []
-    for u in new_users:
-        session.add(GroupMember(group_id=group_id, user_id=u.id))
-        await _forget_removal(session, group_id, u.id)  # N3-3: an admin adding them back undoes the removal
-        names.append(u.name)
+    if new_users:
+        # N3-3: an admin adding them back undoes the removal
+        await session.execute(delete(Meta).where(Meta.key.in_([_removal_key(group_id, u.id) for u in new_users])))
+        session.add_all([GroupMember(group_id=group_id, user_id=u.id) for u in new_users])
+    names = [u.name for u in new_users]
     if names:
         await _system(session, group_id, f"{me.name} added {', '.join(names)}")
     await session.commit()
@@ -443,10 +465,12 @@ async def remove_member(group_id: str, user_id: str, me: User = Depends(current_
     m = await _member(session, group_id, user_id)
     if not m or user_id == me.id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Member not found.")
-    if user_id == g.created_by:
+    if user_id == g.created_by and m.role == "admin":
         # N3-10: the creator "stays an admin" (dismiss_admin) — and so stays in the group. Removing them was the
         # way round that rule: a promoted admin took the group over, and the creator of an ordinary group had no
         # way back in.
+        # N5-B9-3: only while they ARE an admin. A creator who left and came back as an ordinary member (added
+        # again, or Join in a community) was a member nobody could ever remove.
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "The person who created the group can't be removed.")
     u = await session.get(User, user_id)
     name = u.name if u else "a member"
@@ -496,6 +520,14 @@ async def dismiss_admin(group_id: str, user_id: str, me: User = Depends(current_
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Member not found.")
     if user_id == g.created_by:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "The person who created the group stays an admin.")
+    if m.role == "admin":
+        # N5-B9-2: never the last one. With the creator gone, the remaining admin could step down (or dismiss
+        # everyone, then themselves) and leave a group where nobody can add, remove or rename.
+        admins = (await session.execute(
+            select(func.count()).select_from(GroupMember).where(GroupMember.group_id == group_id, GroupMember.role == "admin")
+        )).scalar_one()
+        if admins <= 1:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, "A group needs at least one admin. Make someone else an admin first.")
     m.role = "member"
     await session.commit()
     await _broadcast(session, group_id, {"type": "groups_changed"})
@@ -516,21 +548,34 @@ async def group_world(group_id: str, me: User = Depends(current_user), session: 
 
 @router.post("/{group_id}/avatar", response_model=GroupOut)
 async def set_group_avatar(group_id: str, file: UploadFile, me: User = Depends(current_user), device: Device | None = Depends(current_device), session: AsyncSession = Depends(get_session)):
+    """Night 5 (N5-A4-1, N5-A4-2; app/photos.py): limited per account, stored without its metadata, counted against
+    the account's file space (one account may make any number of groups, so an uncounted 10 MB photo per group was
+    storage without end), and swapped with one conditional UPDATE that also removes the earlier photo's row."""
     g, _ = await _require_admin(session, group_id, me)
+    await photo_limit.acheck(me.id)
     data = await file.read(10 * 1024 * 1024 + 1)
     if not data or len(data) > 10 * 1024 * 1024:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Photos can be up to 10 MB.")
     ctype = photo_type(data)  # N2-L2
     if ctype is None:
         raise HTTPException(status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, PHOTO_TYPES_TEXT)
+    data = clean_photo(data, ctype)
+    # The photo being replaced gives its space back in the same request, when it is this account's own.
+    current = await session.get(Attachment, g.avatar_id) if g.avatar_id else None
+    freed = current.size if current is not None and current.owner_id == me.id else 0
+    await guard_group_photo(session, me.id, max(0, len(data) - freed))
     att = Attachment(owner_id=me.id, recipient_id=me.id, size=len(data), content_type=ctype, filename="group.jpg", purpose="group", group_id=group_id, used=True)
     session.add(att)
     await session.flush()
     blob_path(att.id).write_bytes(data)
-    if g.avatar_id:
-        delete_blob(g.avatar_id)
-    g.avatar_id = att.id
-    await session.commit()
+    try:
+        gone = await replace_group_photo(session, g, att.id)
+        await session.commit()
+    except BaseException:
+        delete_blob(att.id)  # its row goes with the rolled-back transaction: do not leave the file behind
+        raise
+    for old in gone:
+        delete_blob(old)
     await _broadcast(session, group_id, {"type": "groups_changed"})
     return await _group_out(session, g, me, device_id=device.id if device else None)
 
@@ -558,11 +603,12 @@ async def group_messages(
     me: User = Depends(current_user), device: Device | None = Depends(current_device), session: AsyncSession = Depends(get_session),
 ):
     """Each user message comes with only the envelope addressed to the requesting device; system messages keep text."""
-    await _require_member(session, group_id, me)
+    _, m = await _require_member(session, group_id, me)
     q = select(GroupMessage).where(GroupMessage.group_id == group_id, _visible(me.id))
     if before:
         q = q.where(GroupMessage.id < before)
     rows = list((await session.execute(q.order_by(GroupMessage.id.desc()).limit(limit))).scalars())
+    rows = [r for r in rows if not _before_joining(r.created_at, r.deliver_at, m)]  # N5-B9-4
     rows.reverse()
     return await _msgs_out(session, rows, device.id if device else None)
 
@@ -592,7 +638,8 @@ async def send_group_message(group_id: str, body: GroupMessageIn, me: User = Dep
         att = await session.get(Attachment, body.attachment_id)
         if not att or att.owner_id != me.id or att.group_id != group_id or att.used or att.deleted:
             raise HTTPException(status.HTTP_400_BAD_REQUEST, "The upload wasn't found. Try sending it again.")
-    devices = await active_devices(session, set(await _member_ids(session, group_id)))
+    member_ids = await _member_ids(session, group_id)  # night 5 (C1): read once; it was read three times per send
+    devices = await active_devices(session, set(member_ids))
     targets = {d.id: d for devs in devices.values() for d in devs}
     check_envelopes(body.envelopes, targets, my_device.id)
     if att:
@@ -609,7 +656,13 @@ async def send_group_message(group_id: str, body: GroupMessageIn, me: User = Dep
             Envelope(group_message_id=msg.id, device_id=e.dev, from_device_id=my_device.id, eph=e.eph, spk_id=e.spk, nonce=e.n, ciphertext=e.c)
             for e in body.envelopes
         ]
-        session.add_all(envelopes)
+        # Night 5 (C1): written in one statement. Added to the session one by one they were one INSERT per device
+        # on SQLite (their ids are not needed; the objects above only build the answer and the socket events).
+        await session.execute(insert(Envelope), [
+            {"group_message_id": e.group_message_id, "device_id": e.device_id, "from_device_id": e.from_device_id,
+             "eph": e.eph, "spk_id": e.spk_id, "nonce": e.nonce, "ciphertext": e.ciphertext}
+            for e in envelopes
+        ])
         if not deliver_at:
             m.last_read_id = msg.id
         touch_sent(me)
@@ -621,14 +674,15 @@ async def send_group_message(group_id: str, body: GroupMessageIn, me: User = Dep
             raise
         return (await _msgs_out(session, [repeat], dev_id))[0]
     by_device = {e.device_id: e for e in envelopes}
-    await push_group(session, msg, me, att, by_device)
+    await push_group(session, msg, me, att, by_device, member_ids)
     return _msg_out(msg, me, att, by_device.get(my_device.id))
 
 
 async def push_group(session: AsyncSession, msg: GroupMessage, sender: User | None = None, att: Attachment | None = None,
-                     by_device: dict[str, Envelope] | None = None) -> None:
+                     by_device: dict[str, Envelope] | None = None, member_ids: list[str] | None = None) -> None:
     """`group_message` events with each socket's own envelope: to every member, or only to the sender's devices while
-    the message is scheduled (also used by the sweeper and "Send now")."""
+    the message is scheduled (also used by the sweeper and "Send now"). `member_ids`: the group's members, when the
+    caller has just read them."""
     sender = sender or (await session.get(User, msg.sender_id) if msg.sender_id else None)
     if att is None and msg.attachment_id:
         att = await session.get(Attachment, msg.attachment_id)
@@ -642,9 +696,12 @@ async def push_group(session: AsyncSession, msg: GroupMessage, sender: User | No
         if msg.sender_id:
             await hub.send_envelopes(msg.sender_id, build)
         return
-    await _broadcast_envelopes(session, msg.group_id, build)
+    if member_ids is None:
+        member_ids = await _member_ids(session, msg.group_id)
+    for uid in member_ids:
+        await hub.send_envelopes(uid, build)
     if msg.kind != "system":
-        push.notify_group(msg.group_id, await _member_ids(session, msg.group_id), msg.sender_id)  # v5.2: APNs
+        push.notify_group(msg.group_id, member_ids, msg.sender_id)  # v5.2: APNs
 
 
 @router.post("/{group_id}/attachments", status_code=201)
@@ -675,12 +732,15 @@ async def upload_group_file(group_id: str, file: UploadFile, kind: str = Query(d
 
 @router.get("/{group_id}/attachments/{att_id}")
 async def download_group_file(group_id: str, att_id: str, me: User = Depends(current_user), session: AsyncSession = Depends(get_session)):
-    await _require_member(session, group_id, me)
+    _, m = await _require_member(session, group_id, me)
     att = await session.get(Attachment, att_id)
     if not att or att.group_id != group_id or att.deleted or not blob_path(att_id).exists():
         raise HTTPException(status.HTTP_404_NOT_FOUND, "File not found.")
-    pending = (await session.execute(select(GroupMessage.sender_id).where(GroupMessage.attachment_id == att_id, GroupMessage.deliver_at.is_not(None)))).first()
-    if pending and pending[0] != me.id:  # v5.1: scheduled, not delivered yet
+    # The message this file went out with (an upload is used once), still one query: sender, schedule, time.
+    sent = (await session.execute(select(GroupMessage.sender_id, GroupMessage.deliver_at, GroupMessage.created_at).where(GroupMessage.attachment_id == att_id))).first()
+    if sent and sent[1] is not None and sent[0] != me.id:  # v5.1: scheduled, not delivered yet
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "File not found.")
+    if sent and _before_joining(sent[2], sent[1], m):  # N5-B9-4: sent before this member joined
         raise HTTPException(status.HTTP_404_NOT_FOUND, "File not found.")
     headers = {"Cache-Control": "no-store"}
     if att.filename:

@@ -28,6 +28,51 @@ from app.main import app  # noqa: E402
 from app.security import auth_limit, phone_code_limit, phone_verify_limit, recover_limit, report_limit  # noqa: E402
 
 
+# Night 5 (A8): the server-wide SMS budgets are counted in the database (table sms_sends), so that a restart does not
+# hand out a fresh allowance. The test database lives for the whole run, so without this the 21st test that takes the
+# paid-SMS path inside one minute would be refused by the budget of the 20 before it. A booking is noticed here (no
+# test-only switch inside the app), and the ledger is emptied before the next test, on a connection of its own.
+_sms_booked = False
+
+
+def _watch_sms_bookings():
+    from app import smsguard  # noqa: PLC0415
+
+    real_book = smsguard.book
+
+    async def book(phone, session):
+        global _sms_booked
+        _sms_booked = True
+        return await real_book(phone, session)
+
+    smsguard.book = book
+
+
+def _forget_sms_ledger():
+    global _sms_booked
+    if not _sms_booked:
+        return
+    _sms_booked = False
+    import asyncio  # noqa: PLC0415
+
+    from sqlalchemy import delete  # noqa: PLC0415
+    from sqlalchemy.ext.asyncio import create_async_engine  # noqa: PLC0415
+    from sqlalchemy.pool import NullPool  # noqa: PLC0415
+
+    from app.smsguard import SmsSend  # noqa: PLC0415
+
+    async def go():
+        engine = create_async_engine(os.environ["DATABASE_URL"], poolclass=NullPool)
+        async with engine.begin() as conn:
+            await conn.execute(delete(SmsSend))
+        await engine.dispose()
+
+    asyncio.run(go())
+
+
+_watch_sms_bookings()
+
+
 @pytest.fixture(scope="session")
 def client():
     with TestClient(app) as c:
@@ -44,4 +89,11 @@ def _no_rate_limit():
     from app.routers.attachments import upload_limit  # noqa: PLC0415  (v8.0: chat uploads per account)
 
     upload_limit.hits.clear()
+    from app import smsguard  # noqa: PLC0415  (night 5, A8: the in-memory SMS cost caps; the ledger is the database's)
+
+    _forget_sms_ledger()
+    smsguard.reset()
+    from app.routers import admin  # noqa: PLC0415  (night 5: /admin's sign-in attempts, counted per address)
+
+    admin.login_limit.hits.clear()
     yield

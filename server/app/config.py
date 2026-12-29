@@ -27,6 +27,16 @@ def _bool(name: str, default: bool) -> bool:
     return os.getenv(name, str(default)).strip().lower() in {"1", "true", "yes", "on"}
 
 
+def _cap(name: str, default: int) -> int:
+    """Night 5 (A8): a limit that guards money. 0 switches it off on purpose; a typo or a negative number must not,
+    so anything that is not a whole number of 0 or more counts as the default."""
+    try:
+        value = int(os.getenv(name, "").strip() or default)
+    except ValueError:
+        return default
+    return value if value >= 0 else default
+
+
 ADMIN_HASH_ROUNDS = 120_000
 
 
@@ -71,6 +81,28 @@ class Settings:
         # Legacy MSG91 settings (ignored; kept so old .env files don't crash on startup).
         self.msg91_authkey = os.getenv("MSG91_AUTHKEY", "").strip()
         self.msg91_template_id = os.getenv("MSG91_TEMPLATE_ID", "").strip()
+        # Night 5 (N5-A8-1..6, app/smsguard.py): every sign-in code is a paid SMS, and POST /api/auth/start needs no
+        # account. These bound what a stranger can make the owner pay; they count only real (Twilio) sends, never
+        # demo codes or review accounts. 0 switches one cap off. docs/RUNBOOK.md "The SMS bill" has the arithmetic.
+        # SMS_COUNTRIES: the allow-list, e.g. "IN" or "+91,+971,GB". Country codes (IN) or number prefixes (+91,
+        # +1202). Empty = every country (as before night 5). SMS_BLOCKED_PREFIXES: never texted, even inside an
+        # allowed country (e.g. "+1473,+1876": +1 is also two dozen expensive Caribbean destinations).
+        self.sms_countries = os.getenv("SMS_COUNTRIES", "").strip()
+        self.sms_blocked_prefixes = os.getenv("SMS_BLOCKED_PREFIXES", "").strip()
+        # Per address (an IPv6 client is its /64), and per IPv6 /48 (one free tunnel is 65,536 /64s).
+        self.sms_max_per_ip_hour = _cap("SMS_MAX_PER_IP_HOUR", 20)
+        self.sms_max_per_ip_day = _cap("SMS_MAX_PER_IP_DAY", 60)
+        self.sms_max_per_net_hour = _cap("SMS_MAX_PER_NET_HOUR", 40)
+        # Per number per day (per hour is security.phone_code_limit, 5), and per block of 1,000 consecutive numbers.
+        self.sms_max_per_number_day = _cap("SMS_MAX_PER_NUMBER_DAY", 10)
+        self.sms_max_per_prefix_hour = _cap("SMS_MAX_PER_PREFIX_HOUR", 10)
+        # Per country (dial code), and for the whole server. These five are counted in the database, so a restart
+        # or a second worker does not hand out a fresh allowance. Worst day at the defaults: 1,000 SMS.
+        self.sms_max_per_country_hour = _cap("SMS_MAX_PER_COUNTRY_HOUR", 100)
+        self.sms_max_per_country_day = _cap("SMS_MAX_PER_COUNTRY_DAY", 500)
+        self.sms_max_per_minute = _cap("SMS_MAX_PER_MINUTE", 20)
+        self.sms_max_per_hour = _cap("SMS_MAX_PER_HOUR", 200)
+        self.sms_max_per_day = _cap("SMS_MAX_PER_DAY", 1000)
 
         self.data_dir = Path(os.getenv("DATA_DIR", str(ROOT / "data"))).resolve()
         self.attachments_dir = self.data_dir / "attachments"

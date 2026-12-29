@@ -517,6 +517,9 @@ async def sweep_once(now: datetime | None = None) -> dict:
             from .routers.verify import purge as verify_purge  # noqa: PLC0415  (v6.0: review images <= 7 days)
 
             stats["verify"] = await verify_purge(session, now)
+            from .routers.devices import purge_link_requests  # noqa: PLC0415  (night 5, N5-A1-7)
+
+            stats["link_requests"] = await purge_link_requests(session, now)
     return stats
 
 

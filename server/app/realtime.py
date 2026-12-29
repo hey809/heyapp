@@ -39,6 +39,11 @@ HEARTBEAT_SECONDS = 5.0
 DEAD_AFTER_SECONDS = 15.0  # three missed heartbeats
 OUTBOX_MAX = 50_000  # queued bus messages; beyond this the oldest are dropped (and repaired by the digests)
 BATCH_MAX = 500  # bus messages per publish round trip
+# Night 5 (N5-A3-1): how long ONE event may wait on ONE socket. A healthy socket takes an event at once (it goes
+# into a buffer); only a client that has stopped reading makes a send wait, and it used to wait for ever, holding
+# whoever was sending: a contact's request, the "I am online" fan-out of a contact's own socket, the sweeper.
+SEND_TIMEOUT_SECONDS = 5.0
+CUT_OFF_CODE = 1013  # "try again later": not a sign-out (4401) and not a ban (4403), so an app simply reconnects
 
 
 def _devices(devs) -> list:
@@ -78,6 +83,11 @@ class Hub:
         # Called with the users who were only on a worker that died (they are offline now, and nobody closed their
         # sockets). Set by routers/ws.py: last seen + "offline" presence, as a normal disconnect does.
         self.on_gone: Callable[[list[str]], Awaitable[None]] | None = None
+        # N5-A3-1: sockets cut off because they did not take an event in `send_timeout` seconds (skipped by every
+        # later send until their handler has cleaned up), and the closes still running in the background.
+        self.send_timeout = SEND_TIMEOUT_SECONDS
+        self._cut: set[WebSocket] = set()
+        self._closing: set[asyncio.Task] = set()
 
     # ---- joining the other workers ---------------------------------------------------------------------------
 
@@ -317,6 +327,7 @@ class Hub:
         async with self.lock:
             before = self._local_devices(user_id)
             self.phone_versions.pop(ws, None)
+            self._cut.discard(ws)
             self.sockets[user_id].pop(ws, None)
             if not self.sockets[user_id]:
                 self.sockets.pop(user_id, None)
@@ -340,8 +351,19 @@ class Hub:
         return devs
 
     async def _push(self, user_id: str, ws: WebSocket, event: dict) -> None:
+        """N5-A3-1: one event waits at most `send_timeout` seconds on one socket. A socket that does not take it in
+        that time has stopped reading: it is cut off (every later event skips it at once) and closed in the
+        background, so the sender, the presence fan-out and the sweeper go on. The app behind it, if there is one,
+        reconnects and fetches what it missed, as after any dropped connection."""
+        if ws in self._cut:
+            return
         try:
-            await ws.send_json(event)
+            async with asyncio.timeout(self.send_timeout):
+                await ws.send_json(event)
+        except TimeoutError:
+            self._cut.add(ws)
+            log.warning("a socket of %s did not take an event in %.0f s: cut off", user_id, self.send_timeout)
+            self._close_in_background(user_id, ws, CUT_OFF_CODE)
         except Exception:  # noqa: BLE001  (socket closing; cleanup happens on disconnect)
             log.debug("dropping event for %s", user_id)
 
@@ -416,11 +438,23 @@ class Hub:
             if dev == device_id:
                 await self._close(user_id, ws, code)
 
-    async def _close(self, user_id: str, ws: WebSocket, code: int) -> None:
+    async def _close_quietly(self, user_id: str, ws: WebSocket, code: int) -> None:
         try:
             await ws.close(code=code)
         except Exception:  # noqa: BLE001  (already closing)
             log.debug("socket of %s already closed", user_id)
+
+    def _close_in_background(self, user_id: str, ws: WebSocket, code: int) -> asyncio.Task:
+        task = asyncio.ensure_future(self._close_quietly(user_id, ws, code))
+        self._closing.add(task)
+        task.add_done_callback(self._closing.discard)
+        return task
+
+    async def _close(self, user_id: str, ws: WebSocket, code: int) -> None:
+        """N5-A3-1: the close frame of a socket that does not read sits behind the same full buffer as its events,
+        so a close is waited for `send_timeout` seconds and then left to finish on its own. Signing out everywhere,
+        a ban or a wipe must not be held by the one socket they are meant to end."""
+        await asyncio.wait({self._close_in_background(user_id, ws, code)}, timeout=self.send_timeout)
 
     async def send_many(self, user_ids, event: dict) -> None:
         targets = set(user_ids)

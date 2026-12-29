@@ -6,12 +6,12 @@ A linked web device becomes active only after the phone certifies its key (POST 
 Bundles (GET /api/keys/{user_id}) list only active devices: that is what senders encrypt to."""
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import update
+from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..db import get_session
+from ..db import get_session, utcnow
 from ..e2ee import bundles_for, can_see_keys, check_cert, check_prekey, device_out
-from ..models import Device, User
+from ..models import Device, PrekeyMark, User
 from ..realtime import hub
 from ..schemas import BundleOut, CertifyIn, DeviceKeysIn, DeviceOut, DeviceRegisterOut, PrekeyIn
 from ..security import Auth, create_token, current_auth, current_user
@@ -22,6 +22,26 @@ router = APIRouter(prefix="/api/keys", tags=["keys"])
 def _is_phone(auth: Auth) -> bool:
     """A phone token: one without a device (from before v5) or one whose device is the phone itself."""
     return auth.device is None or auth.device.kind == "phone"
+
+
+MARKS_KEPT = 16  # replaced identity keys remembered per phone (each change of key signs every session out)
+
+
+async def _remember_mark(session: AsyncSession, device_id: str, sign_pk: str | None, spk_id: int | None) -> None:
+    """The highest prekey id `sign_pk` has shown on this phone, kept for when that key comes back."""
+    if not sign_pk or not spk_id:
+        return
+    mark = await session.get(PrekeyMark, (device_id, sign_pk))
+    if mark is None:
+        session.add(PrekeyMark(device_id=device_id, sign_pk=sign_pk, spk_id=spk_id, at=utcnow()))
+    else:
+        mark.spk_id, mark.at = max(mark.spk_id, spk_id), utcnow()
+    await session.flush()
+    old = (await session.execute(
+        select(PrekeyMark.sign_pk).where(PrekeyMark.device_id == device_id).order_by(PrekeyMark.at.desc()).offset(MARKS_KEPT)
+    )).scalars().all()
+    if old:
+        await session.execute(delete(PrekeyMark).where(PrekeyMark.device_id == device_id, PrekeyMark.sign_pk.in_(old)))
 
 
 @router.post("/device", response_model=DeviceRegisterOut)
@@ -55,6 +75,14 @@ async def register_device(body: DeviceKeysIn, auth: Auth = Depends(current_auth)
 
     phone = await session.get(Device, device_id)
     new_key = phone is None or phone.sign_pk != body.sign_pk
+    if phone is not None and new_key:
+        # Night 5 (N5-B1-1c): the id a key showed is remembered when the key is replaced, and a key that comes back
+        # may not show a lower one. The row below only knows the current key's id, so K1 at id 9, then K2, then K1
+        # again at id 1 was accepted here, and every contact's app (which remembers 9 for K1) dropped the device.
+        await _remember_mark(session, device_id, phone.sign_pk, phone.spk_id)
+        seen = await session.get(PrekeyMark, (device_id, body.sign_pk))
+        if seen is not None and body.spk_id < seen.spk_id:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, "The prekey id must not go backwards.")
     if phone is None:
         phone = Device(id=device_id, user_id=me.id, name=(body.name or "").strip()[:80] or "Phone", kind="phone", token_version=-1, active=False)
         session.add(phone)  # token_version -1 + the bump below = 0 for a first registration

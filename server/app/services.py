@@ -322,14 +322,19 @@ def self_contact(me: User) -> ContactOut:
     )
 
 
-async def contacts_for(session: AsyncSession, me: User, conns: list[Connection] | None = None) -> list[ContactOut]:
+async def contacts_for(session: AsyncSession, me: User, conns: list[Connection] | None = None,
+                       loaded: dict[str, User] | None = None) -> list[ContactOut]:
     """v8.0: a fixed number of queries however many contacts (connections, users, blocks, policies). It used to look
-    both policies of every contact up one by one — two round trips per contact, on the app's busiest screen."""
+    both policies of every contact up one by one — two round trips per contact, on the app's busiest screen.
+    Night 5 (C1): `loaded`, when given, is filled with the account rows read here, so a caller that needs them too
+    (the chat list) does not load every contact's account a second time."""
     conns = conns if conns is not None else await active_connections(session, me.id)
     if not conns:
         return []
     other_ids = [c.user_high if c.user_low == me.id else c.user_low for c in conns]
     users = {u.id: u for u in (await session.execute(select(User).where(User.id.in_(other_ids)))).scalars()}
+    if loaded is not None:
+        loaded.update(users)
     blocked = await blocked_ids(session, me.id)
     policies: dict[tuple[str, str], ConnPolicy] = {}
     for part in _chunks([c.id for c in conns]):
@@ -592,15 +597,18 @@ async def group_summaries(session: AsyncSession, me_id: str, group_ids: list[str
                 .join(GroupMessage, and_(GroupMessage.group_id == GroupMember.group_id, GroupMessage.id > GroupMember.last_read_id))
                 .where(GroupMember.user_id == me_id, GroupMember.group_id.in_(mine),
                        GroupMessage.sender_id != me_id,  # as before: SQL NULL != x is not true, so system rows don't count
-                       GroupMessage.deleted_at.is_(None), GroupMessage.deliver_at.is_(None))
+                       GroupMessage.deleted_at.is_(None), GroupMessage.deliver_at.is_(None),
+                       GroupMessage.created_at >= GroupMember.joined_at)  # N5-B9-4: nothing from before I joined
                 .group_by(GroupMember.group_id))).all()))
     lasts: dict[int, GroupMessage] = {}
     for part in _chunks(list(last_ids.values())):
         lasts.update({m.id: m for m in (await session.execute(select(GroupMessage).where(GroupMessage.id.in_(part)))).scalars()})
     for g in ids:
         m = members.get(g)
-        out[g] = GroupSummary(member=m, member_count=counts.get(g, 0),
-                              last=lasts.get(last_ids[g]) if m is not None and g in last_ids else None,
+        last = lasts.get(last_ids[g]) if m is not None and g in last_ids else None
+        if last is not None and last.deliver_at is None and as_utc(last.created_at) < as_utc(m.joined_at):
+            last = None  # N5-B9-4, as routers/groups.py _before_joining: a member's view starts when they joined
+        out[g] = GroupSummary(member=m, member_count=counts.get(g, 0), last=last,
                               unread=unread.get(g, 0) if m is not None else 0)
     return out
 

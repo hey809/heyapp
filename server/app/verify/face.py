@@ -145,12 +145,24 @@ class BadImage(ValueError):
     pass
 
 
+# Night 5 (A5): what may be decoded at all, checked on the file HEADER before any pixel is decoded. A 17 KB 1-bit PNG
+# claiming 12000 x 12000 used to cost 690 MB and 0.4 s per call (decoded, converted to RGB, and only then measured),
+# and it fits a 60 KB /face/pose frame. The contract says JPEG (Pillow's JPEG opener also reads MPO, the JPEG some
+# cameras write); PNG and WebP are what else a phone can plausibly send. Every other decoder Pillow ships is attack
+# surface nobody needs here.
+IMAGE_FORMATS = ("JPEG", "PNG", "WEBP")
+MAX_IMAGE_PIXELS = 25_000_000  # a 24 MP camera photo still decodes; the apps send 2000 px (4 MP) at most
+MAX_OVERSIZE = 6  # ... and never more than this many times the side the picture is scaled to (a 320 px pose frame: 3.7 MP)
+
+
 def decode_image(data: bytes, max_side: int = 2000) -> np.ndarray:
     """JPEG/PNG bytes -> BGR array, EXIF orientation applied, longest side capped. Raises BadImage."""
     from PIL import Image, ImageOps  # noqa: PLC0415
 
     try:
-        im = Image.open(io.BytesIO(data))
+        im = Image.open(io.BytesIO(data), formats=IMAGE_FORMATS)  # reads the header only
+        if max(im.size) > 12000 or im.size[0] * im.size[1] > min(MAX_IMAGE_PIXELS, (MAX_OVERSIZE * max_side) ** 2):
+            raise BadImage("bad size")
         im.load()
         im = ImageOps.exif_transpose(im).convert("RGB")
     except Exception as e:  # noqa: BLE001

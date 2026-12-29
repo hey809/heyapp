@@ -9,6 +9,7 @@ import binascii
 import hashlib
 
 from fastapi import HTTPException, status
+import nacl.bindings as sodium
 from nacl.exceptions import BadSignatureError
 from nacl.signing import VerifyKey
 from sqlalchemy import and_, or_, select
@@ -24,6 +25,8 @@ FP_DOMAIN = b"HeyFP/v1"
 
 UPDATE_HEY = "Update Hey to keep messaging."
 MISSING_DEVICE = "Missing a device: refresh keys and retry"
+TAG_BYTES = 16  # the authentication tag every sealed envelope ends with
+_PROBE_SCALAR = bytes(range(1, 33))  # any fixed secret: a small-order point gives zeros with every one of them
 
 
 # ---- encoding / primitives ----------------------------------------------------------------
@@ -42,7 +45,48 @@ def b64u_decode(text: str, length: int | None = None) -> bytes:
         raise ValueError("not base64url") from exc
     if length is not None and len(raw) != length:
         raise ValueError(f"expected {length} bytes")
+    # Night 5 (N5-B1-2): ONE spelling per value. The last character of unpadded base64 carries 2 or 4 unused bits,
+    # so the same 32 bytes had several spellings, and the server compared key STRINGS: a phone's own key sent again
+    # with its last character respelled counted as a new identity. Every encoder writes those bits as zero.
+    if b64u_encode(raw) != text:
+        raise ValueError("not canonical base64url")
     return raw
+
+
+_B64U_VALUE = {ch: i for i, ch in enumerate("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_")}
+
+
+def b64u_size(text: str) -> int:
+    """How many bytes a canonical unpadded base64url text holds, without decoding it (a ciphertext can be 48 KB and
+    a group message carries one per device). -1 when it is not canonical base64url."""
+    rest = len(text) % 4
+    if not text or rest == 1:
+        return -1
+    last = _B64U_VALUE.get(text[-1], -1)
+    if last < 0 or (rest == 2 and last & 0x0F) or (rest == 3 and last & 0x03):
+        return -1
+    return len(text) * 3 // 4
+
+
+def usable_x25519(pk: bytes) -> bool:
+    """False for a small-order point: X25519 with it gives all zeros for every secret, and libsodium (so both apps)
+    fails the call. The same call the apps make, with a fixed scalar: what they refuse is refused here."""
+    try:
+        sodium.crypto_scalarmult(_PROBE_SCALAR, pk)
+        return True
+    except Exception:  # noqa: BLE001  (PyNaCl raises its own RuntimeError / CryptoError)
+        return False
+
+
+def usable_signing_key(pk: bytes) -> bool:
+    """False for an Ed25519 key with no X25519 form (not in the prime-order group). Signatures can still verify
+    under such a key, but every app converts the key before it seals to the device, and drops the device if it
+    cannot."""
+    try:
+        sodium.crypto_sign_ed25519_pk_to_curve25519(pk)
+        return True
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def verify_signature(pk: bytes, message: bytes, signature: bytes) -> bool:
@@ -91,6 +135,13 @@ def check_prekey(sign_pk_b64: str, spk_id: int, spk_pk_b64: str, spk_sig_b64: st
         raise _bad("spk_id must be a positive 32-bit integer.")
     if not verify_signature(sign_pk, spk_message(spk_id, spk_pk), spk_sig):
         raise _bad("The prekey signature doesn't verify.")
+    # Night 5 (N5-B1-1): a key the server accepts and the apps refuse is not harmless. Nobody could build a complete
+    # envelope set for that account any more, so every send to it failed ("Missing a device"), in each group it is
+    # a member of: one member with a modified client could silence a whole group.
+    if not usable_signing_key(sign_pk):
+        raise _bad("The device key isn't a usable key.")
+    if not usable_x25519(spk_pk):
+        raise _bad("The prekey isn't a usable key.")
 
 
 def check_cert(identity_pk_b64: str, device_id: str, sign_pk_b64: str, cert_b64: str) -> None:
@@ -190,5 +241,7 @@ def check_envelopes(envelopes, targets: dict[str, Device], from_device_id: str) 
                 raise _bad(f"Envelope field '{field}' isn't valid.") from None
         if not 1 <= e.spk <= 0xFFFFFFFF:
             raise _bad("Envelope field 'spk' isn't valid.")
+        if b64u_size(e.c) <= TAG_BYTES:  # N5-B1-2: one spelling, and more than the 16-byte tag alone
+            raise _bad("Envelope field 'c' isn't valid.")
     if set(targets) - seen:
         raise _bad(MISSING_DEVICE)

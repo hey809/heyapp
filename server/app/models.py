@@ -225,6 +225,22 @@ class Call(Base):
 
 # ---- linked devices (web app etc.) -----------------------------------------------------
 
+class PrekeyMark(Base):
+    """Night 5 (N5-B1-1c): the highest prekey id a phone showed under an identity key it has since replaced.
+
+    Apps remember the highest prekey id per (device, signing key) and drop a device that shows a lower one. The
+    device row holds that number for the CURRENT key only, so register K1 with id 9, then K2, then K1 again with
+    id 1 was accepted here and silently dropped by every contact's app. Written when a phone's key is replaced;
+    at most a handful of rows per phone (routers/keys.py keeps the newest)."""
+
+    __tablename__ = "prekey_marks"
+
+    device_id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    sign_pk: Mapped[str] = mapped_column(String(64), primary_key=True)
+    spk_id: Mapped[int] = mapped_column(Integer, default=0)
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
 class Device(Base):
     """A device with its own token and its own end-to-end keys (PROTOCOL.md §1.1, §4).
 

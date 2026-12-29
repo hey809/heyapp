@@ -11,10 +11,13 @@ const INDEX = "/index.html";
 // Paths the worker may cache (same origin only). Everything else goes straight to the network, untouched.
 const SHELL_DIRS = ["/assets/", "/fonts/", "/icons/", "/ort/", "/models/"];
 const SHELL_FILES = new Set(["/manifest.webmanifest", "/favicon.svg", "/apple-touch-icon.png"]);
-const NEVER = ["/api/", "/docs", "/redoc", "/openapi.json"];
+// Night 5 (N5-A6-1): /admin and /legal are pages the SERVER renders. Without them here, the page rule below stored
+// the operator's review pages (sent no-store) and the legal pages as the app shell.
+const NEVER = ["/api/", "/docs", "/redoc", "/openapi.json", "/admin", "/legal"];
 
 const isShell = (p) => SHELL_FILES.has(p) || SHELL_DIRS.some((d) => p.startsWith(d));
 const isNever = (p) => NEVER.some((d) => p === d || p.startsWith(d));
+const noStore = (res) => /no-store/i.test(res.headers.get("cache-control") || "");
 
 self.addEventListener("install", (event) => {
   event.waitUntil((async () => {
@@ -29,6 +32,15 @@ self.addEventListener("activate", (event) => {
   event.waitUntil((async () => {
     const keys = await caches.keys();
     await Promise.all(keys.filter((k) => k.startsWith(PREFIX) && k !== CACHE).map((k) => caches.delete(k)));
+    // N5-A6-1: an earlier worker may have left an /admin or /legal page behind as the shell. Fetch the real one
+    // again; with no network, at least drop a copy that was sent no-store.
+    const cache = await caches.open(CACHE);
+    try {
+      await cache.add(new Request(INDEX, { cache: "reload" }));
+    } catch (e) {
+      const old = await cache.match(INDEX);
+      if (old && noStore(old)) await cache.delete(INDEX);
+    }
     await self.clients.claim();
   })());
 });
@@ -50,7 +62,7 @@ self.addEventListener("fetch", (event) => {
     event.respondWith((async () => {
       try {
         const res = await fetch(req);
-        if (res.ok && (res.headers.get("content-type") || "").includes("text/html")) {
+        if (res.ok && (res.headers.get("content-type") || "").includes("text/html") && !noStore(res)) {
           const copy = res.clone();
           caches.open(CACHE).then((c) => c.put(INDEX, copy)).catch(() => {});
         }

@@ -86,6 +86,10 @@ _HEADERS = {
     "X-Content-Type-Options": "nosniff",
     "X-Frame-Options": "DENY",
     "X-Robots-Tag": "noindex, nofollow",
+    # Night 5 (A6): a site that opens /admin in a new window keeps no handle on it, and nothing on another origin may
+    # load an /admin answer (an ID photograph) as its own image or script.
+    "Cross-Origin-Opener-Policy": "same-origin",
+    "Cross-Origin-Resource-Policy": "same-origin",
 }
 
 
@@ -217,9 +221,17 @@ def _img_url(user_id: str, which: str) -> str:
     return f"/admin/img/{user_id}/{which}?t={_image_token(user_id, which)}"
 
 
+def _text(value: str) -> str:
+    """Night 5 (N5-A6-2): a form may name its own charset, and `charset=unicode_escape` (or utf-7) makes the parser
+    hand over a lone surrogate: a str that cannot be encoded as UTF-8. Hashing it as a password, comparing it as a
+    CSRF token or storing it as a reason each raised UnicodeEncodeError (a 500 and a traceback, before the login
+    limiter counted anything). What is not text becomes "?", so it is simply a wrong value."""
+    return value.encode("utf-8", "replace").decode("utf-8")
+
+
 async def _form(request: Request) -> dict[str, str]:
     form = await request.form(max_files=0, max_fields=12)
-    return {k: v for k, v in form.items() if isinstance(v, str)}
+    return {_text(k): _text(v) for k, v in form.items() if isinstance(v, str)}
 
 
 def _check_csrf(given: str, token: str) -> None:

@@ -376,7 +376,9 @@ def test_private_account_linked_devices_groups_and_camera_flag(client):
     client.post(f"/api/groups/{grp['id']}/read?up_to={fm['id']}", headers=c)
     assert client.get(f"/api/groups/{grp['id']}", headers=c).json()["unread"] == 0
     msgs = client.get(f"/api/groups/{grp['id']}/messages", headers=c).json()
-    assert msgs[0]["kind"] == "system" and msgs[0]["text"].endswith("“Design”") and msgs[0]["envelope"] is None
+    # Night 5 (N5-B9-4): a member's view starts when they joined, so the first line is their own joining, not the
+    # group's creation (which happened before they were in it).
+    assert msgs[0]["kind"] == "system" and msgs[0]["text"].endswith("joined") and msgs[0]["envelope"] is None
     assert [x["envelope"]["dev"] for x in msgs if x["id"] in (m["id"], fm["id"])] == [c_id, c_id]
     # admin deletes someone's message; member leaves; admin removes
     assert client.delete(f"/api/groups/{grp['id']}/messages/{m['id']}", headers=a).json()["deleted"] is True
@@ -434,7 +436,8 @@ def test_twilio_sms(client, monkeypatch):
 
     monkeypatch.setattr(sms, "send_verification", fail_send)
     r = client.post("/api/auth/start", json={"phone": "+919000000092"})
-    assert r.status_code == 502 and "Service unavailable" in r.json()["detail"]
+    # Night 5 (N5-A1-5): a sentence, and never the provider's own error text (it used to be quoted to any caller)
+    assert r.status_code == 502 and "SMS" in r.json()["detail"] and "Service unavailable" not in r.json()["detail"]
 
     # Health reports Twilio
     assert client.get("/api/health").json()["sms"] == "twilio"

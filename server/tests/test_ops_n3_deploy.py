@@ -224,7 +224,7 @@ def kit(tmp_path):
     """A copy of deploy/ with a fake `docker` and `git` on PATH and one healthy replica of `old1` running."""
     d = tmp_path / "deploy"
     d.mkdir()
-    for name in ("upgrade.sh", "backup.sh", "Caddyfile"):
+    for name in ("upgrade.sh", "backup.sh", "Caddyfile", "verify-release.sh"):  # night 5: upgrade.sh calls the verifier
         shutil.copy2(DEPLOY / name, d / name)
     (d / ".env").write_text("HEY_DOMAIN=hey.example.com\nHEY_VERSION=old1\n")
     bin_ = tmp_path / "bin"

@@ -158,7 +158,9 @@ def test_consent_is_required_before_any_upload(client, fake):
     st = client.get("/api/verify/status", headers=h).json()
     assert st == {"consented": False, "face": "none", "id": "none", "doc_type": None, "name_on_id": None, "attempts_left": 5, "updated_at": None,
                   "dob_set": True}  # 7.1 contract: the status gained `dob_set`
-    for r in (_face(client, h), _face(client, h, "/api/verify/face/check"), _id(client, h)):
+    # Night 5 (A5): a session cannot even be started before consent, so the uploads are tried with a made-up one
+    start = client.post("/api/verify/face/start", headers=h)
+    for r in (start, _face(client, h, session_id="none"), _face(client, h, "/api/verify/face/check", session_id="none"), _id(client, h)):
         assert r.status_code == 403 and r.json()["detail"] == "Agree to the face and ID check first."
     assert fake.calls == []
     assert client.post("/api/verify/consent", json={"version": "1999-01"}, headers=h).status_code == 400
@@ -627,7 +629,7 @@ def test_guided_face_challenge(client, fake):
 
 
 def test_pose_rules(client, fake):
-    h = _person(client, "+916000000025", consent=False)  # guidance stores nothing: no consent needed yet
+    h = _person(client, "+916000000025")  # night 5 (A5): guidance needs consent too (it is a picture of a face)
     other = _person(client, "+916000000026", "Other Person")
     sid = _start(client, h)["session_id"]
     assert _pose(client, other, sid, "front").status_code == 400

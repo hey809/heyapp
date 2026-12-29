@@ -16,10 +16,10 @@ new and cannot send.
 """
 
 import secrets
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..db import as_utc, get_session, utcnow
@@ -34,6 +34,25 @@ router = APIRouter(prefix="/api/devices", tags=["devices"])
 
 LINK_MINUTES = 5
 QR_PREFIX = "hey://link/"
+# Night 5 (N5-A1-3): linked devices one account may have at a time (revoked ones do not count; the phone is extra).
+# Every certified device is one more envelope in every message anyone sends that person, and a send carries at most
+# 500 envelopes (schemas.py), so without a ceiling one group member with a few hundred linked browsers made every send
+# to the group fail for everyone. 5 keeps a full group far inside that: 50 members x (1 phone + 5) = 300 envelopes.
+MAX_LINKED_DEVICES = 5
+# Night 5 (N5-A1-7): how long a link request row is kept. It is useless after LINK_MINUTES unless approved; an
+# approved one is collected by the browser within seconds. See purge_link_requests.
+LINK_KEEP = timedelta(hours=1)
+
+
+async def purge_link_requests(session: AsyncSession, now: datetime | None = None) -> int:
+    """Night 5 (N5-A1-7; first audit L5): delete link requests older than LINK_KEEP. Run by the sweeper
+    (app/lifecycle.py). POST /link/start needs no account and its rows were never deleted; worse, a link that was
+    approved but never collected kept a working account token in its row, and so in every database backup, for the
+    token's whole life. The browser collects within seconds of the scan, so an hour loses nobody anything."""
+    cutoff = (now or utcnow()) - LINK_KEEP
+    done = await session.execute(delete(LinkRequest).where(LinkRequest.created_at < cutoff))
+    await session.commit()
+    return done.rowcount or 0
 
 
 @router.post("/link/start", response_model=LinkStartOut, dependencies=[Depends(auth_limit)])
@@ -99,7 +118,11 @@ async def link_approve(body: LinkApproveIn, auth: Auth = Depends(current_auth), 
     links too, so whoever stole one (XSS, a shared computer) linked a second device of their own, and that one stayed
     signed in after the owner revoked the browser they knew about. No web app calls this."""
     me = auth.user
-    if auth.device is not None and auth.device.kind != "phone":
+    # Night 5 (N5-A1-1): and only the phone's OWN device token, not the device-less token /auth/verify hands out.
+    # That one lives a day and dies when the phone registers its keys (N2-H1, N2-V2, N3-12), but it could approve a
+    # link here, and a linked browser's token lasts TOKEN_DAYS, renews itself (POST /api/keys/device, kind "web") and
+    # is kept on purpose when the phone re-registers. One sign-in code bought a session that outlived all of that.
+    if auth.device is None or auth.device.kind != "phone":
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Link new devices from your phone.")
     secret = body.code.strip()
     if secret.startswith(QR_PREFIX):
@@ -107,6 +130,16 @@ async def link_approve(body: LinkApproveIn, auth: Auth = Depends(current_auth), 
     req = (await session.execute(select(LinkRequest).where(LinkRequest.secret == secret))).scalar_one_or_none()
     if not req or req.status != "pending" or as_utc(req.expires_at) < utcnow():
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "This QR code has expired. Refresh the page and scan again.")
+    # Night 5 (N5-A1-3): the ceiling, checked before the QR is claimed so a refused scan does not burn it. The
+    # account's row is locked first (PostgreSQL; SQLite has one writer anyway) so two scans at once cannot both
+    # count "one place left".
+    await session.execute(select(User.id).where(User.id == me.id).with_for_update())
+    linked = (await session.execute(
+        select(func.count()).select_from(Device).where(Device.user_id == me.id, Device.id != me.id, Device.revoked_at.is_(None))
+    )).scalar_one()
+    if linked >= MAX_LINKED_DEVICES:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST,
+                            f"You can link up to {MAX_LINKED_DEVICES} devices. Remove one under Linked devices, then scan again.")
     # Claimed with a conditional UPDATE before anything is created, like link_status's token claim. Reading
     # `pending` above is not enough: two scans of one QR code (a double tap, a retry) both read it and both
     # created a device. This UPDATE is the first write of the transaction, so it takes the row lock on

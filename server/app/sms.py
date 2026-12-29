@@ -10,7 +10,9 @@ Optional:
 Legacy MSG91 settings (MSG91_AUTHKEY, MSG91_TEMPLATE_ID) are ignored if present.
 """
 
+import asyncio
 import logging
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
 from .config import settings
@@ -18,6 +20,41 @@ from .config import settings
 log = logging.getLogger("hey.sms")
 
 _client = None
+
+# Night 5 (N5-A1-6). The Twilio SDK is blocking (it uses `requests`). It used to be called straight from the event
+# loop, so for as long as Twilio took to answer ONE /auth/start or /auth/verify, nothing else on the server ran: no
+# other request, no socket, no health check. Both endpoints work without an account. And the SDK has no time limit
+# unless given one, so a stalled connection held everything until TCP gave up.
+#   TWILIO_TIMEOUT_SECONDS  the limit on one call to Twilio (connect and read).
+#   SMS_THREADS             calls to Twilio running at once, on threads of their own (not the shared pool that file
+#                           and face work use, so a slow Twilio cannot starve those either).
+#   SMS_WAITING_MAX         running plus waiting. Beyond it a call is refused at once with BUSY instead of queueing:
+#                           a waiting sign-in holds a database connection, and an endless queue of them would take
+#                           the whole pool (DB_POOL_SIZE + DB_MAX_OVERFLOW) away from everyone who is signed in.
+TWILIO_TIMEOUT_SECONDS = 10
+SMS_THREADS = 4
+SMS_WAITING_MAX = 8
+BUSY = "busy"  # the `info` of a call refused because SMS_WAITING_MAX calls are already under way
+_pool: ThreadPoolExecutor | None = None
+_under_way = 0
+
+
+class _Busy(Exception):
+    pass
+
+
+async def _off_loop(fn, *args):
+    """Runs a blocking Twilio call on one of the SMS threads. Raises _Busy when too many are already under way."""
+    global _pool, _under_way
+    if _under_way >= SMS_WAITING_MAX:
+        raise _Busy()
+    if _pool is None:
+        _pool = ThreadPoolExecutor(max_workers=SMS_THREADS, thread_name_prefix="hey-sms")
+    _under_way += 1
+    try:
+        return await asyncio.get_running_loop().run_in_executor(_pool, fn, *args)
+    finally:
+        _under_way -= 1
 
 
 def mask_phone(phone: str) -> str:
@@ -41,9 +78,11 @@ def _twilio_client():
     """Lazy singleton: the Twilio client is created on first use."""
     global _client
     if _client is None:
+        from twilio.http.http_client import TwilioHttpClient  # noqa: PLC0415
         from twilio.rest import Client  # noqa: PLC0415
 
-        _client = Client(settings.twilio_account_sid, settings.twilio_auth_token)
+        _client = Client(settings.twilio_account_sid, settings.twilio_auth_token,
+                         http_client=TwilioHttpClient(timeout=TWILIO_TIMEOUT_SECONDS))  # N5-A1-6: never wait for ever
     return _client
 
 
@@ -61,17 +100,34 @@ def sms_provider() -> str:
     return "twilio" if sms_enabled() else "demo"
 
 
+def _send_blocking(phone: str) -> str:
+    """The blocking SDK call behind send_verification. Runs on an SMS thread (see _off_loop), never on the loop."""
+    client = _twilio_client()
+    return client.verify.v2.services(
+        settings.twilio_verify_sid
+    ).verifications.create(to=phone, channel="sms").status
+
+
+def _check_blocking(phone: str, code: str) -> str:
+    """The blocking SDK call behind check_verification. Runs on an SMS thread, never on the loop."""
+    client = _twilio_client()
+    return client.verify.v2.services(
+        settings.twilio_verify_sid
+    ).verification_checks.create(to=phone, code=code).status
+
+
 async def send_verification(phone: str) -> tuple[bool, str]:
     """Ask Twilio Verify to send a code to `phone`. Twilio generates, sends and stores the code.
-    Returns (ok, info). The code is NOT returned -- Twilio manages it."""
+    Returns (ok, info). The code is NOT returned -- Twilio manages it. `info` is for the log and the operator, never
+    for the caller of the API (N5-A1-5); it is BUSY when the call was not made because too many are under way."""
     try:
-        client = _twilio_client()
-        verification = client.verify.v2.services(
-            settings.twilio_verify_sid
-        ).verifications.create(to=phone, channel="sms")
-        log.info("Twilio verification sent to %s, status=%s", mask_phone(phone), verification.status)
+        sent_status = await _off_loop(_send_blocking, phone)
+        log.info("Twilio verification sent to %s, status=%s", mask_phone(phone), sent_status)
         clear_last_failure()
-        return True, verification.status
+        return True, sent_status
+    except _Busy:
+        log.warning("SMS provider busy: no code sent to %s (%d calls under way)", mask_phone(phone), _under_way)
+        return False, BUSY
     except Exception as e:
         log.warning("Twilio could not send a code to %s: %s", mask_phone(phone), _scrub(e, phone))
         # diagnose() keys on ImportError by type; that one never carries a number, so it keeps its type.
@@ -80,18 +136,19 @@ async def send_verification(phone: str) -> tuple[bool, str]:
 
 
 async def check_verification(phone: str, code: str) -> tuple[bool, str]:
-    """Check a code with Twilio Verify. Returns (approved, info)."""
+    """Check a code with Twilio Verify. Returns (approved, info); info is BUSY when the check was not made because
+    too many calls to Twilio are already under way (the caller should say "try again", not "wrong code")."""
     try:
-        client = _twilio_client()
-        check = client.verify.v2.services(
-            settings.twilio_verify_sid
-        ).verification_checks.create(to=phone, code=code)
-        approved = check.status == "approved"
+        check_status = await _off_loop(_check_blocking, phone, code)
+        approved = check_status == "approved"
         if approved:
             log.info("Twilio verification approved for %s", mask_phone(phone))
         else:
-            log.info("Twilio verification NOT approved for %s (status=%s)", mask_phone(phone), check.status)
-        return approved, check.status
+            log.info("Twilio verification NOT approved for %s (status=%s)", mask_phone(phone), check_status)
+        return approved, check_status
+    except _Busy:
+        log.warning("SMS provider busy: code for %s not checked (%d calls under way)", mask_phone(phone), _under_way)
+        return False, BUSY
     except Exception as e:
         log.warning("Twilio check for %s failed: %s", mask_phone(phone), _scrub(e, phone))
         return False, _scrub(e, phone)

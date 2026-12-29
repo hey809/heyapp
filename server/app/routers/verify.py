@@ -27,7 +27,7 @@ from ..db import as_utc, get_session, utcnow
 from ..models import AdminAudit, RecoveryToken, User, VerifyAttempt, VerifySession, VerifyState
 from ..realtime import hub
 from ..schemas import FaceCheckOut, FaceOut, FaceStartOut, IdOut, PoseOut, RecoverIn, VerifyConsentIn, VerifyStatusOut
-from ..security import Auth, current_auth, recover_limit
+from ..security import Auth, UserRateLimiter, current_auth, recover_limit
 from ..services import contact_ids
 from ..verify import decide, recover as recover_mod, store
 from ..verify.names import match_names
@@ -64,6 +64,19 @@ RECOVER_INVALID = "That recovery request is no longer valid. Take a photo of you
 SAME_FACE = 0.60  # cosine between two accounts' templates from which they count as the same face (a match is 0.40)
 RETENTION_DAYS = 3 * 365  # biometric retention schedule: verification data goes 3 years after the person was last seen
 _cpu = asyncio.Semaphore(2)
+
+# Night 5 (A5): the live guidance is "not an attempt", which is right for a person holding a phone (the app sends 3
+# to 4 frames a second, one at a time) and was a free ride for a script: /face/start had no limit and each session
+# brought 600 more frames; frames sent together all counted as one; and every frame waits for one of the two worker
+# slots above, which everybody's real face and ID checks also need. Per account: 40 sessions and 1,800 frames in
+# 10 minutes (someone restarting every 30 seconds makes 20 sessions; 1,800 is 3 frames a second for the whole
+# time), and at most MAX_POSING frames waiting or being looked at at once.
+start_limit = UserRateLimiter(limit=40, window_seconds=600, message="Let's take a short break. Try again in a few minutes.",
+                              name="verify_start")
+pose_limit = UserRateLimiter(limit=1800, window_seconds=600, message="Let's take a short break. Try again in a few minutes.",
+                             name="verify_pose")
+MAX_POSING = 2
+_posing: dict[str, int] = {}
 
 
 async def phone(auth: Auth = Depends(current_auth)) -> User:
@@ -289,6 +302,10 @@ async def face_start(me: User = Depends(phone), session: AsyncSession = Depends(
     from ..verify.liveness import new_challenges  # noqa: PLC0415
 
     _need_key()
+    # Night 5 (A5): consent before anything of a face is sent (the apps promise "Nothing is captured or uploaded
+    # before I agree", and both ask for it first), and a limit on how many sessions one account starts.
+    _need_consent(await _state(session, me))
+    await start_limit.acheck(me.id)
     now = utcnow()
     await session.execute(delete(VerifySession).where(VerifySession.user_id == me.id))  # one live challenge per person
     vs = VerifySession(user_id=me.id, challenges=",".join(new_challenges()), expires_at=now + timedelta(seconds=SESSION_SECONDS))
@@ -306,6 +323,8 @@ async def face_pose(request: Request, me: User = Depends(phone), session: AsyncS
 
     _need_key()
     form = await request.form(max_files=2, max_fields=6)
+    # Night 5 (A5): a session started before consent was withdrawn (or by an older server) does not help either.
+    _need_consent(await _state(session, me))
     vs = await session.get(VerifySession, str(form.get("session_id") or ""))
     now = utcnow()
     if not vs or vs.user_id != me.id or vs.used_at is not None or as_utc(vs.expires_at) < now:
@@ -327,12 +346,24 @@ async def face_pose(request: Request, me: User = Depends(phone), session: AsyncS
     if len(data) > MAX_POSE_BYTES:
         raise HTTPException(413, "A pose frame can be up to 60 KB (320 px).")
     mirrored = str(form.get("mirrored") or "").lower() in ("1", "true", "yes")
+    # Night 5 (A5): per account, across sessions (the 600 above is per session, and a new session was free), and no
+    # more than MAX_POSING frames of one account in the queue. Checked and taken with no await in between.
+    await pose_limit.acheck(me.id)
+    if _posing.get(me.id, 0) >= MAX_POSING:
+        raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "One moment.", headers={"Retry-After": "1"})
+    _posing[me.id] = _posing.get(me.id, 0) + 1
     state["calls"] += 1
     state["mirrored"] = mirrored
     try:
         out = await _work(pipeline.run_pose, data, state, challenges, mirrored)
     except pipeline.BadUpload as e:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(e)) from None
+    finally:
+        left = _posing.get(me.id, 1) - 1
+        if left > 0:
+            _posing[me.id] = left
+        else:
+            _posing.pop(me.id, None)
     vs.state = json.dumps(state)
     if out["ok"]:  # progress keeps the challenge alive (30 s per step in the app), within the overall cap
         vs.expires_at = min(max(as_utc(vs.expires_at), now + timedelta(seconds=60)), as_utc(vs.created_at) + timedelta(seconds=SESSION_MAX_SECONDS))

@@ -189,6 +189,25 @@ def _twilio() -> Check:
     )
 
 
+def _sms_caps() -> Check:
+    """Night 5 (A8): what a stranger can make the owner pay for sign-in codes, and a list that could not be read."""
+    from . import smsguard  # noqa: PLC0415
+
+    d = smsguard.describe()
+    where = "every country" if d["all_countries"] else (", ".join(d["countries"]) or "NO country (the list could not be read)")
+    detail = (f"codes go to {where}; at most {d['per_minute']} a minute, {d['per_hour']} an hour and {d['per_day']} a day "
+              f"for the whole server (0 = no limit)")
+    if d["unreadable"]:
+        return Check("Sign-in SMS limits", False, f"could not read: {', '.join(d['unreadable'])}. {detail}",
+                     fix="SMS_COUNTRIES and SMS_BLOCKED_PREFIXES take country codes (IN), names or number prefixes "
+                         "(+91), separated by commas.", level=SHOULD)
+    if d["all_countries"]:
+        return Check("Sign-in SMS limits", False, detail,
+                     fix="Set SMS_COUNTRIES in .env to the countries you serve (for example IN): SMS-pumping fraud "
+                         "uses expensive foreign number ranges. docs/RUNBOOK.md, \"The SMS bill\".", level=SHOULD)
+    return Check("Sign-in SMS limits", True, detail, level=SHOULD)
+
+
 def _verify_key() -> Check:
     from .verify import store  # noqa: PLC0415
 
@@ -542,6 +561,7 @@ def checks() -> list[Check]:
 
     out.append(_legal())
     out.append(_twilio())
+    out.append(_sms_caps())
     out.append(_verify_key())
     out.append(_admin_password())
 

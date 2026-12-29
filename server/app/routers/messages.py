@@ -118,14 +118,14 @@ async def conversations(me: User = Depends(current_user), device: Device | None 
     attachment and an envelope lookup per chat, on top of two policy lookups per contact — about 450 queries at 100
     contacts (measured on PostgreSQL: 409 queries, median 181 ms). tests/test_chat_list_queries_80.py holds it."""
     active = await active_connections(session, me.id)
-    contacts = await contacts_for(session, me, active)
+    others: dict[str, User] = {me.id: me}  # night 5 (C1): the rows contacts_for reads, not a second load of them
+    contacts = await contacts_for(session, me, active, loaded=others)
     # "Message yourself" shows up once you've sent yourself something.
     if await has_self_chat(session, me.id):
         contacts = [self_contact(me)] + contacts
     if not contacts:
         return []
     ids = [c.id for c in contacts]
-    others = {u.id: u for u in (await session.execute(select(User).where(User.id.in_(ids)))).scalars()}
     conns = {(c.user_high if c.user_low == me.id else c.user_low): c for c in active}
     # night 3 (DO1): unread counts from the partial index; the newest message per chat by two index probes per chat
     # (app/services.py) instead of grouping every message the person ever sent or received.
@@ -213,7 +213,7 @@ async def send_message(body: MessageIn, me: User = Depends(current_user), my_dev
     recipient = await session.get(User, body.to)
     if not recipient:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "This person doesn't exist.")
-    await require_allowed(session, me.id, recipient.id, KIND_PERMISSION[body.kind])
+    conn = await require_allowed(session, me.id, recipient.id, KIND_PERMISSION[body.kind])
     # A repeat is answered only once the sender may still write here (N2-W2: a blocked sender must not read the
     # stored message's state back), and before the schedule check (a retry of a scheduled send is not re-timed).
     if body.client_id:
@@ -241,7 +241,10 @@ async def send_message(body: MessageIn, me: User = Depends(current_user), my_dev
     if att:
         att.used = True
     now = utcnow()
-    seconds = 0 if deliver_at else row_disappearing(await pair_row(session, me.id, recipient.id))
+    # Night 5 (C1): the active connection require_allowed loaded above holds the chat's timer; it was read again
+    # here. "Message yourself" has no connection: its timer is on the account (pair_row, no query).
+    row = conn if conn is not None else await pair_row(session, me.id, recipient.id)
+    seconds = 0 if deliver_at else row_disappearing(row)
     msg = Message(sender_id=me.id, recipient_id=recipient.id, kind=body.kind, text=None, attachment_id=body.attachment_id,
                   created_at=now, deliver_at=deliver_at, expires_at=expiry(seconds, now), client_id=body.client_id)
     me_id, dev_id = me.id, my_device.id  # a rollback below expires the ORM objects
@@ -442,6 +445,10 @@ async def unpin_message(message_id: int = Path(le=INT32_MAX), me: User = Depends
     """Remove the pin (if this message is the pinned one; otherwise nothing changes)."""
     msg = await session.get(Message, message_id)
     if not msg or me.id not in (msg.sender_id, msg.recipient_id):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Message not found.")
+    # Night 5 (A2): a message that is scheduled and not delivered yet exists for its sender only. The recipient got
+    # 200 here, which told them that the other person has something scheduled under that id.
+    if msg.deliver_at is not None and msg.sender_id != me.id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Message not found.")
     other = msg.recipient_id if msg.sender_id == me.id else msg.sender_id
     row = await pair_row(session, me.id, other)

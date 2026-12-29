@@ -154,9 +154,7 @@ def test_gradle_resolves_only_from_the_two_official_repositories():
     assert repos <= {"google", "mavenCentral", "gradlePluginPortal"}, repos
 
 
-@pytest.mark.xfail(strict=True, reason="N3-I15 open: Swift packages are pinned to tags, which the package owner can move "
-                                        "(request to the iOS owner)")
-def test_swift_packages_are_pinned_to_commits():
+def test_swift_packages_are_pinned_to_commits():  # N3-I15, closed on night 5 (ios/project.yml uses `revision:`)
     """XcodeGen's `revision:` pins a commit. swift-sodium 0.11.0 is cfd195c76882aa9b997560ca7cb95d72fbf5db00 and
     stasel/WebRTC 157.0.0 is c6cde72c7638acf8dc2b070aaecca054e9e20720 (git ls-remote, 22 Dec 2026)."""
     project = yaml.safe_load((REPO / "ios" / "project.yml").read_text(encoding="utf-8"))

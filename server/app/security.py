@@ -1,8 +1,8 @@
 import hashlib
 import ipaddress
-import re
 import secrets
 import time
+import unicodedata
 from collections import defaultdict, deque
 from dataclasses import dataclass
 from datetime import timedelta
@@ -47,7 +47,9 @@ _TRUNK_ZERO = ("20", "27", "33", "44", "49", "52", "55", "61", "62", "63", "64",
 def normalise_phone(raw: str) -> str:
     """'+91 98765 43210' -> '+919876543210'. Raises 400 if it doesn't look like a phone number.
     A trunk 0 after the country code is dropped where it is never part of the number (N3-15): '+91 098…' -> '+9198…'."""
-    digits = re.sub(r"\D", "", raw or "")
+    # Night 5 (N5-A1-2): digits of any script become 0-9. `\D` is Unicode-aware, so "+٩١٩٨…" (Arabic-Indic, also
+    # Devanagari, full-width …) used to stay as typed: a different limiter key and a different account for one SIM.
+    digits = "".join(str(unicodedata.decimal(ch)) for ch in (raw or "") if ch.isdecimal())
     for code in sorted(_TRUNK_ZERO, key=len, reverse=True):
         if digits.startswith(code) and digits[len(code):len(code) + 1] == "0":
             digits = code + digits[len(code):].lstrip("0")
