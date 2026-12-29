@@ -21,6 +21,7 @@ from sqlalchemy import event
 from test_privacy_61 import _connect, _db, _me_id
 from test_two_phones import sign_in
 
+from app import lifecycle
 from app.db import engine, utcnow
 from app.models import User
 from e2ee_helpers import envelopes_from_bundles, group_send, my_device_id, send
@@ -53,9 +54,24 @@ def _person(client, tag: str, i: int, name: str | None = None):
     return sign_in(client, f"+919505{tag}{i:04d}", name or f"Perf N5 {tag} {i}", f"perfn5{tag}x{i}")
 
 
+async def _hold_sweeper():
+    await lifecycle._sweep_lock.acquire()
+
+
+async def _let_sweeper_go():
+    lifecycle._sweep_lock.release()
+
+
 def _counted(client, method: str, path: str, h, **kw):
-    with counting() as seen:
-        r = client.request(method, path, headers=h, **kw)
+    """One request and the statements it ran. The background sweeper (every 30 s, on the same engine) is held off
+    for its length: a pass that fell inside the request added its own statements to the count (seen on CI: 25
+    statements for a page that takes 12)."""
+    client.portal.call(_hold_sweeper)  # also waits for a pass that is under way
+    try:
+        with counting() as seen:
+            r = client.request(method, path, headers=h, **kw)
+    finally:
+        client.portal.call(_let_sweeper_go)
     assert r.status_code in (200, 201), r.text
     return seen, r.json()
 
