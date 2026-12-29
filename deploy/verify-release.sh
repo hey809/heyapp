@@ -76,7 +76,7 @@ while IFS= read -r entry; do
   else
     die "RELEASE_SIGNING_KEYS has an entry that is neither an SSH public key nor a 40-character OpenPGP fingerprint. Nothing was built."
   fi
-done < <(printf '%s\n' "$keys" | tr ',;' '\n\n')
+done < <(printf '%s\n' "$keys" | tr ',;' '\n')
 
 g() { git -C "$root" -c gpg.ssh.allowedSignersFile="$signers" "$@"; }
 

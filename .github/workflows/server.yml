@@ -76,7 +76,7 @@ jobs:
       - name: Tests
         run: |
           set -o pipefail
-          python -m pytest -q tests -p no:cacheprovider -rf --tb=short 2>&1 | tee pytest.log
+          python -m pytest -q tests -p no:cacheprovider -rf --tb=short --durations=15 2>&1 | tee pytest.log
       - name: What failed
         if: failure()
         run: |
@@ -137,7 +137,7 @@ jobs:
           TEST_DATABASE_URL: postgresql+asyncpg://postgres:postgres@localhost:5432/hey_test
         run: |
           set -o pipefail
-          python -m pytest -q tests -p no:cacheprovider -rf --tb=short 2>&1 | tee pytest.log
+          python -m pytest -q tests -p no:cacheprovider -rf --tb=short --durations=15 2>&1 | tee pytest.log
       - name: What failed
         if: failure()
         run: |
