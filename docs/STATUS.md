@@ -1,4 +1,22 @@
-# Hey — status, 22 December 2026
+# Hey — status, 29 December 2026
+
+## Night 5 (24 and 29 Dec): security, performance and scale testing
+
+A larger team of agents started this on 24 Dec and was stopped part-way; the work was finished by one reviewer on
+29 Dec. The full list, with what is still open, is docs/SECURITY-AUDIT.md, "Night 5".
+
+- **Server:** 19 fixes, each with a test that failed first. The ones that matter most now that real, paid
+  SMS is switched on: limits on what a stranger can make the owner pay for sign-in codes (RUNBOOK, "The SMS bill";
+  set `SMS_COUNTRIES` in `.env`), one stalled socket can no longer hold everyone who writes to that account, and
+  the server refuses keys the apps would refuse. Profile and group photos lose their GPS position before they are
+  stored. `deploy/upgrade.sh --pull` builds only signed code.
+- **Tests:** 1,989 pass on SQLite and 1,991 on PostgreSQL 16; 336 Android unit tests pass.
+- **Android:** a key bundle answered under another user's id is refused (a hostile server could read a verified
+  line), a file is opened as what its name says, notification taps cannot be swapped by a call id, the PIN wait and
+  the view-once check hold across a restart and a trip to Home.
+- **iPhone:** the same bundle check and five smaller fixes. Not compiled yet: CI is the first build.
+- **New:** docs/ROUTES.md, all 135 routes with who may call each one.
+- **Not done:** the load and scale tests. docs/CAPACITY.md still holds night 3's figures.
 
 ## Night 3 (21→22 Dec) — UI/UX upgrade, security testing, scaling
 

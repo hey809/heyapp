@@ -155,8 +155,12 @@ The app must NEVER advance a step on a timer. The server confirms each pose live
    After `done:true`, further /pose calls answer 200 with `done:true, ok:false, progress:1.0`.
 5. **Other errors:** 400 `"This check has expired. Start again."` (unknown / used / expired session; also after the
    final upload), 400 `"frame is missing."`, 413 over 60 KB, 429 `"Let's try that again."` after 600 calls in a
-   session (restart with /face/start), 403 browser token. /pose needs no consent (nothing is stored); the final
-   upload still does.
+   session (restart with /face/start), 403 browser token.
+   Night 5 (A5): /face/start and /pose now need consent like every upload (403 `"Agree to the face and ID check
+   first."`): a guidance frame is a picture of a face, and both apps already ask for consent before starting. Per
+   account there are also 40 sessions and 1,800 guidance frames per 10 minutes (429 `"Let's take a short break. Try
+   again in a few minutes."`), and at most 2 frames of one account are looked at at once (429 `"One moment."`,
+   `Retry-After: 1`). An app that sends one frame at a time, as both do, meets none of these.
 6. **Session lifetime:** `expires_in` is still 120, but every accepted (`ok:true`) frame extends the session to at
    least 60 s from then, capped at 300 s after /face/start. So a slow user isn't cut off mid-way; the app's own 30 s
    per-step timeout still applies.

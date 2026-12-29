@@ -167,6 +167,29 @@ earns from your Twilio bill; a spam wave = new accounts messaging strangers.
 2. **Stop the bleeding at Twilio first** (no deploy needed): Console → Verify → your service → **Geo permissions**:
    untick every country you don't serve; turn on **Fraud Guard** (Verify → Settings). Set a usage trigger/alert on
    spend.
+   **The SMS bill.** Since night 5 the server itself also bounds it (`server/app/smsguard.py`), whatever the
+   attacker rotates. Settings in `.env`, defaults in brackets, `0` switches one off:
+
+   | What is counted | Setting | Default |
+   |---|---|---|
+   | countries that get a code at all | `SMS_COUNTRIES`, `SMS_BLOCKED_PREFIXES` | every country |
+   | one address (an IPv6 client is its /64) | `SMS_MAX_PER_IP_HOUR`, `SMS_MAX_PER_IP_DAY` | 20, 60 |
+   | one IPv6 /48 (a free tunnel is 65,536 /64s) | `SMS_MAX_PER_NET_HOUR` | 40 |
+   | one number | 5 an hour (fixed), `SMS_MAX_PER_NUMBER_DAY` | 5, 10 |
+   | one block of 1,000 consecutive numbers | `SMS_MAX_PER_PREFIX_HOUR` | 10 |
+   | one country | `SMS_MAX_PER_COUNTRY_HOUR`, `SMS_MAX_PER_COUNTRY_DAY` | 100, 500 |
+   | the whole server | `SMS_MAX_PER_MINUTE`, `SMS_MAX_PER_HOUR`, `SMS_MAX_PER_DAY` | 20, 200, 1,000 |
+
+   Worst day at the defaults: 1,000 SMS, about 11,000 rupees at Indian prices. Before night 5 one address could ask
+   for 240 an hour and a botnet had no limit at all. **Set `SMS_COUNTRIES` to the countries you serve**: pumping
+   fraud lives on expensive foreign number ranges, and this one line removes them.
+
+   When a server-wide or country budget is full the log says `SMS budget reached: ...` (once every five minutes)
+   and people asking for a code read "Hey is sending a lot of sign-in codes right now. Try again in a few minutes."
+   A fifth of each server-wide budget is kept for numbers that already have an account, so existing users can
+   still sign in while strangers are refused. Real growth: raise the limit and restart. Not growth: leave it, do
+   step 2 at Twilio, and the budget frees by itself as the minute, hour or day passes. The budgets are counted in
+   the database, so a restart does not hand out a fresh allowance.
 3. **Accounts sending spam** — reports arrive in the app:
    ```bash
    docker compose exec hey python -m app.tools.reports list

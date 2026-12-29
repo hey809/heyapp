@@ -2,6 +2,7 @@
 # Upgrade the Hey server to what is checked out, with a backup first, a health gate, and the old image kept for
 # rollback.
 #
+#   cd /opt/hey && sudo deploy/upgrade.sh --pull                  fetch, check the signature, fast-forward, upgrade
 #   cd /opt/hey && git pull && sudo deploy/upgrade.sh            rolling: no downtime (the default)
 #   sudo deploy/upgrade.sh --recreate                             stop the old one, then start the new one
 #   sudo deploy/upgrade.sh --rollback <previous tag>              (tags: docker image ls hey-server)
@@ -145,13 +146,15 @@ recreate() {
   wait_healthy "${ids[@]}"
 }
 
-mode=rolling skip_backup=0 rollback=""
+mode=rolling skip_backup=0 rollback="" pull=0
+args=("$@")
 while [ $# -gt 0 ]; do
   case "$1" in
     --recreate) mode=recreate ;;
+    --pull) pull=1 ;;
     --skip-backup) skip_backup=1 ;;
     --rollback) rollback="${2:?usage: upgrade.sh --rollback <tag>   (docker image ls hey-server)}"; shift ;;
-    *) sed -n '2,24p' "$0"; exit 2 ;;
+    *) sed -n '2,25p' "$0"; exit 2 ;;
   esac
   shift
 done
@@ -162,6 +165,21 @@ if [ -n "$rollback" ]; then
   if "$mode" "$rollback"; then echo "Rolled back to hey-server:$rollback and healthy."; exit 0; fi
   echo "hey-server:$rollback did not become healthy: docker compose logs --tail 100 hey" >&2; exit 1
 fi
+
+# Night 5 (N5-A9-1, closes N3-I9): build only code signed by a key the owner named in .env (RELEASE_SIGNING_KEYS;
+# verify-release.sh explains). --pull fetches and checks the signature with THIS copy of the scripts, which is
+# already trusted, and only then fast-forwards and hands over to the upgrade.sh that came with the release. After a
+# plain `git pull` the check below still runs, but it is then the pulled code checking itself.
+if [ ! -x ./verify-release.sh ]; then
+  echo "deploy/verify-release.sh is missing or not executable: not building code that cannot be checked." >&2; exit 1
+fi
+if [ "$pull" = 1 ]; then
+  ./verify-release.sh --pull
+  rest=()
+  for a in "${args[@]}"; do [ "$a" = --pull ] || rest+=("$a"); done
+  exec "$(readlink -f "$0")" ${rest[@]+"${rest[@]}"}
+fi
+./verify-release.sh
 
 new_tag="$(git -C .. rev-parse --short HEAD)"
 old_tag=""

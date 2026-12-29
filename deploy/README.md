@@ -150,6 +150,31 @@ Checked on 21 Dec 2026 against PostgreSQL 16: a database made by the server as i
 upgraded in place: `messages.client_id`, `group_messages.client_id` and their two unique indexes appeared, user
 rows were untouched, a token issued by the old server still worked, and a second start changed nothing.
 
+## Signed upgrades
+
+`upgrade.sh` builds the image as root and starts it with every secret in `.env`, so whoever can push to the
+repository could otherwise run code on the server. To build only what you signed:
+
+1. Sign your commits or release tags (GitHub: Settings, SSH and GPG keys, "New signing key"; then
+   `git config commit.gpgsign true` and `git config gpg.format ssh` on the machine you commit from).
+2. On the server, name the key in `deploy/.env`:
+   ```
+   RELEASE_SIGNING_KEYS=ssh-ed25519 AAAAC3...
+   ```
+   An SSH public key exactly as GitHub shows it (type and key, no comment), or the 40-character fingerprint of an
+   OpenPGP key whose public half is in root's keyring. Several keys: separate them with commas.
+3. Upgrade with
+   ```bash
+   cd /opt/hey && sudo deploy/upgrade.sh --pull
+   ```
+   It fetches, checks the newest commit's signature with the scripts already on the server, and only then
+   fast-forwards and upgrades. A commit that is not signed by a listed key is refused and nothing new is put on disk.
+
+Without `RELEASE_SIGNING_KEYS` nothing is checked and `upgrade.sh` says so on every run; `upgrade.sh --pull` refuses
+to work at all. A plain `git pull && deploy/upgrade.sh` still runs the check, but it is then the pulled code checking
+itself, so use `--pull` once the key is set. `deploy/verify-release.sh --ref <tag>` checks any commit or tag without
+checking it out.
+
 ## Roll back
 
 ```bash

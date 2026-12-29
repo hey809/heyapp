@@ -1049,3 +1049,80 @@ Xcode CI run.
 - Real-device behaviour of the Android Keystore and BiometricPrompt changes and the iOS Face ID enrolment check:
   CI and a device test are the proof.
 - Load testing of the WebSocket paths beyond reading the code (N3-I20; DO5 covered capacity, not abuse).
+
+# Night 5 — 24 and 29 Dec
+
+Scope: security, performance and scale testing by a team of agents on 24 Dec (stopped part-way), finished by one
+reviewer on 29 Dec. Everything listed as fixed has a test that failed before the fix and passes after it, and the
+whole server suite passes on SQLite and on PostgreSQL 16 (1,989 and 1,991 tests). Android: 336 unit tests pass
+here; the rest of the Android app and all of the iPhone app are compiled by CI only (no Android SDK, no Swift
+compiler on the machine this was written on). `docs/ROUTES.md` is new: all 135 routes, who may call each, and what
+the wrong person gets.
+
+## Fixed on the server
+
+| Id | Was | Now | Test |
+|---|---|---|---|
+| N5-A8-1..6 (High) | Every sign-in code is a paid SMS and asking needs no account. One address could ask for 240 an hour, a botnet had no limit, any country. | Caps per address, IPv6 /48, number, block of 1,000 numbers, country and whole server; a country allow-list; the server-wide budgets are counted in the database so a restart gives no fresh allowance (`app/smsguard.py`, RUNBOOK "The SMS bill"). | `test_sec_n5_a8_sms_cost.py` |
+| N5-A3-1 (High) | One socket that never reads held every sender to that account for ever: a contact's send never answered, the contact's own socket went deaf, the sweeper stopped for everyone. | One event waits at most 5 s on one socket; the socket is then cut off and closed in the background (`app/realtime.py`). | `test_sec_n5_a3_ws_slow_reader.py` |
+| N5-B1-1 (High) | A device could register a prekey or signing key the apps refuse (small-order point, key with no X25519 form), or roll a prekey id back through a change of identity. Nobody could then seal to it, so every send to that account and to each of its groups failed. | The server refuses what the apps refuse; a replaced key's highest prekey id is remembered (`prekey_marks`). | `test_crypto_n5_b1_server_rules.py` |
+| N5-B1-2 | Keys were compared as text, and base64 has several spellings of the same bytes: a phone's own key respelled counted as a new identity. | One spelling only (canonical base64url) for keys, signatures, nonces and ciphertexts; a ciphertext must be longer than its tag. | same |
+| N5-A1-1 | A device-less sign-in token could approve a browser link and buy a 30-day self-renewing session. | Only the phone's own device token approves. | `test_sec_n5_a1_signin_sessions.py` |
+| N5-A1-2 | Digits in other scripts made many spellings of one number (separate limits, separate accounts). | Folded to 0-9; `/auth/verify` checks the number like `/auth/start`. | same |
+| N5-A1-3, -7 | Unlimited linked devices; link requests never deleted. | 5 linked devices; old link requests are purged. "Sign out everywhere" now revokes linked browsers too. | same |
+| N5-A1-5, -6 | A failed SMS quoted Twilio's error (service id, account state) to any caller; the blocking Twilio call froze the whole server while it waited. | One sentence; Twilio runs on its own small thread pool, "busy" is a 503. | same |
+| N5-A4-1 | A group photo was a free, uncounted 10 MB file and groups are unlimited; replaced photos kept their rows; two uploads at once leaked a file for ever. | Counted against the account, limited per account, swapped with one conditional UPDATE (`app/photos.py`). | `test_sec_n5_a4_photos.py` |
+| N5-A4-2 | Profile and group photos kept EXIF (GPS position, camera, time), XMP and anything glued on after the image. | Stripped without decoding; only orientation is kept. A header claiming more than 40 megapixels is refused. | same |
+| N5-A4-3 | Someone you blocked could no longer open your profile but still got your photo. | 404, the profile's own rule. | same |
+| N5-A5 | A 17 KB PNG claiming 12,000 x 12,000 cost 690 MB per call in the face check. Guidance frames needed no consent, had no real limit, and could fill the two worker slots everyone's checks share. | Header check before decoding (JPEG, PNG, WebP, at most 25 MP); consent first; 40 sessions and 1,800 frames per account per 10 minutes; 2 frames of one account at a time. | `test_sec_n5_a5_verify_images.py`, `test_sec_n5_a5_verify_guidance.py` |
+| N5-A6-1 | The service worker could store the operator's `/admin` page. | `/admin` and `/legal` are never stored. | `test_sec_n5_a6_service_worker.py` |
+| N5-A6-2 | A form value that is not text (`charset=unicode_escape`) crashed `/admin/login` with a 500 before the limiter counted it. | A wrong value like any other. `/admin` also sends same-origin opener and resource policies. | `test_sec_n5_a6_admin.py` |
+| N5-A9-1 (closes N3-I9) | `upgrade.sh` built whatever was on `main` as root. | `RELEASE_SIGNING_KEYS` and `upgrade.sh --pull` build only signed code (deploy/README "Signed upgrades"). | `test_infra_n5_a9_signed_upgrade.py` |
+| N5-B8-1 | The browser security headers came from the proxy only; served any other way the web client had none, and no `/api` answer said "do not store". | The app sets them itself (`app/webheaders.py`) and never replaces what a route set. | `test_sec_n5_b8_web_headers.py` |
+| N5-B9-1..4 | In a community group, people on either side of a block could be added; the last admin could be dismissed; a creator who had left and come back could never be removed; a new member could list every earlier message's metadata and fetch earlier sealed files. | Each refused; a member's view starts when they joined. | `test_sec_n5_b9_groups.py` |
+| A2 | The recipient of a scheduled message that was not delivered yet got 200 on unpinning it, which told them it existed. | 404. | `test_sec_n5_a2_routes.py` |
+| C1 | One query per member, per group in a community, per person added; the member list read three times per group send. | A fixed number of queries whatever the size (the member list: 6 statements, where a group of 250 took 254). | `test_perf_n5_c1_queries.py` |
+
+## Fixed in the Android app
+
+| Id | Was | Now |
+|---|---|---|
+| N5-B2-1 (High) | A key bundle answered under ANOTHER user id was used for the person asked for. A hostile server could read a verified line, write into it, or add itself as a reader, with no alert. | The answer must be about the user asked for, or nothing in it is used (`BundleOwner`). The attack is run end to end in `server/tests/test_crypto_n5_b2_bundle_owner.py`. |
+| N5-B2-2 | A replayed envelope with its nonce respelled opened as a new message. | The replay ledger keys on the nonce bytes. |
+| N5-B3-2 | A file named "Invoice.pdf" could open as an app to install or a web page, and hidden right-to-left marks could disguise a name. | Shown without hidden characters; opened as what its name says (`media/ReceivedFile.kt`). |
+| N5-B3-4 | A call id from the server could turn a "New message" notification into "Answer" for that call. | Each kind of notification tap has its own intent action. |
+| N5-B3-1, -5 | A backslash in a link hid the real site name; a caller name from the server reached the notification unchanged (any length, line breaks, direction marks). | Flagged; cleaned to one visible line of 60 characters. |
+| N5-B4-1, -2 | After a restart the wrong-PIN wait stood still (possibly for days); a view-once photo could be drawn on a stale camera check after coming back from Home. | The wait runs from the boot; a pass counts for 2 seconds and never across leaving the app. |
+| G8 | The encrypted key store was deleted after ONE failure to open it, whatever the reason: a busy Keystore cost the identity key. | Three tries first. (Still deleted if all three fail; see open items.) |
+
+## Changed in the iPhone app (NOT compiled yet: CI is the first build)
+
+N5-B5-1 bundle owner check (as Android N5-B2-1), N5-B5-2 replay ledger keyed on nonce bytes, N5-B5-3 a prekey id
+outside 32 bits never verifies, N5-B6-1 Swift packages pinned by commit (both commits checked against their tags),
+N5-B6-3 nothing written to the system log in a release build, N5-B6-4 the invite code is copied through
+SecureClipboard, N5-B6-5 the https gate also guards the sign-in step.
+
+## Still open
+
+- **N5-BL-1 (High).** Hey for web prints no key hash in its link QR, both phones accept that, so a hostile server
+  can swap the browser's key while it is being linked. The phones' rule is written and switched off
+  (`LinkRules.REQUIRE_BINDING`, `bindingRequired`): it can only be switched on in the release in which the web client
+  prints the hash, and the web client's source is not in this repository.
+- **Group membership is not signed.** The server keeps the member list, so a hostile server can add a member of its
+  own to a group; apps show the member list, nothing more. A protocol change, not started.
+- **iPhone app lock (B7), held back.** A stronger PIN check value (Argon2id), a clock that counts while the phone
+  sleeps, and removing the way a newly added face could be trusted without the PIN were written but did not compile
+  as left (a caller still used a removed function). Not in the repository.
+- **N5-B6-2 (iPhone).** After sign-out or an emergency wipe, Hey's delivered notifications and badge stay in
+  Notification Centre. Marked as an expected failure in `test_sec_n5_b6_ios_surface.py`.
+- **iPhone parity with Android N5-B3-2, -4, -5** (file names and types, notification taps, caller names) was not
+  examined.
+- **Android key store (G8), second half.** When all three tries fail the store is still deleted. Telling a lost key
+  from a passing error, and keeping the file in the second case, needs a state the screens can show and a phone to
+  test on.
+- **More than one server process.** The per-address SMS caps and the face-guidance limits are per process unless
+  `REDIS_URL` is set; the per-account "two frames at a time" is always per process. The database-backed SMS budgets
+  hold across processes.
+- **Not done on night 5:** the load and scale tests (team D), and most of the app and deployment review (teams C
+  and E, part). The capacity figures in docs/CAPACITY.md are still those of night 3.
+
