@@ -694,6 +694,9 @@ final class AppModel: ObservableObject {
         let address = Api.cleanAddress(server)
         let digits = phone.filter(\.isNumber)
         if address.isEmpty { error = "Enter the server address shown on the laptop."; stage = .server; return }
+        // Night 5 (N5-B6-5): the same gate as the server step and Settings. This was the one writer of api.base
+        // without it, so an address that reached `server` another way was used over http for the phone number.
+        if let problem = Api.insecureAddressProblem(address) { error = problem; stage = .server; return }
         if digits.count < 6 { error = "Enter a valid phone number."; return }
         // 8.0 A: no number leaves this phone before the Terms checkbox is ticked.
         if terms.blocksContinue { error = Self.termsNotTicked; return }

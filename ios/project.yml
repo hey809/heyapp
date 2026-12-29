@@ -29,9 +29,11 @@ packages:
   #    (crypto_sign_ed25519_*_to_curve25519, crypto_scalarmult, crypto_box_seed_keypair, xchacha20poly1305 with AD),
   #    exactly like lazysodium on Android and libsodium.js on the web, so all three run the same C code.
   # Upgrading: bump the version, run `xcodebuild test`; ProtocolVectorTests must stay green.
+  # Night 5 (N5-B6-1): pinned by COMMIT, not by tag. A tag can be moved by whoever controls the repository; a commit
+  # cannot. cfd195c7 is what tag 0.11.0 points at (checked with `git ls-remote`, 2026-12-29).
   Sodium:
     url: https://github.com/jedisct1/swift-sodium
-    exactVersion: 0.11.0
+    revision: cfd195c76882aa9b997560ca7cb95d72fbf5db00
 
   # ---- media builder ----
   # WebRTC for calls: Google's unmodified WebRTC M157 as a prebuilt xcframework (device + simulator), by stasel.
@@ -39,9 +41,10 @@ packages:
   # https://github.com/stasel/WebRTC/releases/download/157.0.0/WebRTC-M157.xcframework.zip with checksum
   # ffb1221be2138ecc6bc92300ae4f0157e18694d652db9921e4251992ea91a328 (the downloaded zip hashes to exactly that).
   # Requires iOS 15+. Module: `import WebRTC`.
+  # Night 5 (N5-B6-1): by commit, as above. c6cde72c is what tag 157.0.0 points at (checked 2026-12-29).
   WebRTC:
     url: https://github.com/stasel/WebRTC
-    exactVersion: 157.0.0
+    revision: c6cde72c7638acf8dc2b070aaecca054e9e20720
   # ONNX Runtime is NOT a dependency and must NOT become one: Xcode could not fetch
   # microsoft/onnxruntime-swift-package-manager on the owner's Mac ("credentials were rejected"), which blocked the
   # whole build — that is why it went in 6.0.3.

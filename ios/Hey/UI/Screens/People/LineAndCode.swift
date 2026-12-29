@@ -213,7 +213,7 @@ struct MyCodeView: View {
                                 .frame(maxWidth: .infinity)
                             }
                             SheetAction(icon: "doc.on.doc", label: "Copy") {
-                                UIPasteboard.general.string = a.alias
+                                SecureClipboard.copy(a.alias) // night 5 (N5-B6-4): this phone only, gone after 5 minutes
                                 Haptics.tap()
                                 model.showToast("Code copied")
                             }

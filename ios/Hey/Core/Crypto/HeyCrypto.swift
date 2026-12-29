@@ -434,9 +434,16 @@ enum HeyCrypto {
         try LibSodium.signDetached(message: spkSigInput(spkId: spkId, spkPk: spkPk), sk: signSk)
     }
 
-    /// Checks a prekey signature.
+    /// Night 5 (B5, N5-B5-3): a prekey id is a positive 32-bit number, 1 to 2^31 - 1: what the server accepts
+    /// (`spk_id: ge=1, le=INT32_MAX`) and all an Android `Int` holds. The signature covers the id as 32 bits (`be32`),
+    /// but the id in the JSON is 64 bits here, so id 1 + 2^32 carried the signature of id 1: a server passed an OLD
+    /// prekey off as a newer one through `PrekeyRollback`, which then refused that device's real prekeys for good.
+    static func validSpkId(_ spkId: Int) -> Bool { spkId >= 1 && spkId <= Int(Int32.max) }
+
+    /// Checks a prekey signature. False for an id outside `validSpkId`, whatever the signature says.
     static func verifySpk(signPk: Bytes, spkId: Int, spkPk: Bytes, sig: Bytes) -> Bool {
-        LibSodium.verifyDetached(signature: sig, message: spkSigInput(spkId: spkId, spkPk: spkPk), pk: signPk)
+        guard validSpkId(spkId) else { return false }
+        return LibSodium.verifyDetached(signature: sig, message: spkSigInput(spkId: spkId, spkPk: spkPk), pk: signPk)
     }
 
     // ---- §1.2 certificates ---------------------------------------------------------------------------------

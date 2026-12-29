@@ -1250,7 +1250,13 @@ enum SealedKind {
         let lock = NSLock()
         var facts: [Envelope: Fact] = [:]
         var reported: Set<String> = []
-        var onTamper: (String) -> Void = { NSLog("%@", $0) }
+        // Night 5 (N5-B6-3): the system log is readable from a Mac the phone trusts and is copied into sysdiagnose
+        // files, so a release build writes nothing there. `reported` above still keeps what was seen.
+        var onTamper: (String) -> Void = { message in
+            #if DEBUG
+            NSLog("%@", message)
+            #endif
+        }
     }
     private static let store = Store()
 

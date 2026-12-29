@@ -213,7 +213,10 @@ actor E2ee {
     /// `userId`'s checked bundle, from the cache unless `fresh`. Throws ApiError if the server refuses.
     func bundle(_ userId: String, fresh: Bool = false) async throws -> VerifiedBundle {
         if !fresh, let b = bundles.get(userId) { return b }
-        return accept(try await api.keys(userId: userId))
+        // Night 5 (N5-B5-1): the answer must be about the user that was asked for, or nothing in it is used.
+        let b = try await api.keys(userId: userId)
+        guard BundleOwner.answers(asked: userId, bundleUserId: b.userId) else { throw ApiError(BundleOwner.refused) }
+        return accept(b)
     }
 
     /// Every member's checked bundle for a group (§3), also cached per user.

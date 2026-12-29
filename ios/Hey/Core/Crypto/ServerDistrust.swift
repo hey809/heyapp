@@ -47,6 +47,38 @@ enum LinkRules {
         for i in 0..<a.count { diff |= a[i] ^ b[i] }
         return diff == 0
     }
+
+    /// Night 5 (B5, gap G7): refuse a link QR that carries NO key binding. OFF tonight: Hey for web does not
+    /// print `#<hash>` yet (G2), so switching this on now would stop every browser from linking. Switch it on in the
+    /// release in which the web client prints the binding (and flip the first line of the G7 test in
+    /// HeyTests/CryptoKeysN5Test with it).
+    static let bindingRequired = false
+
+    /// True when a scanned link code must be refused before anything is sent to the server: it has no binding and one
+    /// is required. (A binding that IS there is checked against the key by `bindingMatches`.)
+    static func refusesUnbound(binding: String?, required: Bool) -> Bool {
+        required && (binding ?? "").isEmpty
+    }
+
+    /// What the person is told then.
+    static let unboundMessage = "This QR code has no key check, so Hey can't tell whose browser it is. Update Hey for web, then scan again."
+}
+
+/**
+ * Night 5 (B5, N5-B5-1) a key bundle answers for the user it was ASKED for. `GET /api/keys/<bob>` used to be believed
+ * whatever `user_id` came back: a hostile server answered with the bundle of an account it owns, `E2ee.accept` filed it
+ * under THAT account (a "first seen" line nobody is told about), Bob's own line never changed (no re-issued alert, no
+ * hold, the seal stayed) and the message for Bob was sealed to the server's device. The same answer to the lookup of
+ * an unknown sending device let the server write as Bob. Pure; tested in HeyTests/CryptoKeysN5Test.
+ */
+enum BundleOwner {
+    /// True only when the bundle the server sent is for `asked`: the same id, compared as it is. No id is no answer.
+    static func answers(asked: String, bundleUserId: String) -> Bool {
+        !asked.isEmpty && asked == bundleUserId
+    }
+
+    /// What the person is told when a send is stopped by this.
+    static let refused = "The server sent keys that belong to someone else, so Hey used none of them. Nothing was sent."
 }
 
 /// S3 — a contact's EARLIER identity keys open only what was sealed before this phone saw them replaced.
@@ -165,8 +197,15 @@ final class NonceLedger: @unchecked Sendable {
     }
 
     /// The ledger key for one envelope: a short hash of "from_dev|n".
+    /// Night 5 (B5, N5-B5-2): `n` is taken as the nonce BYTES, written back the one canonical way (base64url, no
+    /// padding). It used to be the text as the server sent it, and `HeyCrypto.unb64` reads many texts as the same
+    /// bytes (a trailing `=`, a newline, the classic `+/` alphabet), so a server re-sent an opened envelope with `n`
+    /// respelt: it decrypted exactly as before (the AEAD nonce is the bytes; `n` is not in the associated data) and
+    /// the ledger saw a new envelope. A canonical `n`, which is what every client writes, keeps the key it had, so
+    /// ledger files written before tonight stay valid. Text that does not decode at all is kept as it is.
     static func key(fromDev: String, nonce: String) -> String {
-        HeyCrypto.hex(Array(HeyCrypto.hash(Bytes("\(fromDev)|\(nonce)".utf8)).prefix(12)))
+        let canonical = HeyCrypto.unb64(nonce).map { HeyCrypto.b64($0) } ?? nonce
+        return HeyCrypto.hex(Array(HeyCrypto.hash(Bytes("\(fromDev)|\(canonical)".utf8)).prefix(12)))
     }
 
     /// Records `nonceKey` for `messageKey` (account `owner`) unless it is a replay.
