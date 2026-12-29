@@ -175,4 +175,7 @@ def test_web_link_code_binds_the_browser_key():
 @pytest.mark.xfail(strict=True, reason="N5-BL-3 open (first audit M3): Hey for web still opens its socket with the session "
                                        "token in the URL. PROTOCOL.md 5.3: send it in Sec-WebSocket-Protocol.")
 def test_web_socket_token_is_not_in_the_url():
-    assert "/api/ws?token=" not in _web_bundle()
+    # A plain yes or no: asserting `not in` on the bundle itself makes pytest explain the failure by diffing several
+    # megabytes of minified code, which took almost four minutes on CI (where explanations are not cut short).
+    in_url = "/api/ws?token=" in _web_bundle()
+    assert not in_url, "Hey for web opens its socket with the session token in the URL"
