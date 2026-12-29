@@ -96,6 +96,10 @@ object LinkAnalyser {
         '0' to 'o', '1' to 'l', '3' to 'e', '4' to 'a', '5' to 's', '7' to 't', '8' to 'b', '$' to 's', '@' to 'a',
     )
 
+    /** Night 5 (B3): what a website name may be made of once it is in its ASCII spelling (see [analyse]). */
+    private val HOST_NAME = Regex("^[a-z0-9._-]+$")
+    private val HOST_BRACKETED = Regex("^\\[[0-9a-f:.]+]$")
+
     private val LINK = Regex("""(?i)\b(?:https?://|www\.|(?:javascript|data|file|vbscript):)[^\s<>"'`]+""")
     private const val TRAILING = ".,;:!?)]}>'\"’”…"
 
@@ -132,7 +136,10 @@ object LinkAnalyser {
         }
 
         val rest = if (scheme.isEmpty()) url else url.substringAfter("://", url.substringAfter(':'))
-        val authority = rest.substringBefore('/').substringBefore('?').substringBefore('#')
+        // Night 5 (B3, N5-B3-1): a browser reads "\" as "/" in a web address, so the website name ends at the first of
+        // / \ ? #. Ending it only at "/" read https://evil.example\.paypal.com as a paypal.com address ("Looks safe").
+        val authority = rest.substringBefore('/').substringBefore('\\').substringBefore('?').substringBefore('#')
+        val backslashTrick = rest.substringBefore('/').substringBefore('?').substringBefore('#').contains('\\')
         val path = rest.removePrefix(authority)
         val hasUserInfo = authority.contains('@')
         val hostPort = authority.substringAfterLast('@')
@@ -146,6 +153,15 @@ object LinkAnalyser {
 
         val unicodeHost = runCatching { IDN.toUnicode(host, IDN.ALLOW_UNASSIGNED) }.getOrDefault(host).lowercase(Locale.ROOT)
         val asciiHost = runCatching { IDN.toASCII(unicodeHost, IDN.ALLOW_UNASSIGNED) }.getOrDefault(host).lowercase(Locale.ROOT)
+
+        // Night 5 (B3, N5-B3-1): a real website name is letters, digits, dots and hyphens (underscores are tolerated), or
+        // an address in [brackets]. Anything else (a second colon, a percent sign, a space, a hidden direction mark) is
+        // read differently by a browser than it looks here, or not at all, so the checks below would judge the wrong name.
+        if (!HOST_NAME.matches(asciiHost) && !HOST_BRACKETED.matches(asciiHost)) {
+            reasons.add("Its website name has characters that a website name can't have, which is a way to hide where a link goes. Hey doesn't open it.")
+            return LinkReport(url, scheme, host, unicodeHost, asciiHost, Verdict.DANGER, reasons, canOpen = false, shortener = false)
+        }
+        if (backslashTrick) bad("It has a backslash (\\) where a web address has a slash. A browser reads it as a slash, so the link really goes to $unicodeHost.")
 
         if (scheme == "http") careful("It isn't encrypted (http, not https): others on the network can see or change the page.")
         if (hasUserInfo) bad("It has an “@” before the website name. Everything before the @ is a disguise; the link really goes to $unicodeHost.")

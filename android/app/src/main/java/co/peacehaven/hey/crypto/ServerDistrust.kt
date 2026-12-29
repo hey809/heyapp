@@ -32,6 +32,20 @@ object LinkRules {
         if (binding.isNullOrEmpty() || expected.isEmpty()) return false
         return java.security.MessageDigest.isEqual(binding.toByteArray(), expected.toByteArray())
     }
+
+    /**
+     * Night 5 (G7): refuse a link QR that carries NO key binding. OFF for now: Hey for web does not print `#<hash>`
+     * yet, so switching this on would stop every browser from linking. Switch it on in the release in which the web
+     * client prints the binding.
+     */
+    const val REQUIRE_BINDING = false
+
+    /**
+     * May the browser behind this QR be linked? A binding that is there must match the key the server sent. One that
+     * is missing is accepted on the server's word only while [requireBinding] is off.
+     */
+    fun mayLink(binding: String?, expected: String, requireBinding: Boolean = REQUIRE_BINDING): Boolean =
+        if (binding.isNullOrEmpty()) !requireBinding else bindingMatches(binding, expected)
 }
 
 /** S3 — a contact's EARLIER identity keys open only what was sealed before this phone saw them replaced. */
@@ -130,9 +144,18 @@ class NonceLedger(private val cap: Int = CAP, loaded: List<Pair<String, String>>
     companion object {
         const val CAP = 20_000
 
-        /** The ledger key for one envelope: a short hash of "from_dev|n", so the file stays small. */
+        /**
+         * The ledger key for one envelope: a short hash of "from_dev|n", so the file stays small.
+         *
+         * Night 5 (N5-B2-2): `n` is taken as the nonce BYTES, written back the one canonical way. It used to be the
+         * text as the server sent it, and HeyCrypto.unb64 reads many texts as the same bytes (a trailing `=`, a
+         * space, the classic `+/` alphabet), so a server re-sent an opened envelope with `n` respelled: it opened
+         * exactly as before and the ledger saw a new envelope. A canonical `n`, which is what every client writes,
+         * keeps the key it always had. Text that is not a 24-byte nonce (it could never open) is keyed as written.
+         */
         fun key(fromDev: String, nonce: String): String {
-            val d = java.security.MessageDigest.getInstance("SHA-256").digest("$fromDev|$nonce".toByteArray(Charsets.UTF_8))
+            val n = HeyCrypto.unb64(nonce)?.takeIf { it.size == 24 }?.let { HeyCrypto.b64(it) } ?: nonce
+            val d = java.security.MessageDigest.getInstance("SHA-256").digest("$fromDev|$n".toByteArray(Charsets.UTF_8))
             return d.take(12).joinToString("") { "%02x".format(it) }
         }
 
@@ -171,6 +194,22 @@ object Padding {
  * prekey id seen per device KEY (device id + its signing key, so a reinstall with new keys starts again) is kept, and
  * a lower one is refused.
  */
+/**
+ * Night 5 (N5-B2-1): a key bundle is used only for the user it was ASKED for. `GET /api/keys/<bob>` used to be
+ * believed whatever `user_id` came back: a hostile server answered with a bundle it made up under another id,
+ * carrying a device with Bob's device id. E2ee.accept filed it under THAT id (a "first seen" line nobody is told
+ * about), Bob's own line never changed (no re-issued alert, no hold, the seal stayed), and the message for Bob was
+ * sealed to the server's device. The same answer let the server write into the sealed chat as Bob, and an answer
+ * about the phone's OWN account added a reader to everything it sent. Pure; tested in KeysN5Test.
+ */
+object BundleOwner {
+    /** What the person is told when a send is stopped by this. */
+    const val REFUSED = "The server sent keys that belong to someone else, so Hey used none of them. Nothing was sent."
+
+    /** True only when the answer is about [askedFor]: the same id, compared as it is. No id is no answer. */
+    fun matches(askedFor: String, answered: String?): Boolean = askedFor.isNotEmpty() && askedFor == answered
+}
+
 object PrekeyRollback {
     fun accepts(highestSeen: Int?, offered: Int): Boolean = highestSeen == null || offered >= highestSeen
 

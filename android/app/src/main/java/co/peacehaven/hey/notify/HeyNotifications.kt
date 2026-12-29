@@ -114,7 +114,11 @@ object HeyNotifications {
     fun showMessageNotification(context: Context, title: String, chatId: String?, isGroup: Boolean = false) {
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 
+        // Night 5 (N5-B3-4): each kind of tap has its own intent action, so a call button's PendingIntent can never
+        // replace a message's (Android compares action and request code, never the extras). Tap.pendingKey.
+        val key = Tap.pendingKey(Tap.OPEN_CHAT, chatId)
         val intent = tapIntent(context).apply {
+            action = key.action
             if (chatId != null) {
                 putExtra(Tap.OPEN_CHAT, chatId)
                 // 8.0: groups are opened by the same extra; this says which kind of chat the id is.
@@ -122,7 +126,7 @@ object HeyNotifications {
             }
         }
         val pending = PendingIntent.getActivity(
-            context, (chatId?.hashCode() ?: 0),
+            context, key.requestCode,
             intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
@@ -160,27 +164,33 @@ object HeyNotifications {
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         ringingCallId = callId
 
+        val showKey = Tap.pendingKey(Tap.INCOMING_CALL, callId)  // night 5 (N5-B3-4), as for messages above
         val fullScreenIntent = tapIntent(context).apply {
+            action = showKey.action
             putExtra(Tap.INCOMING_CALL, callId)
         }
         val fullScreenPending = PendingIntent.getActivity(
-            context, callId.hashCode(),
+            context, showKey.requestCode,
             fullScreenIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
+        val answerKey = Tap.pendingKey(Tap.ANSWER_CALL, callId)
         val answerIntent = tapIntent(context).apply {
+            action = answerKey.action
             putExtra(Tap.ANSWER_CALL, callId)
         }
         val answerPending = PendingIntent.getActivity(
-            context, callId.hashCode() + 1,
+            context, answerKey.requestCode,
             answerIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
+        val declineKey = Tap.pendingKey(Tap.DECLINE_CALL, callId)
         val declineIntent = tapIntent(context).apply {
+            action = declineKey.action
             putExtra(Tap.DECLINE_CALL, callId)
         }
         val declinePending = PendingIntent.getActivity(
-            context, callId.hashCode() + 2,
+            context, declineKey.requestCode,
             declineIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 

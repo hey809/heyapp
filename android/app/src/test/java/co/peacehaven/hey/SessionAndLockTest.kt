@@ -75,7 +75,10 @@ class SessionAndLockTest {
     @Test
     fun `a reboot since the failure starts the full wait again (V5)`() {
         val t = 1_000_000L
-        assertEquals(3_600_000L, PinCooldown.remainingMs(failed = 9, lastFailureAt = t, now = t + 3_000_000, lastFailureElapsed = 900_000, nowElapsed = 10_000))
+        // Night 5 (B4, N5-B4-1): the full wait AT the boot, and from there it runs. This line used to expect the full
+        // hour 10 s after the boot too, which is the fault: the wait then never moved (PinCooldownRebootN5Test).
+        assertEquals(3_600_000L, PinCooldown.remainingMs(failed = 9, lastFailureAt = t, now = t + 3_000_000, lastFailureElapsed = 900_000, nowElapsed = 0))
+        assertEquals(3_590_000L, PinCooldown.remainingMs(failed = 9, lastFailureAt = t, now = t + 3_000_000, lastFailureElapsed = 900_000, nowElapsed = 10_000))
     }
 
     @Test

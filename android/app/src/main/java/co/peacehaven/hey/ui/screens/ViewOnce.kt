@@ -125,6 +125,17 @@ fun ViewOnceScreen(vm: HeyViewModel, userId: String, messageId: Long) {
     var hint by remember { mutableStateOf<ViewOnceFail?>(null) }
     var closedBy by remember { mutableStateOf<ViewOnceFail?>(null) }
     var destroyed by remember { mutableStateOf(false) }
+    // Night 5 (B4, N5-B4-2): `passing` is only the LAST frame's verdict. When the newest frame was analysed
+    // (SystemClock.elapsedRealtime; 0 = none since Hey last came to the front), and this screen's own clock, refreshed
+    // a few times a second, so a pass that has gone stale hides the photo (ViewOnceChecks.checksLive).
+    var lastFrameAt by remember { androidx.compose.runtime.mutableLongStateOf(0L) }
+    var nowTick by remember { androidx.compose.runtime.mutableLongStateOf(android.os.SystemClock.elapsedRealtime()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(250L)
+            nowTick = android.os.SystemClock.elapsedRealtime()
+        }
+    }
 
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
         granted = ok
@@ -136,7 +147,9 @@ fun ViewOnceScreen(vm: HeyViewModel, userId: String, messageId: Long) {
     val cameraOn = block == null && !destroyed
     val available = message != null && !message.opened && message.attachmentId != null && gone == null
     // The one rule for whether the photo is on screen (verify/ViewOnceGate.kt, unit-tested). No skip, no switch.
-    val clear = available && ViewOnceChecks.mayShow(block, passing, photo != null, !away)
+    // Night 5 (B4): and only on a FRESH pass. Back from Home the photo used to be drawn on the verdict from before
+    // leaving until the camera was up again; in split screen, for good once the other app took the camera.
+    val clear = available && ViewOnceChecks.mayShowNow(block, passing, photo != null, !away, lastFrameAt, nowTick)
 
     // A check failed: destroy the photo here, tell the server in the background, and leave NOW.
     LaunchedEffect(closedBy) {
@@ -178,7 +191,8 @@ fun ViewOnceScreen(vm: HeyViewModel, userId: String, messageId: Long) {
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_PAUSE) away = true
-            if (event == Lifecycle.Event.ON_RESUME) away = false
+            // Night 5 (B4): back in front, the photo waits for a frame analysed from now on (lastFrameAt = 0).
+            if (event == Lifecycle.Event.ON_RESUME) { away = false; lastFrameAt = 0L }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
@@ -358,6 +372,7 @@ fun ViewOnceScreen(vm: HeyViewModel, userId: String, messageId: Long) {
                                 passing = false
                             } else {
                                 frames++
+                                lastFrameAt = android.os.SystemClock.elapsedRealtime() // Night 5 (B4): this verdict is fresh
                                 passing = v.show
                                 hint = v.fail
                                 if (v.close && closedBy == null) closedBy = v.fail

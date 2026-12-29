@@ -67,6 +67,18 @@ object Push {
     /** The caller's name when the push has none — the same words the WebSocket path uses. */
     const val UNKNOWN_CALLER = "Hey call"
 
+    /** Night 5 (B3, N5-B3-5): the longest name a notification title shows, in characters. */
+    const val NAME_MAX = 60
+
+    /**
+     * Night 5 (B3, N5-B3-5): a caller's, sender's or group's name as a notification may show it. The name in a call
+     * push is the one thing on a notification that comes from the server, and it went to the screen as sent: any
+     * length, with line breaks and hidden direction marks. Now it is one line of visible text
+     * (media/VisibleText.kt), at most [NAME_MAX] characters, and [fallback] when nothing visible is left.
+     */
+    fun shownName(raw: String?, fallback: String): String =
+        raw?.let { co.peacehaven.hey.media.VisibleText.clean(it, NAME_MAX) }?.takeIf { it.isNotEmpty() } ?: fallback
+
     /**
      * One FCM data message → one action. `title` and `body` are never read: the notification's words are Hey's own
      * ("Hey", "New message"), so even a hostile server cannot make a notification say something.
@@ -77,7 +89,7 @@ object Push {
             "message" -> PushAction.ShowMessage(threadId = value("thread_id"))
             "call" -> {
                 val id = value("call_id") ?: return PushAction.Ignore("call without call_id")
-                PushAction.IncomingCall(id, value("name") ?: UNKNOWN_CALLER, video = value("kind") == "video")
+                PushAction.IncomingCall(id, shownName(data["name"], UNKNOWN_CALLER), video = value("kind") == "video")
             }
             "call_end" -> PushAction.EndCall(value("call_id") ?: return PushAction.Ignore("call_end without call_id"))
             null -> PushAction.Ignore("no type")

@@ -116,7 +116,16 @@ class PinVault(
 
     fun cooldownRemainingMs(now: Long, nowElapsed: Long): Long {
         val store = where() ?: return 0L
-        return PinCooldown.remainingMs(store.getInt(FAILED, 0), store.getLong(FAILED_AT, 0L), now, store.getLong(FAILED_AT_ELAPSED, -1L), nowElapsed)
+        val failed = store.getInt(FAILED, 0)
+        var atElapsed = store.getLong(FAILED_AT_ELAPSED, -1L)
+        // Night 5 (B4, N5-B4-1): the phone was restarted since the last wrong PIN. The failure was before this boot, so
+        // "at boot" (0) is stored in its place, once: the wait then counts from the boot and stays right when the
+        // uptime later passes the old value (without this it would start again there). A write that fails changes
+        // nothing: PinCooldown gives the same answer from the old value while the uptime is below it.
+        if (PinCooldown.durationMs(failed) > 0 && PinCooldown.rebooted(atElapsed, nowElapsed)) {
+            if (store.edit { putLong(FAILED_AT_ELAPSED, 0L) }) atElapsed = 0L
+        }
+        return PinCooldown.remainingMs(failed, store.getLong(FAILED_AT, 0L), now, atElapsed, nowElapsed)
     }
 
     companion object {

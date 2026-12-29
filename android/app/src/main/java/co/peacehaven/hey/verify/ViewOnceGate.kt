@@ -197,6 +197,27 @@ object ViewOnceChecks {
      */
     fun mayShow(block: ViewOnceBlock?, passing: Boolean, photoReady: Boolean, inForeground: Boolean): Boolean =
         block == null && passing && photoReady && inForeground
+
+    /** Night 5 (B4): the longest the newest analysed frame may be old, in milliseconds, for its pass to count. */
+    const val STALE_MS = 2_000L
+
+    /**
+     * Night 5 (B4, N5-B4-2): are the checks actually running right now? [passing] is only the verdict of the LAST
+     * frame, and it used to stand for as long as no new frame arrived: after coming back from Home (the camera had
+     * been stopped; the photo was drawn on the old verdict until the camera was up again), and for good when the app
+     * beside Hey in split screen took the camera. A pass now counts only while a frame has been analysed
+     * ([lastFrameAtMs] > 0; the viewer sets it back to 0 each time Hey returns to the front) no longer than
+     * [STALE_MS] ago. Both times are SystemClock.elapsedRealtime(). The screen's own tick ([nowMs]) can be a little
+     * older than the newest frame, which is fresh all the same.
+     */
+    fun checksLive(lastFrameAtMs: Long, nowMs: Long): Boolean =
+        lastFrameAtMs > 0L && nowMs - lastFrameAtMs <= STALE_MS
+
+    /** [mayShow], and the pass behind it is fresh ([checksLive]). This is the rule the viewer draws the photo by. */
+    fun mayShowNow(
+        block: ViewOnceBlock?, passing: Boolean, photoReady: Boolean, inForeground: Boolean,
+        lastFrameAtMs: Long, nowMs: Long,
+    ): Boolean = mayShow(block, passing, photoReady, inForeground) && checksLive(lastFrameAtMs, nowMs)
 }
 
 /**

@@ -31,6 +31,13 @@ object PinCooldown {
      * two; a wall clock set back counts as none; a reboot since the failure ([nowElapsed] below the stored value)
      * starts the full wait again. [lastFailureElapsed] < 0: not stored (a failure recorded before this rule) — the
      * wall clock alone decides.
+     *
+     * Night 5 (B4, N5-B4-1): "starts the full wait again" used to mean "no time has passed", on EVERY reading after
+     * the reboot, until the phone had been up for longer than it had been at the failure. The wait stood still (the
+     * lock screen said "Try again in 3 s" for days) and no PIN was accepted. Now the wait runs from the boot: the
+     * failure was before the boot, so at least the time since boot has really passed. That is still never more than
+     * the true time, so a reboot cannot shorten the wait. [PinVault] also re-bases the stored value when it sees a
+     * reboot, so the count stays right once the uptime passes the old value.
      */
     fun remainingMs(failed: Int, lastFailureAt: Long, now: Long, lastFailureElapsed: Long = -1, nowElapsed: Long = -1): Long {
         val d = durationMs(failed)
@@ -38,9 +45,16 @@ object PinCooldown {
         val byWall = (now - lastFailureAt).coerceAtLeast(0L)
         val passed = when {
             lastFailureElapsed < 0 || nowElapsed < 0 -> byWall
-            nowElapsed < lastFailureElapsed -> 0L // rebooted since: the full wait again
+            nowElapsed < lastFailureElapsed -> minOf(byWall, nowElapsed) // rebooted since: the wait runs again from the boot
             else -> minOf(byWall, nowElapsed - lastFailureElapsed)
         }
         return (d - passed).coerceIn(0L, d)
     }
+
+    /**
+     * Night 5 (B4): the phone was restarted since the last wrong PIN: the time since boot now is below the one stored
+     * with the failure. False when either reading is missing (below 0).
+     */
+    fun rebooted(lastFailureElapsed: Long, nowElapsed: Long): Boolean =
+        lastFailureElapsed >= 0 && nowElapsed >= 0 && nowElapsed < lastFailureElapsed
 }

@@ -2568,7 +2568,7 @@ class HeyViewModel(app: Application) : AndroidViewModel(app) {
             showToast("${d.name} is linked but can't read messages. Reload Hey for web and link it again.")
             return@launchSafe
         }
-        if (binding != null && !LinkRules.bindingMatches(binding, linkKeyHash(k.signPk))) {
+        if (!LinkRules.mayLink(binding, linkKeyHash(k.signPk))) {  // night 5 (G7): one rule, with the flag-day switch
             refreshDevices()
             throw ApiError("This browser's key doesn't match its QR code. Don't link it: remove it in Linked devices.")
         }

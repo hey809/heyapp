@@ -385,15 +385,29 @@ class KeyStore(context: Context, private val crypto: HeyCrypto) {
             )
         }
 
+        private const val OPEN_TRIES = 3
+        private const val OPEN_PAUSE_MS = 150L
+
         /**
          * Opens the encrypted store. If the Keystore lost its master key (restored backup, some OEM updates) the file can't be
-         * read any more: it is deleted and started fresh — the phone then registers new keys and contacts see "re-issued".
+         * read any more: it is deleted and started fresh, the phone then registers new keys and contacts see "re-issued".
+         *
+         * Night 5 (G8): only after [OPEN_TRIES] failures in a row. It used to be deleted after ONE failure of any
+         * kind, and the Android Keystore also fails for passing reasons (busy right after start, a system error): one
+         * such moment cost the phone its identity key and every sealed line.
          */
-        private fun open(context: Context): SharedPreferences = try {
-            create(context)
-        } catch (e: Exception) {
+        private fun open(context: Context): SharedPreferences {
+            repeat(OPEN_TRIES) { attempt ->
+                try {
+                    return create(context)
+                } catch (e: Exception) {
+                    if (attempt < OPEN_TRIES - 1) {
+                        try { Thread.sleep(OPEN_PAUSE_MS) } catch (_: InterruptedException) { Thread.currentThread().interrupt() }
+                    }
+                }
+            }
             context.deleteSharedPreferences(FILE)
-            create(context)
+            return create(context)
         }
     }
 }

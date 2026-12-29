@@ -1671,8 +1671,8 @@ private fun GroupMessageRow(
             try {
                 val file = vm.downloadGroupFile(groupId, m)
                 val uri = FileProvider.getUriForFile(context, context.packageName + ".files", file)
-                val type = plain?.mime?.takeIf { it.contains('/') } ?: context.contentResolver.getType(uri)
-                    ?: when (m.kind) { "video" -> "video/*"; "audio" -> "audio/*"; else -> "*/*" }
+                // Night 5 (N5-B3-2): opened as what its NAME says it is, not as the sender's own "mime" (media/ReceivedFile.kt).
+                val type = co.peacehaven.hey.media.ReceivedFile.openType(context.contentResolver.getType(uri), plain?.mime, m.kind)
                 val intent = Intent(Intent.ACTION_VIEW).setDataAndType(uri, type).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 context.startActivity(Intent.createChooser(intent, "Open with"))
             } catch (e: Exception) {
@@ -1777,8 +1777,8 @@ private fun GroupMessageRow(
                                     when {
                                         opened != null && opened !is Opened.Ok -> vm.previewText(opened, m.kind)
                                         m.kind == "audio" -> "Voice note"
-                                        m.kind == "video" -> plain?.name ?: "Video"
-                                        else -> plain?.name ?: "File"
+                                        m.kind == "video" -> co.peacehaven.hey.media.ReceivedFile.displayName(plain?.name) ?: "Video"
+                                        else -> co.peacehaven.hey.media.ReceivedFile.displayName(plain?.name) ?: "File"
                                     },
                                     size = 14.sp, weight = FontWeight.SemiBold, color = fg, maxLines = 2,
                                 )

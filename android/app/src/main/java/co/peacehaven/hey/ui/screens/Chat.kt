@@ -1600,7 +1600,9 @@ private fun FileBubble(vm: HeyViewModel, m: Message, mine: Boolean, ticks: Boole
             try {
                 val file = vm.download(m)
                 val uri = FileProvider.getUriForFile(context, context.packageName + ".files", file)
-                val type = plain?.mime?.takeIf { it.contains('/') } ?: context.contentResolver.getType(uri) ?: if (isVideo) "video/*" else "*/*"
+                // Night 5 (N5-B3-2): opened as what its NAME says it is. The sender's own "mime" used to win, so a file
+                // shown as "Invoice.pdf" could be handed to the phone as an app to install (media/ReceivedFile.kt).
+                val type = co.peacehaven.hey.media.ReceivedFile.openType(context.contentResolver.getType(uri), plain?.mime, m.kind)
                 val intent = Intent(Intent.ACTION_VIEW).setDataAndType(uri, type).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 context.startActivity(Intent.createChooser(intent, if (isVideo) "Play video" else "Open file"))
             } catch (e: Exception) {
@@ -1638,7 +1640,7 @@ private fun FileBubble(vm: HeyViewModel, m: Message, mine: Boolean, ticks: Boole
                 Column(Modifier.weight(1f)) {
                     T(
                         when (opened) {
-                            is Opened.Ok -> plain?.name ?: if (isVideo) "Video" else "File"
+                            is Opened.Ok -> co.peacehaven.hey.media.ReceivedFile.displayName(plain?.name) ?: if (isVideo) "Video" else "File"
                             null -> if (isVideo) "Video" else "File"
                             else -> vm.previewText(opened, m.kind)
                         },

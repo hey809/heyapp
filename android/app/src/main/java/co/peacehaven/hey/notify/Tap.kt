@@ -59,6 +59,20 @@ sealed interface Tap {
         fun isFresh(restored: Boolean, fromHistory: Boolean): Boolean = !restored && !fromHistory
 
         /**
+         * Night 5 (B3, N5-B3-4): what tells two of Hey's notification PendingIntents apart, for [kind] (one of the
+         * extra names above) and the chat or call [id] it is about.
+         *
+         * Android treats two PendingIntents as the same one when the request code and the intent are equal, and the
+         * intent's EXTRAS do not count. With FLAG_UPDATE_CURRENT the newer extras then replace the ones on the
+         * notification already showing. Every Hey intent was the same bare launch of MainActivity, told apart only by
+         * `id.hashCode()` (+1 for Answer, +2 for Decline), and call ids come from the server: a call id whose hash is
+         * one below a chat's turned the "New message" notification for that chat into "Answer" for that call. Now each
+         * kind of tap has its own intent ACTION (which Android does compare), so a call button can only ever replace
+         * the same button, and a message tap another message tap.
+         */
+        fun pendingKey(kind: String, id: String?): TapKey = TapKey("co.peacehaven.hey.tap.$kind", id?.hashCode() ?: 0)
+
+        /**
          * The one thing to do for these extras, or null for an ordinary launch. A call button wins over a chat:
          * it is the only thing the person can have pressed, whatever else the intent carries.
          */
@@ -72,3 +86,9 @@ sealed interface Tap {
         }
     }
 }
+
+/**
+ * Night 5 (B3): the identity of one notification PendingIntent ([Tap.pendingKey]): the intent's [action] and the
+ * [requestCode]. Neither holds a secret; the proof stays in the extras ([Tap.PROOF]).
+ */
+data class TapKey(val action: String, val requestCode: Int)

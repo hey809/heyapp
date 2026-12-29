@@ -2,6 +2,7 @@ package co.peacehaven.hey.crypto
 
 import androidx.compose.runtime.mutableStateMapOf
 import co.peacehaven.hey.net.Api
+import co.peacehaven.hey.net.ApiError
 import co.peacehaven.hey.net.Bundle
 import co.peacehaven.hey.net.SealedKind
 import kotlinx.serialization.json.Json
@@ -46,7 +47,10 @@ class E2ee(val crypto: HeyCrypto, val keys: KeyStore, private val api: Api) {
     /** [userId]'s checked bundle, from the cache unless [fresh]. Throws ApiError if the server refuses. */
     suspend fun bundle(userId: String, fresh: Boolean = false): VerifiedBundle {
         if (!fresh) bundles.get(userId)?.let { return it }
-        return accept(api.keys(userId))
+        // Night 5 (N5-B2-1): the answer must be about the user that was asked for, or nothing in it is used.
+        val b = api.keys(userId)
+        if (!BundleOwner.matches(userId, b.userId)) throw ApiError(BundleOwner.REFUSED)
+        return accept(b)
     }
 
     /**
